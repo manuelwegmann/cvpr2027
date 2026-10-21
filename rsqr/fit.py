@@ -11,12 +11,14 @@ import copy
 import hashlib
 import json
 import os
+import random
 import sys
 from collections import deque
 from contextlib import contextmanager, nullcontext
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -25,8 +27,6 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset, default_collate
 
 from ._provenance import provenance
-from ._quant import BitWidthSampler
-from ._quant import quantized_forward as _legacy_quantized_forward
 from .ptq import QuantSpec, attach_observers
 from .ptq import quantized_forward as _static_quantized_forward
 
@@ -90,6 +90,38 @@ def _freeze_bn(model: nn.Module) -> int:
             m.bias.requires_grad_(False)
             count += 1
     return count
+
+
+# ── bit-width sampler ──────────────────────────────────────────────────────────
+
+class BitWidthSampler:
+    """Without-replacement sampler over the full (w_bits, a_bits) Cartesian grid.
+
+    Exhausts every pair before reshuffling, so each config is seen once per round.
+    `configs` returns all pairs in fixed order — used to drive deterministic validation.
+    """
+
+    def __init__(self, w_bits_range: Tuple[int, int],
+                 a_bits_range: Optional[Tuple[int, int]]):
+        # a_bits_range=None is the weight-only grid: every cell pairs a weight bit-width
+        # with full-precision activations, which `quantized_forward` already spells None.
+        a_values = ([None] if a_bits_range is None
+                    else list(range(a_bits_range[0], a_bits_range[1] + 1)))
+        self._all: List[Tuple[int, Optional[int]]] = list(product(
+            range(w_bits_range[0], w_bits_range[1] + 1),
+            a_values,
+        ))
+        self._pool: List[Tuple[int, Optional[int]]] = []
+
+    def sample(self) -> Tuple[int, Optional[int]]:
+        if not self._pool:
+            self._pool = self._all.copy()
+            random.shuffle(self._pool)
+        return self._pool.pop()
+
+    @property
+    def configs(self) -> List[Tuple[int, Optional[int]]]:
+        return list(self._all)
 
 
 # ── dataset wrappers ───────────────────────────────────────────────────────────
@@ -165,14 +197,11 @@ def _cache_teacher_features(teacher, loader, device, use_amp) -> torch.Tensor:
 
 def _quant_ctx(student, w_bits, a_bits, observers, update_observers,
                exempt=(), exempt_bits=8):
-    """Quantized-forward context for the configured training quantizer.
+    """Quantized-forward context for the training quantizer.
 
-    `observers=None` selects the legacy dynamic per-batch min-max path, kept so prior runs
-    stay reproducible. Otherwise activation ranges come from the EMA-percentile observers,
-    which is what the evaluation-time static quantizer will also see.
+    Activation ranges come from the EMA-percentile observers, which is what the
+    evaluation-time static quantizer will also see.
     """
-    if observers is None:
-        return _legacy_quantized_forward([student], w_bits, a_bits)
     # A weight-only cell has no activation range to learn or apply. Observing anyway would
     # cost a percentile reduction per tensor and drag attention through the patched SDPA
     # wrapper, for a forward whose activations stay in full precision either way.
@@ -523,7 +552,6 @@ def fit(
     collate_fn: Optional[Callable] = None,
     output_dir: Optional[str] = None,
     device: Optional[torch.device] = None,
-    quantizer: str = "observer",
     early_stopping: bool = True,
     freeze_bn: bool = True,
     teacher_cache_path: Optional[str] = None,
@@ -560,10 +588,6 @@ def fit(
                     that require custom batching (variable-size inputs).
         output_dir: if given, save best checkpoint + loss curve here; else write nothing.
         device:     defaults to CUDA if available, then Apple-Silicon MPS, else CPU.
-        quantizer:  "observer" (default) uses per-layer EMA-percentile activation ranges,
-                    matching the static quantizer used at evaluation. "dynamic" restores
-                    the original per-batch min-max behaviour, kept so earlier runs remain
-                    reproducible.
         early_stopping:
                     False runs the full `epochs` budget. Use it when the LR schedule
                     matters: `CosineAnnealingLR(T_max=epochs)` anneals to zero at `epochs`
@@ -624,8 +648,6 @@ def fit(
     Returns:
         The trained student (a new nn.Module; the input `model` is unchanged).
     """
-    if quantizer not in ("observer", "dynamic"):
-        raise ValueError(f"quantizer must be 'observer' or 'dynamic', got {quantizer!r}")
     if accum_steps < 1:
         raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
     if device is None:
@@ -721,7 +743,7 @@ def fit(
           f"| w_bits={tuple(w_bits)} "
           f"a_bits={'fp (weight-only)' if a_bits is None else tuple(a_bits)} "
           f"feat_dim={teacher_cache.shape[1]}")
-    print(f"[rsqr] quantizer={quantizer} early_stopping={early_stopping}")
+    print(f"[rsqr] early_stopping={early_stopping}")
     if accum_steps > 1:
         steps = -(-len(train_pos) // (batch_size * accum_steps))
         print(f"[rsqr] accum_steps={accum_steps} -> effective batch "
@@ -730,20 +752,15 @@ def fit(
 
     # One observer per quantizable layer. An activation *range* does not depend on the
     # bit-width, so a single set serves every config the sampler will draw.
-    observers = None
     obs_seed = None
-    if quantizer == "observer":
-        # Attached even on a weight-only run: `_quant_ctx` keys the per-channel symmetric
-        # weight quantizer off this being non-None, and the legacy path it would otherwise
-        # fall back to is the per-tensor min-max one the evaluation no longer uses.
-        observers = attach_observers(student)
-        if a_bits is not None:
-            # Seeded from the train loader: it is what the model actually trains on, and it
-            # is the larger of the two, so more of the network is exercised before epoch 1.
-            _init_observers(student, train_loader, observers, device, use_amp,
-                            _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits,
-                            freeze_bn=bn_is_frozen)
-            obs_seed = _observer_summary(observers)
+    observers = attach_observers(student)
+    if a_bits is not None:
+        # Seeded from the train loader: it is what the model actually trains on, and it
+        # is the larger of the two, so more of the network is exercised before epoch 1.
+        _init_observers(student, train_loader, observers, device, use_amp,
+                        _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits,
+                        freeze_bn=bn_is_frozen)
+        obs_seed = _observer_summary(observers)
 
     # ── optimizer / scheduler / sampler ─────────────────────────────────────
     optimizer = torch.optim.Adam(student.parameters(), lr=lr)
@@ -763,7 +780,7 @@ def fit(
     meta = {"w_bits": list(w_bits), "a_bits": None if a_bits is None else list(a_bits), "epochs": epochs, "lr": lr,
             "batch_size": batch_size, "accum_steps": accum_steps,
             "n_train": len(train_pos), "n_val": len(val_pos),
-            "quantizer": quantizer, "early_stopping": early_stopping,
+            "early_stopping": early_stopping,
             "freeze_bn": freeze_bn, "bn_is_frozen": bn_is_frozen, "n_bn": n_bn,
             "seed": seed, "teacher_cache_key": cache_key,
             "provenance": provenance(config={
@@ -772,7 +789,7 @@ def fit(
                 "epochs": epochs, "lr": lr,
                 "batch_size": batch_size, "accum_steps": accum_steps,
                 "n_train": n_train, "val_frac": val_frac,
-                "quantizer": quantizer, "early_stopping": early_stopping,
+                "early_stopping": early_stopping,
                 "freeze_bn": freeze_bn},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
@@ -821,10 +838,9 @@ def fit(
                                    exempt=exempt, exempt_bits=exempt_bits,
                                    bn_is_frozen=bn_is_frozen)
         scheduler.step()
-        if observers is not None:
-            snap = _observer_summary(observers)
-            if snap is not None:
-                observer_curve.append({"epoch": epoch, **snap})
+        snap = _observer_summary(observers)
+        if snap is not None:
+            observer_curve.append({"epoch": epoch, **snap})
 
         val_history.append(val_loss)
         state_buffer.append(

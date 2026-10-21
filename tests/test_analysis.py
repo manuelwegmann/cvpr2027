@@ -267,11 +267,11 @@ def test_nested_dids_are_computed_from_the_nested_column(tmp_path):
 
 # ── a dead cell must not take down the summary for the healthy ones ───────────
 #
-# Merlin's `feat_teacher__w3a4__dynamic_minmax` overflows (4.6M NaN over 2496 of 2500
-# rows: 3-bit per-tensor weights under the legacy dynamic quantizer). LAPACK answers a
-# non-finite matrix with LinAlgError rather than NaN, so `agreement_table` used to raise
-# *after* E3 had written features.npz — losing the summary for 67 healthy cells, and 16 h
-# of GPU with it, over one cell nobody relies on.
+# A Merlin w3a4 cell once overflowed (4.6M NaN over 2496 of 2500 rows: 3-bit per-tensor
+# weights under a dynamic min-max quantizer). LAPACK answers a non-finite matrix with
+# LinAlgError rather than NaN, so `agreement_table` used to raise *after* E3 had written
+# features.npz — losing the summary for 67 healthy cells, and 16 h of GPU with it, over
+# one cell nobody relies on.
 
 def _payload_with_one_dead_cell(n=64, d=16):
     rng = np.random.default_rng(0)
@@ -279,15 +279,15 @@ def _payload_with_one_dead_cell(n=64, d=16):
     payload = {
         "feat_teacher__fp": fp,
         "feat_teacher__w8a8__ptq_best": fp + 0.01 * rng.normal(size=(n, d)),
-        "feat_teacher__w3a4__dynamic_minmax": fp.copy(),
+        "feat_teacher__w3a4__ptq_naive": fp.copy(),
         "feat_s_rand__fp": fp + 0.05 * rng.normal(size=(n, d)),
     }
-    dead = payload["feat_teacher__w3a4__dynamic_minmax"]
+    dead = payload["feat_teacher__w3a4__ptq_naive"]
     dead[: n - 2] = np.nan          # most rows dead, a couple survive
     dead[0, 0] = np.inf
     cells = [("teacher", "fp", "fp", "feat_teacher__fp"),
              ("teacher", "w8a8", "ptq_best", "feat_teacher__w8a8__ptq_best"),
-             ("teacher", "w3a4", "dynamic_minmax", "feat_teacher__w3a4__dynamic_minmax"),
+             ("teacher", "w3a4", "ptq_naive", "feat_teacher__w3a4__ptq_naive"),
              ("s_rand", "fp", "fp", "feat_s_rand__fp")]
     return payload, cells
 
@@ -299,11 +299,11 @@ def test_agreement_table_survives_a_non_finite_cell(capsys):
     df = agreement_table(payload, cells)
 
     assert len(df) == len(cells), "a dead cell must still get a row, not vanish"
-    dead = df[df.scheme == "dynamic_minmax"].iloc[0]
+    dead = df[df.scheme == "ptq_naive"].iloc[0]
     assert np.isnan(dead.effective_rank) and np.isnan(dead.spread)
     assert dead.n_nonfinite_rows == 62
 
-    healthy = df[df.scheme != "dynamic_minmax"]
+    healthy = df[df.scheme != "ptq_naive"]
     assert healthy.effective_rank.notna().all(), "healthy cells must be unaffected"
     assert (healthy.n_nonfinite_rows == 0).all()
     assert "w3a4" in capsys.readouterr().out, "the dead cell must be named, not swallowed"
@@ -314,7 +314,7 @@ def test_agreement_table_is_unchanged_when_every_cell_is_finite():
     from rsqr_eval.extract import agreement_table
 
     payload, cells = _payload_with_one_dead_cell()
-    payload["feat_teacher__w3a4__dynamic_minmax"] = payload["feat_teacher__fp"] * 0.9
+    payload["feat_teacher__w3a4__ptq_naive"] = payload["feat_teacher__fp"] * 0.9
     df = agreement_table(payload, cells)
     assert df.effective_rank.notna().all()
     assert (df.n_nonfinite_rows == 0).all()

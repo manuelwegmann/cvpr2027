@@ -91,7 +91,7 @@ def test_pick_cell_prefers_ptq_best_when_several_schemes_exist(tmp_path):
 
 
 def test_pick_cell_refuses_an_ambiguous_choice(tmp_path):
-    z = np.load(_features(tmp_path / "f.npz", schemes=("ptq_naive", "dynamic_minmax")))
+    z = np.load(_features(tmp_path / "f.npz", schemes=("ptq_naive", "ptq_other")))
     cells = marginals.load_cells(z)
     with pytest.raises(SystemExit, match="ambiguous"):
         marginals.pick_cell(cells, "teacher", "w4a4")

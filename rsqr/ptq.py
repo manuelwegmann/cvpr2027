@@ -1,12 +1,12 @@
 """Post-training quantization: calibration, clipping policies, and static fake-quant.
 
-`_quant.py` recomputes `x.min()/x.max()` on every forward. That is fine as a training-time
-noise model but it is not a deployable quantizer, and using it to *evaluate* a baseline
-understates what PTQ can do: a real integer kernel needs a scale baked into the graph, and
-min/max hands the whole range to whichever single element is most extreme — at 4 bits there
-are 16 levels in total, so one outlier can cost most of the resolution. Worse, at batch
-size 1 the range is derived from the very sample being evaluated, which is an oracle no
-deployment has.
+A dynamic quantizer recomputes `x.min()/x.max()` on every forward. That is fine as a
+training-time noise model but it is not a deployable quantizer, and using it to *evaluate*
+a baseline understates what PTQ can do: a real integer kernel needs a scale baked into the
+graph, and min/max hands the whole range to whichever single element is most extreme — at
+4 bits there are 16 levels in total, so one outlier can cost most of the resolution. Worse,
+at batch size 1 the range is derived from the very sample being evaluated, which is an
+oracle no deployment has.
 
 This module implements what PTQ actually does: push a calibration set through the model,
 record each layer's input-activation distribution as a histogram, then choose a clipping

@@ -292,8 +292,13 @@ Each unit: one implementing agent, then three independent reviewers (completenes
 | Unit | Removes | Status | Tests |
 |---|---|---|---|
 | R1 | chunked attention | done 2026-10-21; 3/3 reviewers OK, no fixes | 369 passed, 1 skipped (= baseline); 1 test adapted, none deleted |
+| R2 | legacy quantizer (`_quant.py`, `quantizer="dynamic"`, `dynamic_minmax`, the package export) | done 2026-10-21; 3/3 reviewers OK, no fixes | 364 passed, 1 skipped; 5 tests of the removed quantizer deleted; 6 converted to the kept path (2 gradient-accumulation tests had silently run the legacy quantizer) |
 
 Leftovers noticed in passing, each for the unit named:
 - `rsqr_eval/mem_probe.py:32`: the docstring example names `nnfoundation_vit` (backbone cleanup).
 - `rsqr_eval/_slurm.py`: RESOURCES entries `profile_step`, `attn_probe`, `smoke_scope` for dropped tools (step 5, cluster profile).
+- R2: `rsqr.fit` no longer writes `"quantizer"` into results/provenance, so `config_hash` differs from archive runs with otherwise identical settings (behaviour unchanged).
+- R2: `extract --schemes` with an unknown name fails only after calibration/search; an argparse-time check would be cheap (step 4 or 5).
+- R2 -> R3: the converted fixtures in `tests/test_analysis.py` (dead cell now `ptq_naive`) and `tests/test_marginals.py` (`ptq_naive`/`ptq_other`) need re-converting when R3 removes `ptq_naive`.
+- R2: a history comment in `rsqr_eval/extract.py:~260` still names `dynamic_minmax`; reword it like the matching test comment.
 - The dropped `test_chunked_attention.py` held the only test of a backward pass through the patched attention. A non-chunked replacement is due with the B5 linear-P training build.

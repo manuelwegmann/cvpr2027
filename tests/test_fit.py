@@ -1,6 +1,6 @@
 """Tests for the training loop, focused on what the paper runs depend on.
 
-These are CPU smoke tests on a tiny model: that both quantizer paths train, that the
+These are CPU smoke tests on a tiny model: that training runs, that the
 caller's model is genuinely left alone, that the teacher cache is safe to reuse, and that
 the artifacts carry what the analysis later reads out of them.
 """
@@ -48,13 +48,11 @@ def _results(tmp_path):
     return json.loads((tmp_path / "results.json").read_text())
 
 
-@pytest.mark.parametrize("quantizer", ["observer", "dynamic"])
-def test_fit_runs_on_both_quantizer_paths(tmp_path, quantizer):
-    student = _fit(tmp_path, quantizer=quantizer)
+def test_fit_runs(tmp_path):
+    student = _fit(tmp_path)
     assert isinstance(student, nn.Module)
     out = student(torch.randn(4, 16))
     assert out.shape == (4, 8) and torch.isfinite(out).all()
-    assert _results(tmp_path)["quantizer"] == quantizer
 
 
 def test_caller_model_is_left_untouched(tmp_path):
@@ -67,11 +65,6 @@ def test_caller_model_is_left_untouched(tmp_path):
         assert torch.equal(p, b)
 
 
-def test_bad_quantizer_is_rejected_before_any_work(tmp_path):
-    with pytest.raises(ValueError, match="quantizer must be"):
-        _fit(tmp_path, quantizer="percentile")
-
-
 def test_early_stopping_disabled_runs_the_full_budget(tmp_path):
     """The paper runs use a fixed budget so the cosine LR schedule completes and all
     students get identical treatment."""
@@ -80,16 +73,11 @@ def test_early_stopping_disabled_runs_the_full_budget(tmp_path):
 
 
 def test_observer_curve_is_recorded_for_auditing_range_drift(tmp_path):
-    _fit(tmp_path, epochs=3, quantizer="observer")
+    _fit(tmp_path, epochs=3)
     curve = _results(tmp_path)["observer_curve"]
     assert [r["epoch"] for r in curve] == [0, 1, 2, 3]     # epoch 0 = as seeded
     assert {"epoch", "n_ready", "lo_median", "hi_median"} <= set(curve[0])
     assert curve[0]["n_ready"] > 0
-
-
-def test_dynamic_path_records_no_observer_curve(tmp_path):
-    _fit(tmp_path, epochs=2, quantizer="dynamic")
-    assert _results(tmp_path)["observer_curve"] == []
 
 
 def test_provenance_is_embedded(tmp_path):
@@ -153,6 +141,7 @@ def _accum_step(n, batch_size, accum_steps):
     from torch.utils.data import DataLoader
 
     from rsqr.fit import _Aligned, _make_collate, _train_epoch
+    from rsqr.ptq import attach_observers
 
     torch.manual_seed(0)
     data = _Feats(n=n)
@@ -164,8 +153,8 @@ def _accum_step(n, batch_size, accum_steps):
                         batch_size=batch_size, shuffle=False, num_workers=0,
                         collate_fn=_make_collate(None))
     _train_epoch(model, loader, opt, _FixedSampler(), cache,
-                 torch.device("cpu"), use_amp=False, freeze_bn=False, observers=None,
-                 accum_steps=accum_steps)
+                 torch.device("cpu"), use_amp=False, freeze_bn=False,
+                 observers=attach_observers(model), accum_steps=accum_steps)
     return [p.detach().clone() for p in model.parameters()]
 
 
@@ -188,6 +177,7 @@ def test_accum_steps_divides_the_optimizer_steps_per_epoch():
     from torch.utils.data import DataLoader
 
     from rsqr.fit import _Aligned, _make_collate, _train_epoch
+    from rsqr.ptq import attach_observers
 
     class _Counting(torch.optim.SGD):
         n_steps = 0
@@ -204,7 +194,8 @@ def test_accum_steps_divides_the_optimizer_steps_per_epoch():
                             collate_fn=_make_collate(None))
         _train_epoch(model, loader, _Counting(model.parameters(), lr=0.1), _FixedSampler(),
                      torch.randn(n, 8), torch.device("cpu"), use_amp=False,
-                     freeze_bn=False, observers=None, accum_steps=accum)
+                     freeze_bn=False, observers=attach_observers(model),
+                     accum_steps=accum)
         assert _Counting.n_steps == expected, (n, accum, _Counting.n_steps)
 
 

@@ -69,7 +69,6 @@ def main():
                          "averages over the bit grid rather than following one cell. It "
                          "also divides optimizer steps per epoch by this factor, so raise "
                          "--lr (or --epochs) alongside it.")
-    ap.add_argument("--quantizer", default="observer", choices=["observer", "dynamic"])
     ap.add_argument("--no-freeze-bn", dest="freeze_bn", action="store_false",
                     help="Train with BatchNorm live (batch statistics) instead of frozen. "
                          "Required on Merlin: frozen BatchNorm removes the only anchor on "
@@ -164,7 +163,7 @@ def main():
           f"(calib {len(split['calib_names'])} + dev {len(split['dev_names'])} excluded)")
     a_desc = "fp (weight-only)" if args.a_bits is None else tuple(args.a_bits)
     print(f"[train] w_bits={tuple(args.w_bits)} a_bits={a_desc} "
-          f"epochs={args.epochs} quantizer={args.quantizer} "
+          f"epochs={args.epochs} "
           f"eff_batch={args.batch_size * args.accum_steps}")
 
     # T* carries the split it was calibrated under (fold_bn writes ptq_split.json beside
@@ -191,7 +190,6 @@ def main():
         epochs=args.epochs, lr=args.lr, batch_size=args.batch_size,
         accum_steps=args.accum_steps,
         n_train=-1, output_dir=args.out,
-        quantizer=args.quantizer,
         early_stopping=args.early_stopping,
         freeze_bn=args.freeze_bn,
         teacher_cache_path=args.teacher_cache,

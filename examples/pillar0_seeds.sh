@@ -118,7 +118,7 @@ for r in $REPLICATES; do
   submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
     "$ALLOC python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
 --split $RD/ptq_split.json --seed $SEED \
---w-bits 4 8 --a-bits 4 8 --epochs 20 --lr 3e-5 --batch-size 1 --quantizer observer \
+--w-bits 4 8 --a-bits 4 8 --epochs 20 --lr 3e-5 --batch-size 1 \
 --teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT" >/dev/null
 done
 

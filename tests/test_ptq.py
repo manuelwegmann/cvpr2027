@@ -2,8 +2,7 @@
 
 These check the properties the evaluation actually leans on: that more bits means less
 error, that per-channel beats per-tensor, that clipping policies do what their names say,
-that calibration is deterministic, and that the legacy dynamic path still reproduces the
-old `_quant.py` numerically so previously published results stay re-derivable.
+and that calibration is deterministic.
 """
 
 import numpy as np
@@ -11,8 +10,6 @@ import pytest
 import torch
 import torch.nn as nn
 
-from rsqr._quant import fake_quantize as legacy_fake_quantize
-from rsqr._quant import quantized_forward as legacy_quantized_forward
 from rsqr.ptq import (DEFAULT_A_POLICIES, DEFAULT_W_POLICIES, ActHistogram, Calibration,
                       EMAPercentileObserver, QuantSpec, attach_observers, calibrate,
                       parse_bits, quantize_weight, quantized_forward, select_policy)
@@ -480,27 +477,6 @@ def test_observers_only_update_when_asked():
                                observers=obs, update_observers=True):
             m(torch.randn(4, 32))
     assert all(o.ready for o in obs.values())
-
-
-# ── legacy compatibility ───────────────────────────────────────────────────
-
-def test_legacy_quant_path_is_untouched():
-    """`_quant.py` must keep producing exactly what it produced before, so every number
-    already published from it stays re-derivable."""
-    torch.manual_seed(0)
-    x = torch.randn(1000)
-    q = legacy_fake_quantize(x, 4)
-    x_min, x_max = x.min(), x.max()
-    scale = (x_max - x_min).clamp(min=1e-8) / (2 ** 4 - 1)
-    assert torch.allclose(q, torch.round((x - x_min) / scale) * scale + x_min)
-
-
-def test_legacy_context_manager_still_runs():
-    m = _model()
-    x = torch.randn(4, 32)
-    with torch.no_grad():
-        with legacy_quantized_forward([m], 4, 4):
-            assert torch.isfinite(m(x)).all()
 
 
 # ── spec plumbing ──────────────────────────────────────────────────────────

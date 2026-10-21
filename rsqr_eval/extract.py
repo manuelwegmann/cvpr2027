@@ -39,7 +39,6 @@ from torch.utils.data import DataLoader, Subset
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr._provenance import provenance                                    # noqa: E402
-from rsqr._quant import quantized_forward as legacy_quantized_forward      # noqa: E402
 from rsqr.ptq import (Calibration, QuantSpec, bn_modules, bn_stats,       # noqa: E402
                       calibrate_many, collect_bn_stats, parse_bits,
                       quantized_forward, select_policy,
@@ -49,7 +48,7 @@ from rsqr_eval.splits import (CALIB_SEED, assert_checkpoint_split,  # noqa: E402
                               resolve_and_persist, split_fingerprint)
 
 DEFAULT_CONFIGS = "fp,w8a8,w8a4,w6a6,w4a8,w4a4,w4a3,w4a2,w3a4,w2a8,w2a4,w2a2"
-DEFAULT_SCHEMES = "ptq_best,ptq_naive,dynamic_minmax"
+DEFAULT_SCHEMES = "ptq_best,ptq_naive"
 
 # `--ckpt name=random[@ref.pt][#seed]` builds the backbone's architecture with untrained
 # weights instead of loading a checkpoint. See parse_random() for what `@ref.pt` is for.
@@ -570,8 +569,6 @@ def main():
                     continue
                 for tag, w, a in configs:
                     for sch in (["fp"] if w is None and a is None else schemes):
-                        if sch == "dynamic_minmax":
-                            continue          # its ranges are per-batch; nothing to freeze
                         spec = (None if w is None and a is None
                                 else spec_for(mname, tag, w, a, sch))
                         bnstats[(mname, tag, sch)] = collect_bn_stats(
@@ -607,17 +604,13 @@ def main():
                     for sch in schemes:
                         key = f"feat_{mname}__{tag}__{sch}"
                         with bn_stats(model, bnstats.get((mname, tag, sch))):
-                            if sch == "dynamic_minmax":
-                                with legacy_quantized_forward([model], w, a):
-                                    f = model(x)
-                            else:
-                                with quantized_forward([model],
-                                                       spec_for(mname, tag, w, a, sch),
-                                                       calibs[mname],
-                                                       weight_range_cache=wcache,
-                                                       exempt=exempt,
-                                                       exempt_bits=exempt_bits):
-                                    f = model(x)
+                            with quantized_forward([model],
+                                                   spec_for(mname, tag, w, a, sch),
+                                                   calibs[mname],
+                                                   weight_range_cache=wcache,
+                                                   exempt=exempt,
+                                                   exempt_bits=exempt_bits):
+                                f = model(x)
                         acc[key].append(f.float().cpu())
 
     # A backbone that owns its labels (image-classification datasets: the class index is

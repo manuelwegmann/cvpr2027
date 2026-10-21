@@ -34,7 +34,12 @@ bit-widths, so it survives low-bit quantization.
 5. **No Claude attribution** in commit messages or anywhere in the repo history.
 6. Verify a job's state (`sacct`, filtering batch/extern steps) before reporting it.
 
-## Where things stand (2026-10-21)
+## Where things stand
+
+**`ROADMAP.md` is the living status file: what is done, running and left, kept current after
+every unit. Read it first; the notes below are the background.**
+
+### Background (2026-10-21)
 
 `METHOD.md` draft 2: every item is decided except two groups.
 
