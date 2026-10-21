@@ -4,12 +4,16 @@ Every file below was copied **byte for byte** on 2026-10-21 from the archive `/h
 
 The only exception is `.gitignore`: it was copied, then had a clearly marked block appended (the anchored data rule). Its sha256 below is of the archive original.
 
+The table records the step-2 snapshot only (the first commit). Later units change or delete files; they are recorded in PORTING.md, "Step 3 progress", and rows for deleted files are marked here.
+
 Status (see PORTING.md, approved group by group with the user on 2026-10-21):
 - **keep**: no planned change.
 - **keep-trim**: changed in later commits, per PORTING_trims.md.
 - **temporary**: copied only so the snapshot imports; deleted in a later commit.
 
-Files written new in this repo (not copies): CLAUDE.md, METHOD.md, PORTING.md, PORTING_trims.md, PROVENANCE.md, data/README.md, data/checksums.sha256.
+Three **keep** files may still change as a side effect of other items (PORTING.md, PORTING_trims.md): `tests/test_decomp.py` (the decomp trims), `tests/_fixtures/tiny_backbone.py` (B1b) and `tests/test_stats.py` (if `stats.benjamini_hochberg` is trimmed).
+
+Files written new in this repo (not copies): CLAUDE.md, METHOD.md, PORTING.md, PORTING_trims.md, PROVENANCE.md, ROADMAP.md (added with R2), data/README.md, data/checksums.sha256.
 
 | File | Status | sha256 |
 |---|---|---|
@@ -23,7 +27,7 @@ Files written new in this repo (not copies): CLAUDE.md, METHOD.md, PORTING.md, P
 | `pyproject.toml` | keep-trim | `175b22312b246fbc9a4b075ad5375516df5dda62504029033f5b45f07ef49481` |
 | `rsqr/__init__.py` | keep-trim | `86cc6266905be6edea59b800e27f7dad1b9233cabe0559607bd07bc34dc8c0fa` |
 | `rsqr/_provenance.py` | keep | `48572d75ef7cf119041e4e0122e866523f23fe2ad1ec5f1cd914a435c041d633` |
-| `rsqr/_quant.py` | keep-trim | `e3687c38d00836e969a3db931d11ddf43e8e844240ac94f77889e63db1b4a6ac` |
+| `rsqr/_quant.py` | keep-trim; **deleted in R2** | `e3687c38d00836e969a3db931d11ddf43e8e844240ac94f77889e63db1b4a6ac` |
 | `rsqr/fit.py` | keep-trim | `00b2d10897535380e5914cfd3b16e88be6af663a7d3b9977a0d5e22b3bc502db` |
 | `rsqr/ptq.py` | keep-trim | `61317005e758fea0a711f8a7d1b5b316047fe32e03b1c1d07284d5514da4ba1e` |
 | `rsqr_eval/__init__.py` | keep | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |

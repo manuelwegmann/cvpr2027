@@ -2,7 +2,9 @@
 
 Auto-loaded by Claude Code in this directory. Written 2026-10-21 on the old cluster (KU
 Hendrix), where this repo was started. Claude's memory from there does **not** come along;
-this file, `METHOD.md` and (later) `PROTOCOL.md` are the whole record.
+the whole record is this file, `ROADMAP.md` (status, read first), `METHOD.md` (binding
+method), `PORTING.md` + `PORTING_trims.md`, `PROVENANCE.md`, `data/README.md` and, later,
+`PROTOCOL.md`.
 
 ## What this repo is
 
@@ -25,6 +27,18 @@ bit-widths, so it survives low-bit quantization.
 2. **The user launches every job. Claude never submits** (no `sbatch`, no `--submit`, no
    background launches of deliverables). Building a script is not launching it: write it,
    hand over the exact command, stop. Background diagnostics to answer a question are fine.
+   - **On Hendrix, hand jobs over as a raw `sbatch --wrap=...`, never as `--submit`.**
+     The `--submit` path imports numpy and friends on the login node first, which stalls
+     for minutes on the NFS home mount. Mirror what `rsqr_eval/_slurm.py:submit` would
+     build: resources from its `RESOURCES` table, `--job-name=rsqr_<stage>`, and the same
+     `--wrap` body (venv activation, `cd` to the repo, the `OMP/OPENBLAS/MKL_NUM_THREADS=1`
+     pins and `TORCH_DISABLE_NATIVE_JIT=1`). Read `_slurm.py` for the current values.
+     **Until `scripts/setup_env.sh` exists, this repo has no `.venv` of its own**, although
+     `_slurm.py` points at `{REPO}/.venv`. On Hendrix the wrap body therefore activates the
+     archive's venv (`source /home/nlr950/Dir/rsqr/.venv/bin/activate`) and sets
+     `PYTHONPATH=/home/nlr950/Dir/rsqr_gefion`. That venv has the archive's `rsqr` installed
+     in editable mode, so without `PYTHONPATH` a job would run the archive's code. The Gefion
+     convention is decided with the Slurm profile.
 3. **`METHOD.md` is binding.** No method choice (quantizer variant, scope, exemption,
    estimator, endpoint) may be implemented unless it is written there. Changes go into
    `METHOD.md` first, dated, with the user's agreement. The archive once quantized attention
@@ -41,7 +55,8 @@ every unit. Read it first; the notes below are the background.**
 
 ### Background (2026-10-21)
 
-`METHOD.md` draft 2: every item is decided except two groups.
+`METHOD.md` draft 2: every item is decided except three groups: A7, the data-talk items, and the
+14 open implementation questions (METHOD.md "Open implementation questions"). The first two:
 
 - **A7, Pillar-0 preprocessing: waiting on the user's supervisor.** The official pipeline
   (YalaLab/rave) became public and differs from the archive's reconstruction in windows,
@@ -50,8 +65,9 @@ every unit. Read it first; the notes below are the background.**
 - **The data talk: to be held on Gefion.** Agenda below.
 
 **Code (2026-10-21):** the keep/drop list (`PORTING.md`) was approved group by group with
-the user. The verbatim snapshot is in place: 76 archive files, byte-identical, listed with
-sha256 in `PROVENANCE.md`. `.gitignore` gained the anchored data rule.
+the user. The verbatim snapshot (76 archive files, byte-identical, listed with sha256 in
+`PROVENANCE.md`) was the first commit; R1 and R2 have since changed or deleted files.
+`ROADMAP.md` has the current state. `.gitignore` gained the anchored data rule.
 
 Next, one unit per commit (the user commits):
 - step 3, removals;
@@ -59,16 +75,23 @@ Next, one unit per commit (the user commits):
 - step 5, portability.
 
 The per-file work list is `PORTING_trims.md`. Its line numbers are approximate; re-check
-them against the file. Its 14 open questions (end of `PORTING.md`) are settled in METHOD.md
-before the code they touch. `fold_bn --bn-stats published` is kept until the user decides
-(see C6/A7).
+them against the file. The 14 open implementation questions (end of `PORTING.md`,
+summarised in `METHOD.md` "Open implementation questions") are decided in METHOD.md before
+the code they touch. `fold_bn --bn-stats published` is kept until the user decides (see
+C6/A7).
 
-Testing: run the suite from the repo root as
-`PYTHONPATH=$PWD python -m pytest tests/ -p no:cacheprovider`. On Hendrix the archive's
+Testing (Hendrix, until `scripts/setup_env.sh` exists), the canonical command:
+```
+cd /home/nlr950/Dir/rsqr_gefion && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 \
+  /home/nlr950/Dir/rsqr/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs
+```
+Bare `python` on Hendrix is Python 3.6 and must not be used. The archive's
 `.venv` also has the *archive's* `rsqr` installed in editable mode. `PYTHONPATH` is what
 makes the copy here win, including in test subprocesses.
-Snapshot baseline (2026-10-21, Hendrix CPU): **369 passed, 1 skipped, 0 failed**. Every
-later commit is compared against it.
+Snapshot baseline (2026-10-21, Hendrix CPU): **369 passed, 1 skipped, 0 failed**. The
+**current** baseline after each unit is kept in `ROADMAP.md` ("Resume here"); after R2 it is
+364 passed, 1 skipped. The unit procedure (copy the tree as the pre-unit baseline,
+implement, three reviewers, fix, verify) is also in `ROADMAP.md`.
 
 Then PROTOCOL v2, committed **before** the first Gefion job, so that pre-registration is
 provable.
@@ -92,8 +115,9 @@ provable.
 
 **Data that has to move:**
 - Merlin CT volumes, `*.nii.gz`. On Hendrix: `/home/nlr950/Dir/CT-CLIP/data/merlin_data/`,
-  5,099 files, **647 GB** (~127 MB per scan). The full set is ~25.5k scans per the Merlin
-  README, i.e. **~3.2 TB**.
+  5,097 `*.nii.gz` volumes (5,099 entries in the folder), **597 GB** of file data (~117 MB
+  per scan; 647 GiB of disk use). The full set is ~25.5k scans per the Merlin README, i.e.
+  **~3 TB**.
 - Tables in `/home/nlr950/Dir/CT-CLIP/data/`:
   - `zero_shot_findings_disease_cls.csv`: labels, 25,275 rows, 30 conditions, `-1` = not
     determinable, masked;
@@ -110,10 +134,15 @@ provable.
 - Universe [A2]:
   - Which scans are "the full set": downloaded ∩ report ∩ label row.
   - Whether Merlin's official split matters.
-  - The archive's scan index came from CT-CLIP's dataset class (`ct_clip` package); the new
-    repo needs its own index builder.
+  - The archive's scan index came from CT-CLIP's `scripts/data_inference_nii.py:
+    CTReportDatasetinfer`, put on `sys.path` by `rsqr_eval/models/ctclip.py:build_dataset`
+    (not the installed `ct_clip` package). The new repo needs its own index builder that
+    reproduces that loader's filtering. The Hendrix `merlin_data/` also holds two
+    non-volume folders (`teacher_cache/`, `teacher_features_all/`) that the index must
+    ignore.
 - Split sizes [A3]: archive holdout 2,500, calib 256, dev 256, train pool the rest (2,030
-  of 5,042). STL-10 calib/dev 512 of the 5,000 training images, test 8,000 fixed.
+  of 5,042). STL-10: calib 512 + dev 512 of the 5,000 training images (train 3,976);
+  test 8,000 fixed.
 - Condition threshold and list [A5]: the rule type is agreed (minimum positives and
   negatives on every replicate holdout, label counts only); the archive used 50/50. The QAT
   conditions are chosen from counts on Gefion, before any features exist [E1].

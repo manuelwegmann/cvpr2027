@@ -1,7 +1,10 @@
 # RSQR method sheet
 
-**Draft 2, 2026-10-21.** All items are decided except A7 (Pillar-0 preprocessing, pending
-the user's supervisor) and the items marked `OPEN (data talk)`. Draft 1 was 2026-10-20. This sheet is the single source for every choice that changes
+**Draft 2, 2026-10-21 (updated later the same day).** All items are decided except A7
+(Pillar-0 preprocessing, pending the user's supervisor), the items marked
+`OPEN (data talk)`, and the 14 implementation questions listed under "Open implementation
+questions" below (from PORTING.md; each is decided here before the code it touches).
+Draft 1 was 2026-10-20. This sheet is the single source for every choice that changes
 *what is measured*. Code in this repo must not implement a choice that is not written here.
 A change is made here first, dated, and then in code. PROTOCOL v2 is derived from this
 sheet once it is agreed.
@@ -79,9 +82,10 @@ choice (2026-10-20).
   more steps at that lr.
 - **A5.** *Archive:* a condition is admitted if it has ≥ 50 positives and ≥ 50 negatives
   on the holdout, `-1` masked; the 15-condition list was frozen on the 5,042 universe
-  (`rsqr_eval/labels.py:66-75`). *Proposal:* pre-register the rule, apply it on every
-  replicate's holdout, and freeze the list from label counts alone, before any feature
-  exists. Re-run the `-1` label audit (`audit_labels.py`) on the full set: in the archive,
+  (`rsqr_eval/labels.py:66-75`). *Decided 2026-10-21:* pre-register the rule, apply it on
+  every replicate's holdout, and freeze the list from label counts alone, before any
+  feature exists. The rule's form (reject a replicate draw that starves a condition vs
+  admit only conditions that pass on every holdout) is still open: question 9 below. Re-run the `-1` label audit (`audit_labels.py`) on the full set: in the archive,
   49.1% of atelectasis `-1` rows contained affirmative findings.
 - **A7. Pillar-0 preprocessing: the official pipeline is public now (found 2026-10-21).**
   The archive reconstructed it (`rsqr_eval/models/pillar0.py:151-235`) because
@@ -249,7 +253,7 @@ choice (2026-10-20).
   - Never exempted: attention sites and the last layer (there is no classifier to protect).
   - **Disclosed asymmetry:** Pillar-0 caches the `cpb_mlp` output in eval mode, so the
     positional embedding is effectively FP at evaluation, but 8-bit and trained during
-    student training (PROTOCOL §6.1). Lean: keep and disclose.
+    student training (PROTOCOL §6.1). **Agreed:** keep and disclose.
 - **B7.** `torch.round` (half-to-even). Weights' STE is masked through the clamp,
   activations' through an explicit mask. Written down so it is a stated choice.
 - **B8. Precision.**
@@ -333,7 +337,7 @@ choice (2026-10-20).
   - ResNet18 has no dropout; timm's ViT defaults to 0.
   - So the student in `train()` mode computes the same function as in `eval()` apart from
     BatchNorm, which is frozen.
-  - *Proposal:* assert this at model build (no active Dropout/DropPath module), so a config
+  - *Decided 2026-10-21:* assert this at model build (no active Dropout/DropPath module), so a config
     or library change cannot switch it on silently.
 - **C5. Early stopping.**
   - *Agreed on* (2026-10-20); the archive's Pillar-0 replicates ran with it *off*
@@ -387,7 +391,7 @@ choice (2026-10-20).
   - `dynamic_minmax`: per-batch ranges, the old strawman.
 
   Only `ptq_best` was used for results. Dropping the other two also removes the per-tensor
-  weight option and the legacy quantizer (G).
+  weight option, the legacy quantizer and `rsqr.ptq`'s per-batch `a_policy="dynamic"` (G).
 - **D2. Policy search.**
   - *What it does:* for each model and each cell it tries 30 candidate quantizers: 2
     weight clips (minmax, mse) × 15 activation clips (minmax, mse, p99.999, p99.99, p99.9,
@@ -438,8 +442,9 @@ choice (2026-10-20).
 - **D6.** An untrained network is a stronger floor than chance, because a random deep net
   is a structured nonlinear function that a probe can use.
   - In the archive, the pilot's three random nets scored 0.657 against Pillar-0's ~0.80.
-  - *Proposal:* `random@T_star.pt#{0,1,2}`, extracted at fp in the same job as each
-    replicate's grid, and part of the standard chain rather than an add-on.
+  - *Decided 2026-10-21:* `random@T_star.pt#{0,1,2}`, extracted at fp in the same job as
+    each replicate's grid, and part of the standard chain rather than an add-on. Its place
+    in the chain and the STL-10 BN treatment are still open: question 10 below.
   - "Signal retained" = 100 · (AUROC − floor) / (teacher-FP AUROC − floor), as a ratio of
     means over conditions.
 - **D7. Geometry arms** (ρ_k, PCA-truncated probes, marginals).
@@ -567,7 +572,9 @@ choice (2026-10-20).
 | `quantizer="dynamic"` in `rsqr.fit` | Same quantizer, kept only to reproduce old runs. |
 | `dynamic_minmax` and `ptq_naive` extraction schemes | D1. |
 | Per-tensor weight option (`w_granularity="per_tensor"`) | Used only by `ptq_naive`; BN folding is exact only per channel. |
-| `fold_bn --bn-stats published`, `extract --recalibrate-bn` | Merlin-only remedies. |
+| `a_policy="dynamic"` in `rsqr.ptq` (per-batch activation ranges, recomputed on every forward) | Approved by the user 2026-10-21 in group 1 of the keep/drop review ("per-tensor and per-batch modes are removed"); follows D1 and B10 (static ranges). Added 2026-10-21. |
+| `extract --recalibrate-bn` | Merlin-only remedy. |
+| *Not removed:* `fold_bn --bn-stats published` | **Kept pending the user's decision (C6/A7), 2026-10-21.** Folding the published statistics may be right if the official preprocessing is adopted (C6). |
 | Keyless teacher cache (legacy seed-42 contract) | C7. |
 | BatchNorm-live training (`rsqr.fit(freeze_bn=False)`, `train --no-freeze-bn`) | Merlin-only remedy; BN is frozen (STL-10) or folded (Pillar-0 T\*) in the new scope. Added 2026-10-21. |
 | Weight-only training mode (`a_bits=None`, `train --a-bits fp`) | Served only the self-distillation control, which E9 leaves out. Added 2026-10-21. |
@@ -588,6 +595,38 @@ These don't change what is measured; they make sure it is measured on the right 
 - `extract` and `fold_bn` exit when no GPU is visible.
 - The QAT step-0 floor guard (E3) and the budget-asymmetry warnings (E8).
 - New: the coverage guard (B1b) and the dropout assert (C4).
+
+---
+
+## Open implementation questions
+
+Raised while planning the trims; the full text is at the end of PORTING.md. Each one is
+decided here, dated and logged, before the code it touches is changed.
+
+1. F2: the within-replicate statistic for STL-10 (D5's condition bootstrap, sign test and
+   Wilcoxon do not apply to one multiclass task).
+2. F1/F2: the STL-10 training budget (epochs, early-stopping values).
+3. F2 vs D4: whether STL-10 probes mirror D4's 5×5 CV, and whether `analyze_cls`'s qit
+   gradient head is removed.
+4. B4: what happens when a range excludes 0 (lo > 0 gives a negative integer zero-point).
+5. E7 vs D2: QAT for a cell whose selected activation policy is mse has no observer
+   definition.
+6. D7: the anchor estimator for the PCA-truncated probe under the raw basis.
+7. B8 scope: whether `rsqr.fit` validation and the decomp probe move to fp32.
+8. F1: the probe set for the decomposition tracking (val rows vs holdout).
+9. A5: the rule form (reject the draw vs admit per holdout), and the single frozen-list
+   file every stage reads.
+10. D6: the floor's place in the chain, and the BN treatment of a floor net for STL-10
+    ResNet18.
+11. Removals not yet in G. BN-live training and the weight-only mode were decided
+    2026-10-21 (now in G, unit R4). Still open: `--conditions auto` / `select_conditions`
+    / `--signal-threshold` / `--min-per-class`; `fold_bn --ckpt`; and what fold_bn gate G3
+    (`--expect-features`) takes as input once `extract --recalibrate-bn` is gone.
+12. C6 vs G: `fold_bn --bn-stats published`. G no longer removes it (2026-10-21); keep or
+    remove is the user's decision with C6/A7.
+13. D8: whether the raw `cos_teacher_fp` / `cos_own_fp` agreement columns are dropped.
+14. A7, if the official preprocessing is adopted: no code home yet for a rave-equivalent
+    pipeline.
 
 ---
 
@@ -644,3 +683,5 @@ These don't change what is measured; they make sure it is measured on the right 
 | 2026-10-21 | D5 | The two primary endpoints combine as 'both required'. |
 | 2026-10-21 | B5 | Archive-behaviour note corrected: training silently used log2 P and unquantized not-ready layers; the build must refuse both. |
 | 2026-10-21 | G | BN-live training and the weight-only training mode removed. |
+| 2026-10-21 | G, C6 | G row split: `extract --recalibrate-bn` stays removed; `fold_bn --bn-stats published` kept pending the user's decision (C6/A7). |
+| 2026-10-21 | G | `a_policy="dynamic"` (per-batch activation ranges in `rsqr.ptq`) removed; user-approved in keep/drop review group 1; follows D1, B10. |

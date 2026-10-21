@@ -1,44 +1,67 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-21 (evening): R2 done, awaiting the user's commit.**
+move. It is updated after every unit of work. **Last updated: 2026-10-21 (evening): R2 committed;
+the R2 record updates and the doc fixes are not yet committed; next is R3.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
   at `86f5fb8`) at hand for comparison.
-- The user does all git and launches all jobs.
+- The user does all git and launches all jobs. On Hendrix a job is handed over as a raw
+  `sbatch --wrap=...` (mirroring `rsqr_eval/_slurm.py`'s `RESOURCES`, venv activation and
+  thread pins incl. `TORCH_DISABLE_NATIVE_JIT=1`), never as `--submit`: the login-node import
+  stalls on NFS. Until `scripts/setup_env.sh` exists the wrap activates the archive venv
+  (`/home/nlr950/Dir/rsqr/.venv`) and sets `PYTHONPATH=/home/nlr950/Dir/rsqr_gefion`;
+  `_slurm.py`'s `{REPO}/.venv` does not exist yet. The Gefion
+  convention is decided with the Slurm profile.
 - One unit per commit.
 
 Where the details live:
 
 | File | Holds |
 |---|---|
-| `METHOD.md` | every method decision (binding), with a dated log |
-| `PORTING.md` | the approved keep/drop list, step-3 progress, the 14 open questions |
+| `METHOD.md` | every method decision (binding), the open implementation questions, a dated log |
+| `PORTING.md` | the approved keep/drop list, step-3 progress, the 14 open questions in full |
 | `PORTING_trims.md` | the per-file change list for steps 3-5 (line numbers approximate) |
 | `PROVENANCE.md` | the sha256 of every file copied from the archive |
 | `data/README.md` | what to download on Gefion and how; `data/checksums.sha256` |
 | `CLAUDE.md` | rules and handover for Claude sessions |
 
+## Resume here
+
+1. Read this file, then `CLAUDE.md`.
+2. **Next unit: R3** (spec below, under "How a unit is done"). The user commits after each unit.
+3. **Current test baseline: 364 passed, 1 skipped, 0 failed** (after R2). The skip is
+   `tests/test_finetune.py:745` (needs the pilot's Pillar-0 split, not ported); it is
+   rewritten on a synthetic split in the step-4 QAT-arm unit.
+4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
+   Hendrix is Python 3.6 and must not be used):
+   `cd /home/nlr950/Dir/rsqr_gefion && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 /home/nlr950/Dir/rsqr/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs`
+5. Still yours to decide whenever convenient: see "Undecided, the user's call" below.
+
 ## Done
 
-- [x] **Method sheet:** `METHOD.md` draft 2. Everything is decided except A7 and the
-  data-talk items (2026-10-20/21).
+- [x] **Method sheet:** `METHOD.md` draft 2. Everything is decided except A7, the
+  data-talk items and the 14 open implementation questions (METHOD "Open implementation
+  questions") (2026-10-20/21).
 - [x] **Data and model layout:** `data/README.md`; checksums verified 23/23 against Hendrix.
   No trained model is ported (2026-10-21).
 - [x] **Handover** for the Gefion agent: `CLAUDE.md` (2026-10-21).
 - [x] **Step 1, keep/drop list:** approved with the user group by group (7 groups). Also
-  decided: BN-live training and the weight-only mode are removed (2026-10-21).
+  decided: BN-live training and the weight-only mode are removed, and so is the per-batch
+  `a_policy="dynamic"` (group 1: "per-tensor and per-batch modes are removed") (2026-10-21).
 - [x] **Step 2, verbatim snapshot:** 76 files copied byte-identical, `PROVENANCE.md`,
   `.gitignore` data rule. Baseline 369 passed / 1 skipped. *User's first commit.*
 - [x] **R1, chunked attention removed:** 3/3 reviewers OK, tests = baseline. *Committed.*
 - [x] **R2, legacy quantizer removed:** `_quant.py` deleted (the sampler moved into `fit.py`
   unchanged); the package now exports `ptq.quantized_forward`, `QuantSpec` and `calibrate`.
-  3/3 reviewers OK. 364 passed / 1 skipped. *Awaiting commit.*
+  3/3 reviewers OK. 364 passed / 1 skipped. *Committed.*
 
 ## In progress
 
-- (nothing running) R2 is done and awaits the user's commit.
+- Nothing is running. The code matches the user's last commit (R2). The R2 record-file
+  updates (`ROADMAP.md`, `CLAUDE.md`, `PORTING.md`) and the 2026-10-21 doc fixes are not yet
+  committed.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -47,14 +70,14 @@ Where the details live:
 - [ ] R4: BN-live training and the weight-only mode, plus the temporary `analyze_wonly.py`
 - [ ] R5: keyless teacher cache
 - [ ] R6: RankMe statistics
-- [ ] R7: `extract --recalibrate-bn` and `ptq.bn_stats`
+- [ ] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (`fold_bn --bn-stats published` stays)
 - [ ] R8: the `protocol8` condition list
 - [ ] R9: the temporary `embed.py`, `embed_cls.py`, `probe_rank.py`, with their tests trimmed
 - Deferred on purpose:
   - log2 attention probabilities are removed together with the linear-P training build (step 4);
   - `ctclip.py` is removed together with the own Merlin index (step 5).
 
-### Settle the 14 open questions (end of `PORTING.md`)
+### Settle the 14 open questions (METHOD "Open implementation questions"; full text at the end of `PORTING.md`)
 - [ ] Decide each in `METHOD.md` before the code it touches. Some depend on data size
   (e.g. the STL-10 epoch budget) and stay open for the Gefion data talk.
 
@@ -67,38 +90,208 @@ Where the details live:
 - [ ] Evaluation: D5 second endpoint (quantized gap, "both required"), D3 new grid, D6
   floor in the chain, D7 raw basis and ratio of means, F2 STL-10 endpoints and a
   cross-replicate STL-10 report.
-- [ ] QAT arm: B8 fp32 scoring, E6 best-step observer ranges, split stamps.
+- [ ] `seeds_report`: the D7 pre-registered ρ@10 verdict (student - teacher at W4A4, 95%
+  t-interval over replicates) and the D5 quantized gap.
+- [ ] H: split stamps mandatory everywhere, no legacy unstamped path (`open_features`,
+  `splits`, `assert_checkpoint_split`, `fit_head`, `finetune`; `merge_features` and
+  `seeds_report` read through `open_features`).
+- [ ] QAT arm: B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
+  `tests/test_finetune.py:745` on a synthetic split.
 - [ ] The missing tests: labels masking, train.py end to end, extract.py end to end, the
   sampler, the adapter asserts.
 
 ### Step 5, portability
 - [ ] Path resolver `rsqr_eval/data/paths.py` (`RSQR_DATA`); no absolute paths anywhere else.
 - [ ] Own Merlin scan index, **verified here against the archive's 5,042 names** (needs the
-  Hendrix data); then delete `ctclip.py`.
+  Hendrix data, see below); then delete `ctclip.py`.
+- [ ] A5 admission step from label counts, writing one frozen condition-list file that every
+  stage reads (rule form: open question 9).
 - [ ] `python -m rsqr_eval.check_data`.
 - [ ] Pillar-0 model code loaded from `data/checkpoints/` (no `~/.cache`).
+- [ ] STL-10 split CLI: a stamped `ptq_split.json` per replicate seed, written before training.
 - [ ] Slurm cluster profile, with Gefion values left as placeholders; clean out the entries
   for dropped tools.
 - [ ] Run chains updated, plus a new STL-10 chain.
+
+**Hendrix `data/` for step-5 testing.** The own Merlin index and `check_data` are verified
+here by pointing `RSQR_DATA` (or `data/` symlinks) at a symlink farm in the agreed layout:
+
+| Link | Target |
+|---|---|
+| `data/merlin/merlin_data` | `/home/nlr950/Dir/CT-CLIP/data/merlin_data` |
+| `data/merlin/{reports_final.xlsx,zero_shot_findings_disease_cls.csv,metadata.csv,five_years_disease_task.csv}` | `/home/nlr950/Dir/CT-CLIP/data/<same name>` |
+| `data/stl10/stl10_binary` | `/home/nlr950/Dir/qit/data/stl10/stl10_binary` |
+| `data/checkpoints/Pillar0-AbdomenCT` | `/home/nlr950/Dir/rsqr/checkpoints/Pillar0-AbdomenCT` |
+| `data/torch_home/hub/checkpoints` | `~/.cache/torch/hub/checkpoints` |
+
+CT-CLIP's `merlin_data` also holds two folders that are not volumes (`teacher_cache/`,
+`teacher_features_all/`); the index must ignore them.
 
 ### Environment (the user's request: an easy venv on Gefion)
 - [ ] A pinned `requirements.txt` (Python 3.12, torch 2.13, transformers 5.15, timm, openpyxl, …).
 - [ ] `scripts/setup_env.sh`: creates `.venv`, installs, checks imports, runs the fast tests.
   The Python interpreter and the torch wheel index are options.
+- [ ] `pyproject.toml`: ship `rsqr_eval` (with `rsqr_eval.models` and `rsqr_eval.data`), not
+  only `rsqr`, and declare its dependencies (today: `packages = ["rsqr"]`, torch + numpy).
 - [ ] Tested here: build a fresh environment with it and run the full suite in it.
 
 ### Before publishing
 - [ ] One short GPU smoke test on Hendrix (the user launches it): coverage guard and
   drop-path assert on the real Pillar-0 and ViT.
+- [ ] Replace the PROTOCOL v1 section references in code, docstrings and `METHOD.md` (e.g.
+  "PROTOCOL §6.1") by METHOD item IDs.
+- [ ] `.gitignore` policy for `.claude/` (a session's `settings.local.json`), `runs/` and
+  `logs/`.
+- [ ] `pyproject.toml`: the new repo URL, and the version (the user's call).
+- [ ] The record files (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`, `PROVENANCE.md`,
+  `ROADMAP.md`): keep as is, scrub the Hendrix paths, or move out of the repo. The user
+  decides; until then they are exempt from the final check below.
 - [ ] Final check: no `/home/nlr950` paths, no data or scan IDs, no credentials; the suite
   green in the fresh environment; README rewritten; `CLAUDE.md` updated.
 - [ ] The user pushes to a **private** GitHub repo.
+
+## How a unit is done (steps 3 and 4)
+
+So far this ran as a Claude workflow. The script lived in Claude's session folder on Hendrix,
+not in the repo, so a new session rebuilds it from this description. Use independent
+subagents (one implementer, three reviewers) if available; otherwise do each review as a
+separate pass.
+
+0. **Baseline copy.** Before implementing, copy the current tree (`rsqr/`, `rsqr_eval/`,
+   `tests/`, `examples/` and the top-level `.py`/`.sh`/`.toml`/`.md` files; not `.git/`,
+   `data/` or any `__pycache__/`) to a scratch folder. That copy is the pre-unit baseline.
+   **Where a unit spec below and `PORTING_trims.md` disagree, the unit spec wins:** it is
+   newer and was checked against the current code.
+1. **Implement.** One agent changes only what the unit spec says. It edits only this repo
+   (the archive is read-only), runs no git, and does not touch the record files (`CLAUDE.md`,
+   `METHOD.md`, `PORTING*.md`, `PROVENANCE.md`, `ROADMAP.md`, `data/`). It then runs the full
+   suite with the test command under "Resume here". It takes 8-9 min, up to ~25 min on a
+   slow NFS day.
+2. **Review.** Three independent reviewers:
+   - **completeness:** grep the repo for anything referring to the removed code;
+   - **collateral:** `diff -u` each changed file against the baseline copy, and check that
+     every hunk belongs to the unit and that kept paths keep their behaviour (the diff
+     against the archive copy is a secondary check);
+   - **test integrity:** only tests of the removed feature were deleted, tests of kept
+     behaviour that merely *used* the removed feature are converted rather than deleted,
+     nothing was weakened.
+3. **Fix** any confirmed issue (at most two rounds), then rerun the suite.
+4. **Verify by hand.** List the files that differ from the baseline copy and grep for
+   leftovers. Then record the unit in `PORTING.md` -> "Step 3 progress" and here, and give
+   the user a commit summary.
+
+**Done** = 0 failed, the same single skip, passed = the previous baseline minus the deleted
+tests (every change in the count explained), 3/3 reviews OK, the records updated, and the
+commit summary handed over.
+
+### Step-3 unit specs (drafts; re-verify against the code before running)
+
+- **R3: `ptq_naive`, per-tensor weights, `a_policy="dynamic"`.**
+  - Remove the `ptq_naive` scheme: `extract.py` (`DEFAULT_SCHEMES`, the `ptq_naive` branch
+    and `naive_spec`, the only per-tensor user), `_analysis.py` (`--schemes` default) and
+    the `marginals.pick_cell` docstring. **Keep the `--schemes` flag**, with `ptq_best` as
+    its only value. `examples/pillar0_seeds_extract.sh` (`SCHEMES` knob) and
+    `examples/pillar0_finetune_seeds.sh` (`--schemes ptq_best`) already pass only
+    `ptq_best`: no change needed; just confirm.
+  - Remove `QuantSpec.w_granularity`: the field and its check, the `per_tensor` branches in
+    `weight_absmax`/`quantize_weight`, the `per_channel` flag of `_mse_clip_absmax`
+    (`ptq.py` ~220/229; always per channel), the `w_granularity` parameters of
+    `candidate_specs` and the policy search, the `fit.py` argument and `verify_quant.py`'s
+    print. Reword the "safe only while w_granularity stays per_channel" comments in
+    `ptq.py` (BN folding) and `pillar0.py`.
+  - Remove `a_policy="dynamic"`: `QuantSpec` (comment and check), the forward (the range
+    selection and the `dynamic` branch), the error hint "or use a_policy='dynamic'"; reword the
+    module docstring's opening paragraph, which argues from the dynamic quantizer.
+    (`ActHistogram.range_for` has no dynamic branch.)
+  - Reword the history comments that name removed things: `extract.py` ~260
+    (`dynamic_minmax`, R2 leftover), `ptq.py` ~1006 ("the dynamic-minmax baseline before
+    it"), `tests/test_ptq.py` ~225 (docstring names `ptq_naive`), `tests/test_analysis.py`
+    ~270-271 ("per-tensor weights under a dynamic min-max quantizer").
+  - Tests:
+    - `test_ptq`: delete `test_per_channel_beats_per_tensor` and
+      `test_dynamic_policy_needs_no_calibration`. In `test_bad_specs_are_rejected` (~500),
+      drop the `{"w_granularity": "per_group"}` case (the field no longer exists, so it would
+      raise `TypeError`, not `ValueError`); this lowers the passed count by one. Drop the
+      `per_channel=True` arguments in the `_mse_clip_absmax` calls (~388/390). Rewrite
+      `test_observers_only_update_when_asked` with `a_policy="percentile"`: the
+      `update_observers=False` half needs a calibration (`calibrate(m, ...)`, otherwise the
+      forward raises "no calibrated activation range") and asserts the observers stay not
+      ready; the `update_observers=True` half can stay calibration-free.
+    - `test_marginals`: keep `pick_cell`'s multi-scheme logic; the two pick_cell fixtures use
+      neutral names (`("scheme_a", "ptq_best")`, `("scheme_a", "scheme_b")`).
+    - `test_analysis`: the dead cell becomes `teacher`/`w3a4`/`ptq_best` (no collision: the
+      live `ptq_best` cell is `w8a8`); select it by config, not by scheme.
+    - `test_seeds_report` and `test_probe_rank_grid` (`ptq_naive` rows and arguments), and
+      `test_finetune` (spec dicts at ~456/459 carry `w_granularity`).
+- **R4: BN-live and weight-only.**
+  - `rsqr.fit(freeze_bn=False)` with `_bn_batch_stats`, and `train --no-freeze-bn`
+    (`train.py:72`, passed at :194).
+  - The `a_bits=None` training path (`BitWidthSampler(a_bits_range=None)`) and
+    `train --a-bits fp` (including its `--decomp-cells` check). `QuantSpec(a_bits=None)`
+    stays for the fp cell.
+  - Delete the temporary `rsqr_eval/analyze_wonly.py`, its `_slurm.py` `RESOURCES` entry,
+    and the mentions in the `_analysis.py` and `analyze.py` docstrings.
+  - `tests/test_analysis.py`: delete or trim the three tests that use `analyze_wonly`
+    (`test_each_entry_point_covers_its_own_grid`,
+    `test_an_unknown_config_aborts_instead_of_being_dropped` (subprocess),
+    `test_weight_only_run_produces_all_three_figures`); convert the merge tests that use the
+    weight-only `WONLY` fixture to a quantized grid (they test kept merge behaviour).
+  - `tests/test_fit.py`: delete the BN-live tests; rewrite the gradient-accumulation tests
+    (they use a weight-only `(8, None)` cell and pass `freeze_bn=False`) so they still check
+    exact batch equivalence.
+  - `fold_bn.py:~152`: the `--ckpt` help text mentions a `--no-freeze-bn` run (`fold_bn
+    --ckpt` itself is open question 11; only the mention is in R4).
+- **R5: keyless teacher cache.**
+  - In `fit.py`, `_check_teacher_cache_key`'s `legacy_ok` path (seed-42 contract): a cache
+    without a `.key` sidecar is always refused.
+  - Fix `tests/test_seed_replication.py:~360` ("legacy contract still honoured").
+  - *Adding precision to the key is C7 in step 4, not R5.*
+- **R6: RankMe.**
+  - `rankme`, `rankme_centred` (and their columns in `extract.py`'s agreement table).
+    Readers: `extract.py`'s console column list (~667) only.
+  - `tests/test_spectral.py`: delete the RankMe-only tests
+    (`test_rankme_exceeds_participation_ratio_on_a_decaying_spectrum`,
+    `test_centring_is_what_separates_rankme_from_rankme_centred`,
+    `test_matches_published_rankme_formula`); trim, not delete, the mixed ones
+    (`test_both_measures_give_k_on_a_flat_spectrum`, `test_collapse_reads_as_one`,
+    `test_all_measures_are_scale_invariant`), which also cover `effective_rank`.
+- **R7: `extract --recalibrate-bn`.**
+  - The flag and its code in `extract.py`, `ptq.bn_stats`, and the spec/calibration path of
+    `ptq.collect_bn_stats`. `fold_bn` keeps the FP path.
+  - **Keep `fold_bn --bn-stats published`** until the user decides (C6/A7);
+    `tests/test_bn_fold_published.py` stays (it uses only the FP `collect_bn_stats`).
+  - `fold_bn.py:~161`: `--expect-features` (gate G3) is documented as "features.npz from a
+    --recalibrate-bn run". What G3 takes as input is open question 11; leave G3 as it is
+    until METHOD decides it.
+  - `mem_probe.py` only mentions `collect_bn_stats` in its docstring (~7); it does not use
+    `bn_stats`.
+- **R8: `protocol8`.**
+  - Remove `PROTOCOL_8` and its `CONDITION_SETS` entry in `labels.py`, and the
+    `--figure-conditions protocol8` default in `_analysis.py` (it becomes `protocol15`).
+  - Update `test_analysis.py`.
+  - `PROTOCOL_15` stays until the A5 count rule replaces it (step 4/5).
+- **R9: the temporary files `embed.py`, `embed_cls.py`, `probe_rank.py`.**
+  - `tests/test_frozen_transfer.py`: keep only its last 3 tests (the only tests of the ρ@10
+    helper `spectrum.summarize`), moved off `embed_cls`.
+  - `tests/test_randinit.py`: delete the `embed --controls` test.
+  - `tests/test_probe_rank.py` and `tests/test_probe_rank_grid.py`: import the shared
+    helpers from `_probe_rank` instead of `probe_rank`; delete tests of the single-cell
+    stage itself. The equivalence test
+    `test_teacher_fp_cell_reproduces_the_single_cell_stage` (`test_probe_rank_grid.py`
+    ~60-72) is re-expressed against `_probe_rank.probe_curve`, not deleted.
+  - Remove the `embed`, `embed_cls` and `probe_rank` entries in `_slurm.py`'s `RESOURCES`.
+  - Then delete the three files.
 
 ## Undecided, the user's call
 
 - **A7:** official (rave) vs reconstructed Pillar-0 preprocessing. Waiting on the user's
   supervisor. C6 (BatchNorm statistics) is tied to it.
-- **`fold_bn --bn-stats published`:** keep until A7 is decided, or remove now. Kept for now.
+- **`fold_bn --bn-stats published`:** keep until A7 is decided, or remove now. Kept for now
+  (C6/A7).
+- **The 14 open implementation questions** (METHOD "Open implementation questions"; full text
+  at the end of `PORTING.md`), decided in `METHOD.md` before the code they touch.
+- **The record files at publish time** (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`,
+  `PROVENANCE.md`, `ROADMAP.md`): keep as is, scrub the Hendrix paths, or move out.
 
 ## On Gefion
 
@@ -115,4 +308,5 @@ Where the details live:
 | Date | What |
 |---|---|
 | 2026-10-20 | Port decided; `METHOD.md` draft 1 |
-| 2026-10-21 | `METHOD.md` draft 2; official Pillar-0 preprocessing found (A7); data layout and checksums; keep/drop list approved; snapshot committed; R1 committed; R2 done; this roadmap created |
+| 2026-10-21 | `METHOD.md` draft 2; official Pillar-0 preprocessing found (A7); data layout and checksums; keep/drop list approved; snapshot committed; R1 committed; R2 committed; this roadmap created |
+| 2026-10-21 | Record files reviewed (cold start, fact check, consistency) and fixed; unit procedure gains a baseline copy (step 0) and a "done" rule; R3-R9 specs re-verified against the code. Not yet committed. |

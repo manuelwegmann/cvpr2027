@@ -5,10 +5,12 @@ Code never writes here; outputs go to `runs/`. Only this README and `checksums.s
 committed; everything else in `data/` is gitignored.
 
 The location can be moved, e.g. to a large scratch filesystem: either replace `data/` with
-a symlink, or set `RSQR_DATA=/path/to/data`. The layout below stays the same either way.
+a symlink, or set `RSQR_DATA=/path/to/data` (planned, step 5). The layout below stays the
+same either way.
 
 Run every command below **from the repository root**, on a machine with internet access (a
-login node). Compute nodes never download anything.
+login node). Compute nodes never download anything. With `RSQR_DATA` set, replace `data/`
+in the commands by `"$RSQR_DATA"`.
 
 ## Layout
 
@@ -18,7 +20,8 @@ data/
 ├── merlin/                              Merlin Abdominal CT Dataset, as downloaded
 │   ├── merlin_data/                     one CT volume per scan: <study id>.nii.gz
 │   ├── reports_final.xlsx               report findings + Merlin's own train/val/test split
-│   ├── zero_shot_findings_disease_cls.csv   labels: 1 positive, 0 negative, -1 missing
+│   ├── zero_shot_findings_disease_cls.csv   labels: 1 positive, 0 negative, -1 not determinable
+│   │                                    (masked; not simply missing: see METHOD A5/A6)
 │   ├── metadata.csv                     demographics + acquisition parameters
 │   ├── five_years_disease_task.csv      present, unused
 │   └── README.md                        Merlin's own README, unused
@@ -30,7 +33,7 @@ data/
     └── hub/checkpoints/                 torchvision ImageNet weights (ResNet18, ViT-B/16)
 ```
 
-## 1. Merlin Abdominal CT Dataset (~25.5k scans, ~3.2 TB)
+## 1. Merlin Abdominal CT Dataset (~25.5k scans, ~3 TB)
 
 - **Access:** hosted by the Stanford AIMI Center behind a data-use agreement
   (non-commercial research only). Request it at
@@ -46,11 +49,13 @@ data/
   azcopy cp --recursive "<YOUR_BLOB_URL>" data/
   mv data/merlinabdominalctdataset data/merlin
   ```
-- **Size:** the official docs don't state it. On the old cluster, 5,097 volumes took 647 GB
-  (~127 MB each), so the full 25,494 scans come to roughly 3.2 TB. Check free space first.
+- **Size:** the official docs don't state it. On the old cluster, 5,097 volumes hold 597 GB
+  (~117 MB each; 647 GiB of disk use there), so the full 25,494 scans come to roughly 3 TB.
+  Check free space first.
 - **Never commit or push any of it.** The data-use agreement forbids redistribution.
 - **File names:** Merlin's docs say `.nii`, but the copy used so far has gzipped `.nii.gz`
-  files named by study id (e.g. `AC4213645.nii.gz`). The loader accepts both.
+  files named by study id (`<study id>.nii.gz`). The own scan index will accept both
+  (planned, step 5).
 
 ## 2. STL-10 (public, ~2.6 GB archive)
 
@@ -85,8 +90,9 @@ hf download YalaLab/Pillar0-AbdomenCT \
     --local-dir data/checkpoints/Pillar0-AbdomenCT
 ```
 
-The snapshot includes YalaLab's model code (`multimodal_msa.py` etc.). The adapter loads it
-from this folder. It is their code, so it is not copied into this repository.
+The snapshot includes YalaLab's model code (`multimodal_msa.py` etc.). The adapter will load
+it from this folder (planned, step 5). It is their code, so it is not copied into this
+repository.
 
 **Fallback:** copy the 411 MB folder from the old cluster with `rsync`. The checksums
 below prove whether it is byte-identical.
@@ -99,9 +105,29 @@ cd data && sha256sum -c checksums.sha256 && cd ..
 
 This covers the Pillar-0 checkpoint and model code, the two ImageNet weight files, the
 STL-10 files used, and the four Merlin tables. The Merlin volumes are too many to
-checksum; `python -m rsqr_eval.check_data` (being built) counts them, matches them against
-the tables and opens a sample.
+checksum; `python -m rsqr_eval.check_data` (planned, step 5) will count them, match them
+against the tables and open a sample.
 
 **On the Merlin tables:** their checksums record the versions used on the old cluster. A
 mismatch after a fresh download means Stanford has updated the tables. That is not
 necessarily wrong, but it changes labels or reports, so stop and look before using them.
+
+## Hendrix: data/ as a symlink farm (step-5 testing only)
+
+On the old cluster the files are not in this layout, and nothing is downloaded there. To
+test the own Merlin index and `check_data` on Hendrix, build the layout from symlinks and
+point `data/` (or `RSQR_DATA`) at it:
+
+```
+data/merlin/merlin_data                  -> /home/nlr950/Dir/CT-CLIP/data/merlin_data
+data/merlin/reports_final.xlsx           -> /home/nlr950/Dir/CT-CLIP/data/reports_final.xlsx
+data/merlin/zero_shot_findings_disease_cls.csv -> /home/nlr950/Dir/CT-CLIP/data/zero_shot_findings_disease_cls.csv
+data/merlin/metadata.csv                 -> /home/nlr950/Dir/CT-CLIP/data/metadata.csv
+data/merlin/five_years_disease_task.csv  -> /home/nlr950/Dir/CT-CLIP/data/five_years_disease_task.csv
+data/stl10/stl10_binary                  -> /home/nlr950/Dir/qit/data/stl10/stl10_binary
+data/checkpoints/Pillar0-AbdomenCT       -> /home/nlr950/Dir/rsqr/checkpoints/Pillar0-AbdomenCT
+data/torch_home/hub/checkpoints          -> ~/.cache/torch/hub/checkpoints
+```
+
+That `merlin_data/` holds 5,099 entries: the 5,097 `*.nii.gz` volumes plus two folders that
+are not volumes (`teacher_cache/`, `teacher_features_all/`). The index must ignore them.

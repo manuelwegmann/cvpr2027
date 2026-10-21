@@ -1,6 +1,6 @@
 # Porting list: archive → rsqr_gefion
 
-**For review by the user before anything is copied.** Built 2026-10-21 by 7 classifier agents (one per file group, read against METHOD.md and the archive's import graph), 7 independent skeptics trying to refute each group, and a completeness critic over the whole list. Archive: `/home/nlr950/Dir/rsqr` at `86f5fb8`. The detailed change list per file is in `PORTING_trims.md`.
+**Historical record: approved by the user 2026-10-21 and the copy is done (PROVENANCE.md). It is now the reference for the step-3/4 trims and the open questions below; current status is in ROADMAP.md.** Built 2026-10-21 by 7 classifier agents (one per file group, read against METHOD.md and the archive's import graph), 7 independent skeptics trying to refute each group, and a completeness critic over the whole list. Archive: `/home/nlr950/Dir/rsqr` at `86f5fb8`. The detailed change list per file is in `PORTING_trims.md`.
 
 ## How the copy works
 
@@ -23,6 +23,8 @@
 | `tests/test_decomp.py` | Covers decomp (F1 decomposition tracking for STL-10): the identity across orthonormal bases, isolation of each term, and the private `_probe` hook in rsqr.fit leaving training bitwise unchanged (it seeds `random` itself, so it survives the C1b i.i.d. … | F1, C1b |
 | `tests/test_stats.py` | Covers probing (AUC, folds, swept vs nested C: D4) and stats (sign test, Wilcoxon, bootstrap: D5/E8 within-replicate statistics), all against scipy/sklearn references. No dropped dependency. If stats.benjamini_hochberg is trimmed for having no caller, delete … | D4, D5, E8 |
 
+Note: `tests/test_decomp.py`, `tests/_fixtures/tiny_backbone.py` and `tests/test_stats.py` may still change as consequences of other items: the decomp trims (`parse_cell('w2afp')`, the legacy probe_set fallback), B1b (planted-bypass test in the tiny backbone) and the stats items (`benjamini_hochberg` if trimmed). See PORTING_trims.md.
+
 ## Keep, then trim: copied verbatim, changed in later commits (details in PORTING_trims.md) (62)
 
 | File | Why | METHOD |
@@ -34,8 +36,8 @@
 | `examples/pillar0_seeds_extract.sh` | Per-replicate extract (teacher + student in one job, kept as the cheap A9 safeguard) -> analyze afterok. It is the starting point for the Gefion stage-2/3 chain. D6 requires the random-init floor to be folded into it. | D1, D3, D3b, D5, D6, A9 |
 | `examples/pillar0_seeds_report.sh` | Per-replicate spectrum -> probe_rank_grid -> marginals in one CPU job, then afterok seeds_report: exactly the D7 geometry arms plus the cross-seed report. It is the starting point for the Gefion report chain. | D3, D6, D7, D5 |
 | `pyproject.toml` | Still the package build file, but it only ships `rsqr` and declares only torch+numpy, while the harness is the bulk of the new repo. | G, A1 |
-| `rsqr/__init__.py` | Package entry point; must stay. G explicitly requires the public export to switch from the legacy dynamic quantizer (rsqr/_quant.py) to the ptq version. Verbatim copy imports _quant, which is why _quant.py is copied verbatim too (see that entry). | G (legacy quantizer + its export), C1, D1 |
-| `rsqr/_quant.py` | Decision: copy it verbatim, because rsqr/__init__.py and rsqr/fit.py import it, and rsqr_eval/extract.py and tests/test_ptq.py also import its legacy quantized_forward. Dropping it at copy time would leave the verbatim snapshot unimportable. In the trim … | G (legacy dynamic quantizer), C1b, C8, D1 |
+| `rsqr/__init__.py` | Package entry point; must stay. **Export switched to the ptq version in R2.** G explicitly requires the public export to switch from the legacy dynamic quantizer (rsqr/_quant.py) to the ptq version. Verbatim copy imports _quant, which is why _quant.py is copied verbatim too (see that entry). | G (legacy quantizer + its export), C1, D1 |
+| `rsqr/_quant.py` | **Deleted in R2 (sampler moved into fit.py unchanged; the C1b i.i.d. rewrite is still step 4).** Decision: copy it verbatim, because rsqr/__init__.py and rsqr/fit.py import it, and rsqr_eval/extract.py and tests/test_ptq.py also import its legacy quantized_forward. Dropping it at copy time would leave the verbatim snapshot unimportable. In the trim … | G (legacy dynamic quantizer), C1b, C8, D1 |
 | `rsqr/fit.py` | The RSQR training loop (C1-C8). The _probe hook is needed for decomposition tracking (F1, rsqr_eval/decomp.py uses _probe_context). `_pbar` is imported by extract.py. It carries most of the C-section changes plus the G removals of the dynamic quantizer and … | C1, C1b, C2, C2b, C3, C4, C5, C6, C7, C8, B3, B5, B8, B11, G, H, F1 |
 | `rsqr/ptq.py` | The quantizer itself, used by every kept stage: calibration and histograms (B9), the policy search (D2), static fake-quant plus the SDPA patch (B1), EMA observers (B11), and BN collect/fold (C6: fold_bn uses collect_bn_stats/bn_modules; models/pillar0 re- … | B1, B1b, B2, B3, B4, B5, B6, B7, B9, B11, C3, C6, D1, D2, G |
 | `rsqr_eval/_analysis.py` | Shared probe/report machinery and `open_features`, the single loader (H). Used by analyze, analyze_cls, fold_bn, fit_head, spectrum, probe_rank_grid, probe_rank_cls, marginals and seeds_report. | A5, D1, D3b, D4, D5, D6, G, H |
@@ -80,7 +82,7 @@
 | `tests/test_ft_seeds_report.py` | Covers ft_seeds_report (E8): ddof=1 s.d., scipy t-interval, frozen_gap/qat_added, the >2x run-length flag, the failed ceiling, the cross-replicate split refusal, and the differing-quantizer disclosure (E7). The only expected change is the EXPLORATORY label, … | E7, E8, H |
 | `tests/test_integration.py` | End-to-end stage-3 test on a planted effect through analyze.probe_grid: label masking (A6), folds shared across cells (D4), endpoint sign. It reads features via np.load directly, so H does not affect it. One test covers `--conditions auto` … | A5, A6, D4, D5 |
 | `tests/test_io_retry.py` | Covers _io.with_retry, which the Pillar-0 loader keeps for NFS faults; Gefion may not need it, but it is kept code. test_pillar0_getitem_survives_a_flaky_read reaches into pillar0 internals (_Pillar0Dataset(index) with `.samples`, _resample_and_fit, … | A2, A7 |
-| `tests/test_marginals.py` | Covers marginals (D7 descriptive arm): top_dims, pick_cell, the consistency figure, commensurability warning, line-style convention and summarize_marginals. Two pick_cell tests use the dropped schemes ptq_naive/dynamic_minmax, and the 'standard three' … | D1, D3, D7, H |
+| `tests/test_marginals.py` | Covers marginals (D7 descriptive arm): top_dims, pick_cell, the consistency figure, commensurability warning, line-style convention and summarize_marginals. Two pick_cell tests use non-ptq_best schemes (since R2: ptq_naive/ptq_best and ptq_naive/ptq_other, lines 87-94; re-converted in R3 when ptq_naive goes), and the 'standard three' … | D1, D3, D7, H |
 | `tests/test_probe_rank.py` | Tests the single-cell probe_rank stage and, through its re-exports, the shared _probe_rank helpers (parse_ks, pin_rate, cumulative_variance, endpoint_gap, standardize) and the whitening pitfall (probing.unscaled vs pipeline). Its fate depends on whether … | D7, D4 |
 | `tests/test_probe_rank_cls.py` | Covers probe_rank_cls (F1/F2, STL-10 multiclass PCA arm): one-hot checking, chance=1/K retention, the common teacher-FP denominator, C collapse, the end-to-end sweep and figures. The 'teacher's map' test asserts the standardized basis that D7 replaces. | D6, D7, F1, F2 |
 | `tests/test_probe_rank_grid.py` | Covers probe_rank_grid (D7 descriptive PCA-truncated probes): select_cells, common teacher-FP denominator, random-init floor models (D6), endpoint-tolerance scoping, figures, default plot models. D7 reverses two conventions it pins: the standardized map, and … | D1, D6, D7 |
@@ -113,7 +115,7 @@
 | `env/requirements.lock` | Stale freeze of the Hendrix venv. It lacks timm, which Pillar-0 and STL-10 ViT need, and pins editable CT-CLIP packages (ct_clip, transformer_maskgit), `-e /home/nlr950/Dir/rsqr` (absolute path) and unrelated packages (wilds, ogb, imagenetv2_pytorch, opencv, … |  |
 | `examples/geometry_arm.sh` | Pilot-era exploratory chain on runs/pillar0_paper/grid_all and runs/stl10/*_lowbit. Its core is embed/embed_cls frozen transfer, removed in G. It uses `--submit` (login-node NFS stall) and the dynamic job-id parsing. Its spectrum calls are covered by the … | G, D7 |
 | `examples/merlin_night_extract.sh` | Merlin backbone dropped (A1, G). Void run dirs, hardcoded REPO=/home/nlr950/Dir/rsqr, CT-CLIP base split. | A1, G |
-| `examples/merlin_rerun.sh` | Merlin dropped (A1). It is built around `fold_bn --bn-stats published`, removed in G. | A1, G |
+| `examples/merlin_rerun.sh` | Merlin dropped (A1). It is built around `fold_bn --bn-stats published` (kept pending the user's decision, C6/A7). | A1, G |
 | `examples/merlin_rerun_bnlive.sh` | Merlin/merlin_l2 with BatchNorm live (`--no-freeze-bn`). Backbone dropped (A1, G). | A1, G |
 | `examples/pillar0_finetune.sh` | Pilot single-seed QAT-init chain (runs/pillar0_paper, renal_cyst, seed 0) running W2A4 and W4A4. pillar0_finetune_seeds.sh supersedes it on every point. E2 is W4A4 only. Its both-partitions-in-one-extract design and `gpu:a100` extract are pilot-specific. Its … | E2, E3 |
 | `examples/pillar0_grid2_merge.sh` | One-off pilot stitching of grid/grid_hi/grid_acc into grid2 with backfill_agreement. The pilot is not ported. |  |
@@ -158,7 +160,7 @@ These block step 4, not the copy. Raised by the critic; each one gets decided an
 
 1. F2 within-replicate statistic for STL-10: D5's condition bootstrap / sign test / Wilcoxon do not apply to one multiclass task, and no group's proposal (paired image bootstrap) is in METHOD.
 2. F1/F2 STL-10 training budget: epochs (archive 50) and early-stopping values are not in METHOD (C2 gives only lr and batch size; A4 covers Pillar-0).
-3. F2 vs D4: whether STL-10 probes mirror D4's 5x5 CV with 5 inner folds (analyze_cls uses 1 repeat, 3 inner folds) and whether analyze_cls's qit gradient head is removed: not decided.
+3. F2 vs D4: whether STL-10 probes mirror D4's 5x5 CV with 5 inner folds (analyze_cls uses 1 repeat, 3 inner folds) and whether analyze_cls's qit gradient head is removed: not decided. PORTING_trims.md (`rsqr_eval/analyze_cls.py`) lists the head's removal as a trim; that bullet waits on this question.
 4. B4: behaviour when a calibrated/observed range excludes 0 (lo>0 gives a negative integer zero-point): not decided.
 5. E7 vs D2: QAT for a cell whose selected activation policy is mse has no observer definition (finetune.observer_tails exits).
 6. D7: the anchor estimator for the PCA-truncated probe under the raw basis (probing.unscaled anchor vs pipeline anchor without the k=D tolerance check).
@@ -166,8 +168,8 @@ These block step 4, not the copy. Raised by the critic; each one gets decided an
 8. F1 decomposition: probe set (val rows vs the holdout option) not stated.
 9. A5 rule form: reject a replicate draw that starves a condition (archive splits.py) vs admit only conditions that pass on every holdout; and the single frozen-list file that all stages read.
 10. D6: the floor's place in the chain (separate randinit dir vs merged into the grid), and the BN treatment of a floor net for STL-10 ResNet18.
-11. Removals implied but not listed in G: rsqr.fit freeze_bn=False (BN-live), the weight-only a_bits=None path / train --a-bits fp, --conditions auto / select_conditions, fold_bn --ckpt.
-12. C6 vs G: G removes fold_bn --bn-stats published while C6 keeps a recalibrated-vs-published comparison open pending A7.
+11. Removals implied but not listed in G. Partly decided 2026-10-21: BN-live training (rsqr.fit freeze_bn=False, train --no-freeze-bn) and the weight-only mode (a_bits=None, train --a-bits fp) are now in METHOD G, unit R4. Still open: --conditions auto / select_conditions / --signal-threshold / --min-per-class; fold_bn --ckpt; and what fold_bn gate G3 (--expect-features, documented as 'features.npz from a --recalibrate-bn run') takes as input once extract --recalibrate-bn is gone.
+12. C6 vs G: G listed fold_bn --bn-stats published as removed while C6 keeps a recalibrated-vs-published comparison open pending A7. Now: it is kept pending the user's decision (C6/A7), 2026-10-21; METHOD G removes only extract --recalibrate-bn. Any trim that removes it or deletes its test is ON HOLD until the user decides.
 13. D8: whether the raw cos_teacher_fp / cos_own_fp agreement columns are dropped.
 14. A7 (if official preprocessing is adopted): no code home for a rave-equivalent pipeline.
 
@@ -182,7 +184,7 @@ Every *training* forward (`update_observers=True`, in `rsqr.fit` and in finetune
 - **[rsqr-package]** B4 integer zero-point in `_fake_quant_affine`/`_FakeQuantAffineSTE`, with STE mask bounds recomputed on the snapped grid.
 - **[rsqr-package]** B2 symmetric clamp to [-qmax, qmax].
 - **[rsqr-package]** C3 observer API: a single two-sided percentile (default 99.9 -> 0.05%/0.05%), used by attach_observers and fit.
-- **[rsqr-package]** C1b i.i.d. BitWidthSampler (unseeded random.choice), relocated into rsqr/fit.py; rsqr/_quant.py deleted.
+- **[rsqr-package]** C1b i.i.d. BitWidthSampler (unseeded random.choice), relocated into rsqr/fit.py; rsqr/_quant.py deleted. (Relocation and deletion done in R2, sampler unchanged; the i.i.d. rewrite is still due.)
 - **[rsqr-package]** C7 teacher-cache key including precision (bf16/fp32); keyless caches always refused.
 - **[rsqr-package]** C5: early-stopping window/patience as fit() parameters (values OPEN). A check that the val loader has at least len(configs)=25 batches, otherwise the high-w cells are never validated. Observer state saved inside checkpoint_best.pt, buffered per epoch so the centred epoch's ranges are saved.
 - **[rsqr-package]** Observer (de)serialization helper in rsqr/ptq.py (`EMAPercentileObserver.from_state` / `load_observers`). Needed by C5, and by E6 so finetune can score the holdout with the best step's ranges.
@@ -250,6 +252,7 @@ Every *training* forward (`update_observers=True`, in `rsqr.fit` and in finetune
 - **[examples-and-top-level]** .gitignore data rule in the very first commit: `data/*`, `!data/README.md`, `!data/checksums.sha256` (data/README.md; Merlin DUA forbids redistribution).
 - **[examples-and-top-level]** A curated requirements file replacing env/requirements.lock (CLAUDE.md venv agenda): torch, torchvision, timm, transformers (5.x, Pillar-0 built directly), safetensors, numpy, scipy, scikit-learn, pandas, matplotlib, threadpoolctl, joblib, tqdm, nibabel, openpyxl, huggingface_hub (for `hf download`), pytest. No CT-CLIP, merlin-vlm or peft.
 - **[examples-and-top-level]** PROTOCOL.md v2, derived from METHOD.md and committed before the first Gefion job (CLAUDE.md). Code docstrings cite v1 section numbers (rsqr/ptq.py, rsqr_eval/{labels,splits,analyze,_analysis,finetune,analyze_ft,seeds_report,probe_rank_grid,probe_rank_cls,marginals}.py, models/pillar0.py), so they must be renumbered against v2.
+  - **Superseded 2026-10-21 (D-h):** the v1 section references are replaced by METHOD item IDs during the pre-publish cleanup, not renumbered against v2.
 - **[examples-and-top-level]** A rewritten README.md: package API with rsqr.quantized_forward = the ptq version (G), the harness stages and chains, and pointers to data/README.md and METHOD.md.
 - **[critic]** Consolidated across groups; items marked [added] are not in any group's list.
 - **[critic]** [added] STL-10 split CLI: wrap _vision.write_split for the base split (fixed 8,000-image test holdout), plus `splits derive --base --seed --n-calib --n-dev` that writes a stamped ptq_split.json per replicate seed BEFORE train (make_ptq_split already takes the seed; splits.main is Merlin-label-bound and cannot be used).
@@ -269,30 +272,30 @@ Every *training* forward (`update_observers=True`, in `rsqr.fit` and in finetune
 - **[critic]** Cluster profile for _slurm (Gefion partition/account/H100 gres, per-backbone resources) + [added] RESOURCES entries for decomp, marginals, probe_rank_cls, seeds_report, ft_seeds_report, plot_ft_seeds or removal of their --submit.
 - **[critic]** Pillar-0 model-code loader from data/checkpoints/Pillar0-AbdomenCT (no HF cache, no network); ImageNet weights from data/torch_home with no download fallback.
 - **[critic]** Curated requirements file (incl. timm, transformers 5.x, openpyxl, nibabel, threadpoolctl, huggingface_hub, pytest); pyproject packaging of rsqr_eval, rsqr_eval.models, rsqr_eval.data; anchored data/* .gitignore in the first commit; rewritten README; PROTOCOL v2 with docstring section references renumbered.
-- **[critic]** Conditional on A7: a rave-equivalent preprocessing path in pillar0.py plus the FP-only official-vs-reconstructed gate (extract fp + analyze), and the C6 recalibrated-vs-published comparison (which needs the removed published-fold path rebuilt).
+- **[critic]** Conditional on A7: a rave-equivalent preprocessing path in pillar0.py plus the FP-only official-vs-reconstructed gate (extract fp + analyze), and the C6 recalibrated-vs-published comparison (uses `fold_bn --bn-stats published`, kept pending the user's decision, C6/A7).
 
 ## Review with the user, group by group
 
 | Group | Status |
 |---|---|
 | 1. `rsqr/` package (5 files) | approved 2026-10-21; BN-live and weight-only paths removed (METHOD G) |
-| 2. pipeline stages (15 files) | approved 2026-10-21; `fold_bn --bn-stats published`: kept for now, removal vs keep-until-A7 still undecided |
+| 2. pipeline stages (15 files) | approved 2026-10-21; `fold_bn --bn-stats published`: kept pending the user's decision (C6/A7) |
 | 3. analysis arms (12 files) | approved 2026-10-21 |
 | 4. QAT arm and tools (19 files) | approved 2026-10-21 |
 | 5. model adapters (12 files) | approved 2026-10-21 |
 | 6. tests (27 files) | approved 2026-10-21 |
 | 7. scripts and top-level (31 items) | approved 2026-10-21 |
 | **All groups** | **approved 2026-10-21; step 2 (verbatim copy) may proceed** |
-| **Snapshot baseline** | 2026-10-21: 369 passed, 1 skipped (needs the pilot split, not ported), 0 failed, 8 min 44 s on Hendrix CPU. 370 collected = archive 438 − 68 in the 5 dropped test files. |
+| **Snapshot baseline** | 2026-10-21: 369 passed, 1 skipped (`tests/test_finetune.py:745`, needs the pilot split, not ported; to be rewritten on a synthetic split in the step-4 QAT-arm unit), 0 failed, 8 min 44 s on Hendrix CPU. 370 collected = archive 438 − 68 in the 5 dropped test files. |
 
 ## Step 3 progress (removals)
 
-Each unit: one implementing agent, then three independent reviewers (completeness; every changed line against the archive; test integrity), then fixes if any.
+Each unit follows the procedure in ROADMAP.md ("How a unit is done"): a pre-unit baseline copy, one implementing agent, three independent reviewers (completeness; every changed line against the baseline copy, with the archive diff as a secondary check; test integrity), fixes if any, then hand verification and the "done" rule.
 
 | Unit | Removes | Status | Tests |
 |---|---|---|---|
-| R1 | chunked attention | done 2026-10-21; 3/3 reviewers OK, no fixes | 369 passed, 1 skipped (= baseline); 1 test adapted, none deleted |
-| R2 | legacy quantizer (`_quant.py`, `quantizer="dynamic"`, `dynamic_minmax`, the package export) | done 2026-10-21; 3/3 reviewers OK, no fixes | 364 passed, 1 skipped; 5 tests of the removed quantizer deleted; 6 converted to the kept path (2 gradient-accumulation tests had silently run the legacy quantizer) |
+| R1 | chunked attention | committed 2026-10-21; 3/3 reviewers OK, no fixes | 369 passed, 1 skipped (= baseline); 1 test adapted, none deleted |
+| R2 | legacy quantizer (`_quant.py`, `quantizer="dynamic"`, `dynamic_minmax`, the package export) | committed 2026-10-21; 3/3 reviewers OK, no fixes | 364 passed, 1 skipped; 5 tests of the removed quantizer deleted; 6 converted to the kept path (2 gradient-accumulation tests had silently run the legacy quantizer) |
 
 Leftovers noticed in passing, each for the unit named:
 - `rsqr_eval/mem_probe.py:32`: the docstring example names `nnfoundation_vit` (backbone cleanup).
