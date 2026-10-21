@@ -692,91 +692,6 @@ def _attn_math(q, k, v, spec, dropout_p=0.0, scale=None):
     return _quantize_probs_log2(attn, spec.a_bits) @ v
 
 
-# Chunked attention is OPT-IN per model, never automatic. A backbone asks for it by setting
-# the class attribute `RSQR_CHUNKED_ATTENTION = True` (nnFoundationViT does: its
-# [1, 16, 13824, 13824] attention, x40 layers, retains ~0.7 TB through `_attn_math`). Every
-# other backbone -- Pillar-0 above all, whose results are already established -- runs
-# `_attn_math` exactly as before; nothing about its path depends on tensor sizes.
-# Target elements per query chunk (B*H*rows*Nk). 2^26 is 256 MiB at fp32 -- the dtype the
-# softmax runs in under autocast -- so a chunk's few temporaries cost ~1 GiB at peak.
-_ATTN_CHUNK_ELEMS = 2 ** 26
-
-
-def _attn_rows(q: torch.Tensor, k: torch.Tensor, n_bits, scale):
-    """One query chunk of `_attn_math` (no dropout). Shared by forward and recompute, so the
-    two cannot drift apart."""
-    attn = torch.softmax((q @ k.transpose(-2, -1)) * scale, dim=-1)
-    return _quantize_probs_log2(attn, n_bits)
-
-
-class _ChunkedQuantAttn(torch.autograd.Function):
-    """`_attn_math` computed over query-row chunks, keeping only q, k, v for backward.
-
-    Exact, not an approximation: every query row's softmax runs over ALL keys inside its
-    chunk, so the log2 quantizer sees the same normalized probabilities. Backward recomputes
-    each chunk's probabilities and differentiates them through autograd -- the identical
-    graph `_attn_math` would have stored, including the straight-through gradient of
-    `_QuantProbsLog2STE` -- one chunk at a time.
-
-    Why this is safe where `torch.utils.checkpoint` is not: `rsqr.fit` calls `backward()`
-    after leaving `quantized_forward`, so re-running a *module* forward would hit unpatched
-    layers. This Function never re-enters a module or the patched SDPA. Everything the
-    recompute needs -- the already-fake-quantized q/k/v, `n_bits`, `scale` -- is captured at
-    forward time.
-
-    `custom_fwd`/`custom_bwd` make the recompute run under the forward's autocast state, so
-    the chunk matmuls run in bf16 and the softmax in fp32 exactly as they did going forward.
-    dk/dv are summed over chunks in fp32 and cast once, rather than rounding to bf16 after
-    every chunk.
-    """
-
-    @staticmethod
-    @torch.amp.custom_fwd(device_type="cuda")
-    def forward(ctx, q, k, v, n_bits, scale, rows):
-        ctx.save_for_backward(q, k, v)
-        ctx.n_bits, ctx.scale, ctx.rows = n_bits, scale, rows
-        return torch.cat([_attn_rows(q[..., s:s + rows, :], k, n_bits, scale) @ v
-                          for s in range(0, q.shape[-2], rows)], dim=-2)
-
-    @staticmethod
-    @torch.amp.custom_bwd(device_type="cuda")
-    def backward(ctx, g):
-        q, k, v = ctx.saved_tensors
-        kd, vd = k.detach().requires_grad_(), v.detach().requires_grad_()
-        dq = torch.empty_like(q)
-        acc = lambda t: torch.zeros(t.shape, device=t.device,     # fp32, or wider if given
-                                    dtype=torch.promote_types(t.dtype, torch.float32))
-        dk, dv = acc(k), acc(v)
-        for s in range(0, q.shape[-2], ctx.rows):
-            qc = q[..., s:s + ctx.rows, :].detach().requires_grad_()
-            with torch.enable_grad():
-                out = _attn_rows(qc, kd, ctx.n_bits, ctx.scale) @ vd
-                gq, gk, gv = torch.autograd.grad(out, (qc, kd, vd), g[..., s:s + ctx.rows, :])
-            dq[..., s:s + ctx.rows, :] = gq
-            dk += gk
-            dv += gv
-        need = ctx.needs_input_grad
-        return (dq if need[0] else None, dk.to(k.dtype) if need[1] else None,
-                dv.to(v.dtype) if need[2] else None, None, None, None)
-
-
-def _wants_chunked_attention(modules: Sequence[nn.Module]) -> bool:
-    """True only if some submodule declares `RSQR_CHUNKED_ATTENTION = True`."""
-    return any(getattr(sub, "RSQR_CHUNKED_ATTENTION", False)
-               for m in modules for sub in m.modules())
-
-
-def _attn_chunked(q, k, v, spec, dropout_p=0.0, scale=None):
-    """Same function as `_attn_math`, computed by `_ChunkedQuantAttn`."""
-    if dropout_p:
-        # Recomputing dropout needs the forward's RNG state replayed per chunk. The backbone
-        # that opts in uses no attention dropout, so refuse rather than half-support it.
-        raise RuntimeError("chunked quantized attention does not support dropout_p > 0")
-    scale = (q.shape[-1] ** -0.5) if scale is None else scale
-    rows = max(1, _ATTN_CHUNK_ELEMS // (q.shape[:-2].numel() * k.shape[-2]))
-    return _ChunkedQuantAttn.apply(q, k, v, spec.a_bits, scale, rows)
-
-
 # Which quantizer the post-softmax attention probabilities get. "log2" (`_quantize_probs_log2`)
 # is what every run up to 2026-10-14 used and stays the default, so nothing already queued or
 # finished changes. "linear" gives P the standard affine quantizer every other activation
@@ -823,11 +738,7 @@ def _quantized_attention(modules: Sequence[nn.Module], spec: QuantSpec,
         return
 
     counter = _SdpaCounter()
-    attn_impl = _attn_chunked if _wants_chunked_attention(modules) else _attn_math
     linear_probs = _PROB_QUANTIZER == "linear" and spec.a_bits is not None and not seeding
-    if linear_probs and attn_impl is not _attn_math:
-        raise NotImplementedError("linear attention-prob quantization is built for the "
-                                  "math path only, not the chunked one")
     if linear_probs and observers is not None:
         raise NotImplementedError("linear attention-prob quantization takes its range from "
                                   "calibration; there are no P observers (training path)")
@@ -894,7 +805,7 @@ def _quantized_attention(modules: Sequence[nn.Module], spec: QuantSpec,
             plo, phi = calibration.hists[key].range_for(spec)
             return _attn_math_linear(qs[0], qs[1], qs[2], plo, phi, spec.a_bits,
                                      dropout_p=dropout_p, scale=scale)
-        return attn_impl(qs[0], qs[1], qs[2], spec, dropout_p=dropout_p, scale=scale)
+        return _attn_math(qs[0], qs[1], qs[2], spec, dropout_p=dropout_p, scale=scale)
 
     # Reset the ordinal at the start of each top-level forward, so site keys are stable
     # across batches instead of counting monotonically forever.

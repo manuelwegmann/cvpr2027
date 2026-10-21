@@ -110,7 +110,7 @@ def test_linear_attention_matches_a_hand_computation():
     torch.testing.assert_close(got, want)
 
 
-def test_linear_refuses_training_and_chunked_paths():
+def test_linear_refuses_training_path():
     ptq.set_attention_prob_quantizer("linear")
     m, data = _setup()
     calib = calibrate(m, data, n_batches=-1)
@@ -118,10 +118,6 @@ def test_linear_refuses_training_and_chunked_paths():
     spec = QuantSpec(w_bits=4, a_bits=4, a_policy="percentile")
     with pytest.raises(NotImplementedError):
         with quantized_forward([m], spec, calib, observers=obs):
-            m(data[0])
-    m.RSQR_CHUNKED_ATTENTION = True
-    with pytest.raises(NotImplementedError):
-        with torch.no_grad(), quantized_forward([m], spec, calib):
             m(data[0])
 
 

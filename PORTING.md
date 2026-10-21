@@ -284,3 +284,16 @@ Every *training* forward (`update_observers=True`, in `rsqr.fit` and in finetune
 | 7. scripts and top-level (31 items) | approved 2026-10-21 |
 | **All groups** | **approved 2026-10-21; step 2 (verbatim copy) may proceed** |
 | **Snapshot baseline** | 2026-10-21: 369 passed, 1 skipped (needs the pilot split, not ported), 0 failed, 8 min 44 s on Hendrix CPU. 370 collected = archive 438 − 68 in the 5 dropped test files. |
+
+## Step 3 progress (removals)
+
+Each unit: one implementing agent, then three independent reviewers (completeness; every changed line against the archive; test integrity), then fixes if any.
+
+| Unit | Removes | Status | Tests |
+|---|---|---|---|
+| R1 | chunked attention | done 2026-10-21; 3/3 reviewers OK, no fixes | 369 passed, 1 skipped (= baseline); 1 test adapted, none deleted |
+
+Leftovers noticed in passing, each for the unit named:
+- `rsqr_eval/mem_probe.py:32`: the docstring example names `nnfoundation_vit` (backbone cleanup).
+- `rsqr_eval/_slurm.py`: RESOURCES entries `profile_step`, `attn_probe`, `smoke_scope` for dropped tools (step 5, cluster profile).
+- The dropped `test_chunked_attention.py` held the only test of a backward pass through the patched attention. A non-chunked replacement is due with the B5 linear-P training build.
