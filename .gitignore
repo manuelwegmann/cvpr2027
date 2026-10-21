@@ -1,0 +1,32 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Large regenerable binaries. Checkpoints are ~700MB each and feature matrices ~110MB;
+# both are reproducible from the committed configs + code, so only the small derived
+# artifacts (results.json, split.json, *.csv) are tracked.
+*.pt
+*.npz
+
+# Slurm writes job logs into the repo root.
+*.out
+
+# Local environment and downloaded model weights: large, regenerable, not source.
+.venv/
+checkpoints/
+
+.scratch/
+.backup_consolidation/
+
+# ── rsqr_gefion additions (the only change to this file in the first commit) ──
+# Inputs (see data/README.md): everything under data/ stays local, except these two files.
+# Anchored on purpose: a bare `data/` would also ignore the planned rsqr_eval/data/ package.
+/data/*
+!/data/README.md
+!/data/checksums.sha256
+# Outputs.
+/runs/
+.pytest_cache/

@@ -1,0 +1,320 @@
+"""Analysis-stage guards: merging feature files, config coverage, and the DiD arithmetic.
+
+The bugs these cover are all of one shape — an analysis that produces a plausible table
+while quietly dropping or averaging the wrong thing. A crash is cheap; a report that is
+wrong and looks right is what costs a paper.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from rsqr_eval import _analysis, analyze, analyze_wonly
+from rsqr_eval.labels import PROTOCOL_8, PROTOCOL_15, resolve_conditions
+
+CONDS = ["atelectasis", "pleural_effusion"]
+
+
+def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0):
+    """A minimal stage-2 features file: `models_configs` is {model: [config, ...]}."""
+    rng = np.random.default_rng(seed)
+    y = np.array([1, 0] * (n // 2), dtype=np.float32)
+    labels = np.stack([y, y[::-1]], axis=1)
+    payload = {"names": np.array([f"scan{i}" for i in range(n)]),
+               "labels": labels, "label_names": np.array(CONDS)}
+    cells = []
+    for model, configs in models_configs.items():
+        for cfg in configs:
+            scheme = "fp" if cfg == "fp" else "ptq_best"
+            key = f"feat_{model}__{cfg}" + ("" if cfg == "fp" else f"__{scheme}")
+            # Teacher features are a deterministic function of the model+config alone, so
+            # two files agree exactly unless `shift` deliberately breaks them.
+            g = np.random.default_rng(abs(hash((model, cfg))) % 2**32)
+            payload[key] = (g.normal(size=(n, d)).astype(np.float32)
+                            + y[:, None] * 0.8 + shift)
+            cells.append(f"{model}|{cfg}|{scheme}|{key}")
+    payload["cells"] = np.array(cells)
+    payload["models"] = np.array(list(models_configs))
+    payload["configs"] = np.array(sorted({c for v in models_configs.values() for c in v}))
+    payload["schemes"] = np.array(["fp", "ptq_best"])
+    np.savez_compressed(path, **payload)
+    return path
+
+
+# ── frozen condition lists ─────────────────────────────────────────────────
+
+def test_descriptive_list_is_a_subset_of_the_primary_list():
+    assert set(PROTOCOL_8) <= set(PROTOCOL_15)
+    assert len(PROTOCOL_15) == 15 and len(PROTOCOL_8) == 8
+
+
+def test_named_sets_resolve_and_overrides_still_parse():
+    assert resolve_conditions("protocol15") == PROTOCOL_15
+    assert resolve_conditions("protocol8") == PROTOCOL_8
+    assert resolve_conditions("a, b ,c") == ["a", "b", "c"]
+
+
+# ── merging feature files ──────────────────────────────────────────────────
+
+WONLY = ["fp", "w8afp", "w4afp", "w2afp"]
+
+
+def test_two_files_merge_with_the_teacher_kept_once(tmp_path):
+    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY})
+    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY})
+    merged = _analysis.load_features([str(a), str(b)], "teacher")
+    cells = [c.split("|")[0] for c in merged["cells"]]
+    assert cells.count("teacher") == len(WONLY)
+    assert set(cells) == {"teacher", "s_a", "s_b"}
+
+
+def test_merge_refuses_when_the_teachers_disagree(tmp_path):
+    """The whole point of the merge is that both files describe ONE teacher."""
+    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY})
+    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY},
+                        shift=1e-4)
+    with pytest.raises(SystemExit, match="differs between"):
+        _analysis.load_features([str(a), str(b)], "teacher")
+
+
+def test_merge_refuses_when_the_scans_disagree(tmp_path):
+    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY}, n=120)
+    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY}, n=60)
+    with pytest.raises(SystemExit, match="do not describe the same scans"):
+        _analysis.load_features([str(a), str(b)], "teacher")
+
+
+# ── config coverage: the silent-collapse regression ────────────────────────
+
+def test_each_entry_point_covers_its_own_grid():
+    assert set(WONLY) <= set(analyze_wonly.CONFIG_ORDER)
+    assert {"fp", "w4a4", "w2a4"} <= set(analyze.CONFIG_ORDER)
+    # The bug: weight-only configs are absent from the w+a order, and the order is also the
+    # column filter, so routing them through `analyze` kept a lone `fp` column and exited 0.
+    assert not set(WONLY) - {"fp"} & set(analyze.CONFIG_ORDER)
+
+
+def test_an_unknown_config_aborts_instead_of_being_dropped(tmp_path):
+    """A config the entry point does not order must be a hard error, not a missing column."""
+    f = _write_features(tmp_path / "f.npz",
+                        {"teacher": ["fp", "w4a4"], "s": ["fp", "w4a4"]})
+    out = subprocess.run(
+        [sys.executable, "-m", "rsqr_eval.analyze_wonly", "--features", str(f),
+         "--out", str(tmp_path / "rep"), "--conditions", ",".join(CONDS),
+         "--figure-conditions", CONDS[0], "--repeats", "1", "--folds", "3",
+         "--n-jobs", "1"],
+        capture_output=True, text=True,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert out.returncode != 0
+    assert "CONFIG_ORDER" in out.stdout + out.stderr
+
+
+# ── the arithmetic ─────────────────────────────────────────────────────────
+
+def test_did_is_each_model_against_its_own_fp():
+    df = pd.DataFrame([
+        # teacher loses 0.10 at w4a4; student loses 0.04 -> DiD = +0.06
+        dict(condition="c1", model="teacher", config="fp", auc=0.80),
+        dict(condition="c1", model="teacher", config="w4a4", auc=0.70),
+        dict(condition="c1", model="s", config="fp", auc=0.60),
+        dict(condition="c1", model="s", config="w4a4", auc=0.56),
+    ])
+    did = _analysis.did_table(df, ["c1"], "teacher", ["fp", "w4a4"], ["teacher", "s"])
+    assert did.loc["s", "w4a4"] == pytest.approx(0.06)
+    assert "fp" not in did.columns          # fp is the baseline, never a bar
+    assert "teacher" not in did.index       # the teacher IS the zero line
+
+
+def test_did_averages_after_differencing_not_before():
+    """Conditions differ wildly in label count and base rate, so a difference of two
+    condition-averages would weight them by nothing meaningful."""
+    df = pd.DataFrame([
+        dict(condition="c1", model="teacher", config="fp", auc=0.90),
+        dict(condition="c1", model="teacher", config="w4a4", auc=0.70),
+        dict(condition="c1", model="s", config="fp", auc=0.90),
+        dict(condition="c1", model="s", config="w4a4", auc=0.90),
+        dict(condition="c2", model="teacher", config="fp", auc=0.60),
+        dict(condition="c2", model="teacher", config="w4a4", auc=0.60),
+        dict(condition="c2", model="s", config="fp", auc=0.60),
+        dict(condition="c2", model="s", config="w4a4", auc=0.50),
+    ])
+    did = _analysis.did_table(df, ["c1", "c2"], "teacher", ["fp", "w4a4"], ["teacher", "s"])
+    assert did.loc["s", "w4a4"] == pytest.approx((0.20 + -0.10) / 2)
+
+
+# ── fidelity ───────────────────────────────────────────────────────────────
+
+def _agreement(path, rows):
+    pd.DataFrame(rows).to_csv(path, index=False)
+    return str(path)
+
+
+def test_fidelity_merges_every_agreement_file(tmp_path):
+    """One CSV per extract job; reading only the first drops all but one student."""
+    common = dict(config="fp", scheme="fp", cos_centred_teacher_fp=1.0)
+    a = _agreement(tmp_path / "a.csv", [
+        {**common, "model": "teacher"},
+        dict(model="s_a", config="fp", scheme="fp", cos_centred_teacher_fp=0.97)])
+    b = _agreement(tmp_path / "b.csv", [
+        {**common, "model": "teacher"},
+        dict(model="s_b", config="fp", scheme="fp", cos_centred_teacher_fp=0.99)])
+    fid = _analysis.fidelity_table([a, b], ["fp"], ["teacher", "s_a", "s_b"], "ptq_best")
+    assert list(fid.index) == ["teacher", "s_a", "s_b"]
+    assert fid.loc["s_b", "fp"] == pytest.approx(0.99)
+
+
+def test_fidelity_refuses_disagreeing_shared_rows(tmp_path):
+    a = _agreement(tmp_path / "a.csv", [
+        dict(model="teacher", config="fp", scheme="fp", cos_centred_teacher_fp=1.0)])
+    b = _agreement(tmp_path / "b.csv", [
+        dict(model="teacher", config="fp", scheme="fp", cos_centred_teacher_fp=0.9)])
+    with pytest.raises(SystemExit, match="disagree"):
+        _analysis.fidelity_table([a, b], ["fp"], ["teacher"], "ptq_best")
+
+
+def test_fidelity_survives_a_missing_agreement_file(tmp_path):
+    """The fidelity figure comes from extract, not from probing — a missing file must
+    degrade the report, never kill a run that has already paid for the probes."""
+    assert _analysis.fidelity_table([str(tmp_path / "nope.csv")], ["fp"], ["t"],
+                                    "ptq_best").empty
+
+
+# ── end to end ─────────────────────────────────────────────────────────────
+
+def test_weight_only_run_produces_all_three_figures(tmp_path):
+    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY})
+    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY})
+    _agreement(tmp_path / "agreement.csv",
+               [dict(model=m, config=c, scheme="fp" if c == "fp" else "ptq_best",
+                     cos_centred_teacher_fp=1.0 if m == "teacher" else 0.9)
+                for m in ("teacher", "s_a", "s_b") for c in WONLY])
+
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w2afp")
+    args = ap.parse_args([
+        "--features", str(a), "--features", str(b),
+        "--agreement", str(tmp_path / "agreement.csv"),
+        "--out", str(tmp_path / "rep"), "--conditions", ",".join(CONDS),
+        "--figure-conditions", CONDS[0], "--repeats", "1", "--folds", "3",
+        "--n-jobs", "1", "--stats"])
+    _analysis.run(args, stage="analyze_wonly", config_order=analyze_wonly.CONFIG_ORDER,
+                  label="weight-only", caption_ptq="test")
+
+    for f in ("fig1_auroc.png", "fig2_did.png", "fig3_fidelity.png",
+              "summary_by_cell.csv", "summary.txt"):
+        assert (tmp_path / "rep" / f).exists(), f
+
+    # summary_by_cell.csv replaced six separate (model x config) matrices; each of them
+    # must still be one pivot away, or the consolidation lost information.
+    tidy = pd.read_csv(tmp_path / "rep" / "summary_by_cell.csv")
+    assert set(tidy.columns) >= {"model", "config", "auc", "auc_primary", "auc_sd",
+                                 "drop_from_own_fp", "did", "fidelity_cos"}, tidy.columns
+    assert not tidy[["model", "config"]].duplicated().any()
+    assert tidy.groupby("model").did.apply(lambda s: s.notna().any()).any()
+    summary = (tmp_path / "rep" / "summary.txt").read_text()
+    assert "difference-in-differences at w2afp" in summary
+
+
+def _stats_run(tmp_path, *extra):
+    grid = ["fp", "w8a8", "w4a4", "w2a4"]
+    f = _write_features(tmp_path / "f.npz", {"teacher": grid, "s_a": grid})
+    _agreement(tmp_path / "agreement.csv",
+               [dict(model=m, config=c, scheme="fp" if c == "fp" else "ptq_best",
+                     cos_centred_teacher_fp=1.0) for m in ("teacher", "s_a") for c in grid])
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args([
+        "--features", str(f), "--agreement", str(tmp_path / "agreement.csv"),
+        "--out", str(tmp_path / "rep"), "--conditions", ",".join(CONDS),
+        "--figure-conditions", CONDS[0], "--schemes", "ptq_best", "--repeats", "2",
+        "--folds", "3", "--inner-folds", "3", "--n-jobs", "1", "--stats", *extra])
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    return (pd.read_csv(tmp_path / "rep" / "probe_results.csv"),
+            (tmp_path / "rep" / "summary.txt").read_text())
+
+
+def test_nested_auc_covers_the_protocol_endpoint_configs_by_default(tmp_path):
+    """PROTOCOL §7/§8: the nested AUROC is the primary estimator at fp, w4a4 AND w2a4
+    (the §8.3 secondary). Configs outside --nested-configs carry none, so a nested
+    average can never silently mix in swept cells."""
+    df, summary = _stats_run(tmp_path)
+    has = df.groupby("config").auc_nested.apply(lambda s: s.notna().all())
+    assert has[["fp", "w4a4", "w2a4"]].all() and not df[df.config == "w8a8"].auc_nested.notna().any()
+    for cfg in ("w4a4", "w2a4"):
+        assert f"difference-in-differences at {cfg}, ptq_best, nested C, PRIMARY" in summary
+        assert f"difference-in-differences at {cfg}, ptq_best, swept C, descriptive" in summary
+    # the CT-CLIP-derived descriptive subset no longer gets an endpoint
+    assert not [l for l in summary.splitlines()
+                if "difference-in-differences" in l and "descriptive conditions" in l]
+
+
+def test_nested_dids_are_computed_from_the_nested_column(tmp_path):
+    df, summary = _stats_run(tmp_path, "--nested-configs", "fp")
+    wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc_nested")
+    d = _analysis.did_per_condition(wide, CONDS, "teacher", "s_a", "w4a4")
+    assert len(d) == len(CONDS)                     # endpoint always included
+    assert f"DiD={d.mean():+.4f}" in summary.split("nested C, PRIMARY")[1].split("===")[1]
+    assert "at w2a4, ptq_best, nested" not in summary
+
+
+# ── a dead cell must not take down the summary for the healthy ones ───────────
+#
+# Merlin's `feat_teacher__w3a4__dynamic_minmax` overflows (4.6M NaN over 2496 of 2500
+# rows: 3-bit per-tensor weights under the legacy dynamic quantizer). LAPACK answers a
+# non-finite matrix with LinAlgError rather than NaN, so `agreement_table` used to raise
+# *after* E3 had written features.npz — losing the summary for 67 healthy cells, and 16 h
+# of GPU with it, over one cell nobody relies on.
+
+def _payload_with_one_dead_cell(n=64, d=16):
+    rng = np.random.default_rng(0)
+    fp = rng.normal(size=(n, d))
+    payload = {
+        "feat_teacher__fp": fp,
+        "feat_teacher__w8a8__ptq_best": fp + 0.01 * rng.normal(size=(n, d)),
+        "feat_teacher__w3a4__dynamic_minmax": fp.copy(),
+        "feat_s_rand__fp": fp + 0.05 * rng.normal(size=(n, d)),
+    }
+    dead = payload["feat_teacher__w3a4__dynamic_minmax"]
+    dead[: n - 2] = np.nan          # most rows dead, a couple survive
+    dead[0, 0] = np.inf
+    cells = [("teacher", "fp", "fp", "feat_teacher__fp"),
+             ("teacher", "w8a8", "ptq_best", "feat_teacher__w8a8__ptq_best"),
+             ("teacher", "w3a4", "dynamic_minmax", "feat_teacher__w3a4__dynamic_minmax"),
+             ("s_rand", "fp", "fp", "feat_s_rand__fp")]
+    return payload, cells
+
+
+def test_agreement_table_survives_a_non_finite_cell(capsys):
+    from rsqr_eval.extract import agreement_table
+
+    payload, cells = _payload_with_one_dead_cell()
+    df = agreement_table(payload, cells)
+
+    assert len(df) == len(cells), "a dead cell must still get a row, not vanish"
+    dead = df[df.scheme == "dynamic_minmax"].iloc[0]
+    assert np.isnan(dead.effective_rank) and np.isnan(dead.spread)
+    assert dead.n_nonfinite_rows == 62
+
+    healthy = df[df.scheme != "dynamic_minmax"]
+    assert healthy.effective_rank.notna().all(), "healthy cells must be unaffected"
+    assert (healthy.n_nonfinite_rows == 0).all()
+    assert "w3a4" in capsys.readouterr().out, "the dead cell must be named, not swallowed"
+
+
+def test_agreement_table_is_unchanged_when_every_cell_is_finite():
+    """The guard must be inert on healthy input — it runs on every completed extract."""
+    from rsqr_eval.extract import agreement_table
+
+    payload, cells = _payload_with_one_dead_cell()
+    payload["feat_teacher__w3a4__dynamic_minmax"] = payload["feat_teacher__fp"] * 0.9
+    df = agreement_table(payload, cells)
+    assert df.effective_rank.notna().all()
+    assert (df.n_nonfinite_rows == 0).all()

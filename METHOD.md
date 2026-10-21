@@ -1,0 +1,646 @@
+# RSQR method sheet
+
+**Draft 2, 2026-10-21.** All items are decided except A7 (Pillar-0 preprocessing, pending
+the user's supervisor) and the items marked `OPEN (data talk)`. Draft 1 was 2026-10-20. This sheet is the single source for every choice that changes
+*what is measured*. Code in this repo must not implement a choice that is not written here.
+A change is made here first, dated, and then in code. PROTOCOL v2 is derived from this
+sheet once it is agreed.
+
+- **Archive:** `/home/nlr950/Dir/rsqr` at commit `86f5fb8`. Every `file:line` below refers
+  to the archive at that commit. The archive is never modified.
+- **Status legend:**
+  - `AGREED`: decided by the user.
+  - `PROPOSED`: Claude's recommendation, awaiting the user.
+  - `OPEN`: needs a decision.
+  - `OPEN (data talk)`: deferred to the separate conversation on data and budgets.
+- **Code column:**
+  - *keep*: port as is.
+  - *fix*: port and change.
+  - *build*: does not exist yet.
+  - *remove*: not ported.
+- **How to mark up:** edit the Status cell, and put comments inline as `> USER: …`.
+
+---
+
+## 0. Glossary
+
+| Term | Meaning here |
+|---|---|
+| **Fake quantization** | A tensor is rounded onto a low-bit grid and immediately turned back into floats. Arithmetic stays in floating point, so it measures what quantization does to *accuracy*, not speed. Everything in this project is fake quantization. |
+| **Weight / activation** | Weights are a layer's learned parameters. Activations are the tensors flowing between layers, which depend on the input. |
+| **Cell, `w4a4`** | One bit-width configuration: 4-bit weights, 4-bit activations. `fp` = no quantization. |
+| **Symmetric grid** | Levels at k·s for k = −qmax…qmax, with qmax = 2^(b−1) − 1. At 4 bits: −7…7, i.e. 15 levels; at 3 bits 7 levels; at 2 bits 3 levels (ternary). Used for weights. |
+| **Asymmetric (affine) grid** | 2^b levels at lo + k·s, k = 0…2^b − 1, with s = (hi − lo)/(2^b − 1). The **zero-point** z = −lo/s is the integer code that stands for the value 0. Used for activations. |
+| **Per-tensor / per-channel** | One scale for the whole tensor, or one scale per output channel (per row of the weight matrix). |
+| **Clipping** | Choosing the range of the grid; values outside it saturate at the edge. A tighter clip gives a finer step for most values and a large error for the few outliers. |
+| **minmax** | Clip = the largest value seen (weights: max \|w\| per row). Nothing saturates, but one outlier stretches the step. |
+| **mse** | Try clip = α·max for many α (weights: 80 values in [0.21, 1]; activations: 64) and keep the α with the smallest squared rounding-plus-clipping error. |
+| **percentile pX** | Activations only: clip at a percentile of the values seen in calibration. Here pX is **two-sided**: p99.9 cuts 0.05% at each end. |
+| **Calibration** | One full-precision pass over the *calib* scans that records a histogram of every quantized activation. Ranges are read off the histograms. |
+| **Observer** | A range estimate that is updated *during training*, as an exponential moving average (EMA) of each batch's percentiles, because the ranges drift as the weights change. |
+| **Policy search** | The PTQ baseline's choice of clipping per (model, cell); see D2. |
+| **STE** | Straight-through estimator. Rounding has zero gradient almost everywhere, so training pretends rounding is the identity when back-propagating. *Masked* means a value that was clipped gets zero gradient. |
+| **GEMM** | A matrix multiply: a Linear layer, a convolution (computed as one), QKᵀ and P·V in attention. Nearly all FLOPs and all weights live in GEMMs; integer hardware speeds up exactly these. |
+| **PTQ / QAT** | Post-training quantization: quantize a trained model without training it. Quantization-aware training: train under fake quantization. RSQR is label-free QAT on a feature-matching loss. The **QAT-init arm** is supervised QAT on a task, started from an RSQR student versus from the teacher. |
+| **T\*** | The Pillar-0 teacher with its 8 BatchNorm layers recalibrated and folded into the preceding convolutions (C6). |
+| **DiD** | Difference-in-differences: (teacher FP − teacher quantized) − (student FP − student quantized), per condition. Positive means the student loses less. |
+
+---
+
+## A. Scope and data
+
+The method side only. Sizes, budgets and logistics are `OPEN (data talk)` by the user's
+choice (2026-10-20).
+
+| ID | Decision | Status | Code |
+|---|---|---|---|
+| A1 | Backbones: Pillar-0 (CT) and STL-10 ResNet18 + ViT-B/16 | `AGREED` | keep 3 adapters, remove the rest |
+| A2 | Scan universe on the full Merlin set | `OPEN (data talk)` | fix (build a universe file) |
+| A3 | Split sizes (holdout / calib / dev / train) | `OPEN (data talk)` | — |
+| A4 | Training budget (epochs vs steps, LR schedule length) | `OPEN (data talk)` | — |
+| A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold + list `OPEN (data talk)` | keep |
+| A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
+| A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `OPEN` (the user decides after talking to their supervisor) | — |
+| A8 | STL-10 preprocessing and teachers | `AGREED` keep 2026-10-21 | keep |
+| A9 | One GPU type for every job | deferred 2026-10-21 (not a requirement for now) | — |
+| A10 | lr 3e-5 carried over from the pilot, not re-tuned | `AGREED` | — |
+
+- **A1.** The STL-10 backbones are where the method has headroom (the archive's W4A4 DiD
+  was +0.141 for ResNet18 and +0.406 for ViT, measured against the same strong PTQ).
+  Pillar-0 is the medical backbone. Merlin, CT-CLIP and nnFoundation are dropped (G).
+- **A2.** The archive's 5,042 scans are *the Merlin scans downloaded on that machine* that
+  also have a report and a label row. No code filter produces that number:
+  `rsqr_eval/models/ctclip.py:32-37` hardcodes the CT-CLIP data paths, and CT-CLIP's
+  `prepare_samples` keeps a scan iff it has a report and a label row. The label CSV has
+  25,275 rows. Merlin's own train/val/test split column in `reports_final.xlsx` is not used.
+  Whether to use it is a data-talk question.
+- **A4.** The coupling to note: lr 3e-5 was tuned for a given number of optimizer steps and
+  a per-epoch cosine schedule (C2b). 20 epochs over a ~10× larger train pool means 10×
+  more steps at that lr.
+- **A5.** *Archive:* a condition is admitted if it has ≥ 50 positives and ≥ 50 negatives
+  on the holdout, `-1` masked; the 15-condition list was frozen on the 5,042 universe
+  (`rsqr_eval/labels.py:66-75`). *Proposal:* pre-register the rule, apply it on every
+  replicate's holdout, and freeze the list from label counts alone, before any feature
+  exists. Re-run the `-1` label audit (`audit_labels.py`) on the full set: in the archive,
+  49.1% of atelectasis `-1` rows contained affirmative findings.
+- **A7. Pillar-0 preprocessing: the official pipeline is public now (found 2026-10-21).**
+  The archive reconstructed it (`rsqr_eval/models/pillar0.py:151-235`) because
+  `rad-vision-engine` was unpublished. It now exists as YalaLab's **rave**
+  (https://github.com/YalaLab/rave; the old URL still 404s). Sources read:
+  `vision_engine/utils/windowing_utils.py`, `configs/ct_abdomen.yaml`, `ct_processor.py`,
+  and pillar-pretrain's `pillar0_merlin_abd_ct_384.yaml` and `trainer/merlin_abd_ct.py`.
+
+  | | Reconstruction (archive) | Official (rave + pillar-pretrain) |
+  |---|---|---|
+  | Windows (level/width) in channel order | lung −600/1500, fat −100/250, soft_tissue 40/400, liver 60/150, mediastinum 50/350, angio 100/700, spine_soft 50/250, bone 400/1800, wide 0/2000, kidney 40/300, subdural 75/215 | lung −600/1500, mediastinum 50/400, abdomen 40/400, liver 80/150, bone 400/1800, brain 40/80, subdural 75/215, stroke 40/40, temporal_bone 600/2800, soft_tissue 50/350, min-max |
+  | After windowing | [0, 1] only | (x − 0.289) / 0.198 |
+  | Spacing | 1.5 mm | 1.25 mm in config; training cache dir named `_1.5mm` (unresolved) |
+  | Axis order | nibabel RAS → array (x, y, z) | SimpleITK native → array (z, y, x), slice axis flipped (likely transposed vs ours, unverified on a scan) |
+  | Padding | −1000 HU | volume min in-plane, −1024 HU along z; out-of-FOV after resampling = 0 HU |
+  | Size | 384³ | 384³ |
+
+  - The channel order matters most: the stem conv has a learned filter per input channel,
+    so even correctly guessed windows went into the wrong filters.
+  - The archive's FP probe still reached ~0.80 AUROC, but its features were probably out
+    of distribution, which the archive's own comment warns can look like quantization
+    headroom.
+  - Unresolved even if adopted:
+    - the spacing (1.25 vs 1.5 mm);
+    - rave `main` vs the `release` branch the trainers check out;
+    - the gated HF config;
+    - the min-max channel uses the whole batch's min/max in their GPU path, which is
+      batch-size dependent.
+  - Recommended if adopted: pin a rave commit, resolve the spacing, and gate with one
+    FP-only extraction comparing official vs reconstructed probe AUROC on the same scans.
+  - **Status:** the user decides after talking to their supervisor.
+- **A8.** STL-10 (`rsqr_eval/models/_vision.py:41-157`): resize 96 → 224, ImageNet
+  normalisation, no crop.
+  - Teachers are the torchvision ImageNet weights (ViT remapped onto timm).
+  - The features are the pre-head embedding: ResNet18 512-d, ViT 768-d. Neither is
+    l2-normalised.
+- **A9.** Low-bit features are not bitwise reproducible across GPU architectures (~1e-4 at
+  FP, amplified by low bits).
+  - **Deferred 2026-10-21:** the user does not want this as a requirement for now. Gefion
+    is expected to be all H100, which makes it moot.
+  - Revisit if mixed GPU types turn up. The cheap safeguard is to extract each replicate's
+    teacher and student in the same job, as in the archive.
+
+---
+
+## B. The quantizer
+
+| ID | Decision | Status | Code |
+|---|---|---|---|
+| B1 | What is quantized: every weight, and every tensor where it enters a GEMM | `AGREED` keep 2026-10-21 | keep |
+| B1b | Coverage guard: any GEMM that escapes quantization is a hard error | `AGREED` | **build** |
+| B2 | Weights: symmetric, per-output-channel, one restricted grid [−qmax, qmax] | `AGREED` 2026-10-21 | fix |
+| B3 | Weight clipping: PTQ searches {minmax, mse}; training uses minmax | `AGREED` keep 2026-10-21 | keep |
+| B4 | Activations: per-tensor asymmetric, **integer** zero-point | `AGREED` 2026-10-21 | fix |
+| B5 | Attention probabilities P: linear grid, lo and hi both calibrated / observed | `AGREED` 2026-10-21 | **build** (training) |
+| B6 | Exemptions held at ≥ 8 bits | `AGREED` | keep |
+| B7 | Rounding half-to-even; STE masked outside the range | `AGREED` keep 2026-10-21 | keep |
+| B8 | Precision: train bf16, every scored evaluation fp32 | `AGREED` 2026-10-21 | fix (QAT arm) |
+| B9 | Calibration: ranges from the FP model, all calib scans, 2048 bins | `AGREED` keep 2026-10-21 | keep |
+| B10 | Accelerability statement for the paper | `AGREED` 2026-10-21 | — |
+| B11 | Training-time ranges: EMA observers, extended to P | `AGREED` | fix / build |
+
+- **B1. Scope.** The rule: **every weight is quantized, and so is every tensor at the point
+  where it enters a matrix multiply (both operands). Tensors that only enter non-matmul
+  operations stay in floating point.** In one transformer block:
+
+  ```
+  x (residual stream, FP)
+  ├─ LayerNorm(x) ............................... FP (not a GEMM)
+  │    ├─ Linear q_proj: weight Q, input Q ──► q ─┐
+  │    ├─ Linear k_proj: weight Q, input Q ──► k ─┤ q, k, v quantized at the attention site
+  │    └─ Linear v_proj: weight Q, input Q ──► v ─┘
+  │  S = q·kᵀ/√d   GEMM of two quantized operands; S itself is NOT re-quantized
+  │  P = softmax(S) computed in FP, then P quantized (B5)
+  │  O = P·v       GEMM of two quantized operands
+  │    └─ Linear out_proj: weight Q, input (= O) Q
+  x + out ....................................... residual add, FP
+  MLP: fc1 (weight Q, input Q) → GELU in FP → fc2 (weight Q, input Q = GELU output)
+  ```
+
+  So "stays FP" means:
+  - S, the softmax input;
+  - LayerNorm, GELU/ReLU and softmax themselves;
+  - the residual additions;
+  - biases, which on integer hardware are added to the 32-bit accumulator anyway;
+  - pooling and the final l2-normalisation.
+
+  A layer's *output* is not quantized at that layer, but it is quantized as the *input* of
+  the next GEMM.
+
+  *Archive:* exactly this, for Linear/Conv2d/Conv3d plus every call of
+  `F.scaled_dot_product_attention`, which is patched (`rsqr/ptq.py:51, :814-914, :1058`).
+  Pillar-0 executes 135 of its 261 Linear/Conv3d modules; the rest are never called.
+
+  *Not chosen:* integer-only inference (I-BERT style), which also quantizes S, the
+  LayerNorm inputs and the residual stream, and replaces softmax/GELU/LayerNorm with
+  integer approximations. It is a harsher regime and rarely used for W4A4 work. Named here
+  so the scope reads as a decision, not an oversight.
+- **B1b. Coverage guard.** Quantization works by swapping the `forward` method of each
+  Linear/Conv module and swapping the one function `F.scaled_dot_product_attention`. Code
+  that does the same math by another route runs in FP **silently**:
+  - a direct `F.linear(x, self.weight)` call (PyTorch's own `nn.MultiheadAttention` does this);
+  - a hand-written `q @ kᵀ → softmax → @ v`;
+  - a different attention kernel.
+
+  Both backbones contain such a fallback:
+  - Pillar-0 (`multimodal_msa.py:68-82`, two copies) uses the patched function only when
+    `mask is None` and an SDP backend flag is on; otherwise it takes a hand-written path.
+  - timm's ViT uses it only if `use_fused_attn()` was true at build time;
+    `TIMM_FUSED_ATTN=0` or export mode switches every block to the hand-written path.
+
+  Neither is known to have fired in the archive, but nothing would have caught it.
+  *Build:*
+  - During every quantized forward, a dispatch-level recorder sees every matmul-type
+    operation PyTorch executes (mm, addmm, bmm, matmul, convolution, attention) and raises
+    if one did not come through a quantized site.
+  - Plus build-time asserts: `fused_attn` is on in every timm attention module, and the
+    Pillar-0 mask is always `None`.
+  - A test plants a hand-written attention and an `F.linear` caller in the tiny test
+    backbone and checks that the guard fires.
+- **B2. Weight grid.** Symmetric, one scale per output channel, scale = clip / qmax.
+  *Archive:* the clamp is `[−qmax − 1, qmax]` (`rsqr/ptq.py:203-206`). Under minmax nothing
+  reaches −qmax − 1, but under mse clipping saturated negative weights do, so one weight
+  gets one extra level on the negative side depending on the clipping policy. **Decided 2026-10-21:**
+  clamp to `[−qmax, qmax]` always, so a b-bit weight always has 2^b − 1 levels (3-bit = 7,
+  2-bit = ternary). A minimal fix.
+- **B3.** During training, weights are re-quantized from their current values every step,
+  minmax, per channel (`rsqr/fit.py:181-183`). The PTQ baseline may pick mse (D2).
+- **B4. Zero-point.**
+  - *Archive:* the activation grid is lo + k·s with lo a float (`rsqr/ptq.py:165-192`), so
+    the zero-point is not an integer and the value 0 is generally *not* on the grid.
+  - *Why it matters:* a real integer kernel stores z as an integer. In a convolution, the
+    zero-padding is an exact 0 in our simulation but would be z in the kernel, so
+    simulation and deployment compute slightly different things.
+  - **Decided 2026-10-21:** round z to an integer and set lo = −z·s (the standard scheme, Jacob et
+    al. 2018).
+  - The accuracy effect is probably tiny; the point is that "W4A4" then means a grid a
+    kernel could actually run.
+- **B5. Attention probabilities.**
+  - *Archive:* P was quantized on a log2 grid that nobody agreed to (found 2026-10-14). On
+    replicate r1 the switch to linear barely moved anything: the teacher's W4A4 drop went
+    0.0149 → 0.0125 and the student DiD +0.0151 → +0.0142 (`runs/pillar0_seeds/r1/grid*`).
+  - *Agreed:* linear.
+  - **Decided 2026-10-21:** P is treated like any other activation. Both ends of its range
+    come from calibration at evaluation (the cell's activation policy, as in r1 `gridlin`)
+    and from an observer during training (B11). lo is not pinned to 0; it ends up ≈ 0 in
+    practice.
+  - A fixed [0, 1] range is not an option: at 4 bits the step is 1/15 and nearly every
+    attention probability over 13,824 tokens would round to 0.
+  - *Build:* training has no P observer today.
+    - **Corrected 2026-10-21:** the raise at `rsqr/ptq.py:828-833` fires only in
+      validation/evaluation passes. Every *training* forward (`update_observers=True`, in
+      `rsqr.fit` and in finetune phase 2) takes the observer-seeding branch
+      (`ptq.py:818`), so the archive's opt-in linear mode silently used log2 P during
+      training.
+    - Likewise, a layer whose observer was not yet ready ran unquantized during training,
+      without a warning.
+    - Nothing reported changes, because training used log2 throughout, as known.
+    - The build must separate the FP seeding pass from quantized training and refuse any
+      site or layer that runs unquantized under a quantized spec (with B1b).
+- **B6. Exemptions.**
+  - Held at max(cell bits, 8): the Pillar-0 stem `visual.patch_embeds.abdomen_ct.conv_down.0`
+    and its 36 `*cpb_mlp*` positional-embedding Linears; STL-10 `conv1` (ResNet) and
+    `patch_embed.proj` (ViT).
+  - Never exempted: attention sites and the last layer (there is no classifier to protect).
+  - **Disclosed asymmetry:** Pillar-0 caches the `cpb_mlp` output in eval mode, so the
+    positional embedding is effectively FP at evaluation, but 8-bit and trained during
+    student training (PROTOCOL §6.1). Lean: keep and disclose.
+- **B7.** `torch.round` (half-to-even). Weights' STE is masked through the clamp,
+  activations' through an explicit mask. Written down so it is a stated choice.
+- **B8. Precision.**
+  - *Archive:* RSQR training runs bf16 autocast; extraction runs fp32. The QAT arm also
+    *scores* in bf16 by default, while its step-0 floor came from fp32 features, so the
+    0.03 floor check compares across precisions.
+  - **Decided 2026-10-21:** train in bf16; every number that is reported or gated is
+    computed in fp32, including the QAT arm's step-0, validation and holdout passes.
+- **B9.** Every activation range comes from the *FP* model; there is no sequential
+  calibration through already-quantized layers. All calib scans are used, with 2048-bin
+  histograms.
+- **B10. Accelerability (paper text).**
+  - With B1 + B4 + static ranges, every GEMM has low-bit operands on both sides and every
+    non-GEMM op runs in FP16. That is the standard deployable W8A8/W4A4 scheme
+    (SmoothQuant, QuaRot), so the measured accuracy is that of a model that could be
+    accelerated.
+  - Hardware note (checked 2026-10-21): Hopper's `wgmma` instructions have no INT4 tensor
+    cores, and INT4 is absent from the Hopper whitepaper (arXiv 2402.13499, 2206.02874).
+    INT8 tensor cores on H100: cite NVIDIA's H100 datasheet before submission. W8A8 maps
+    onto INT8; W4A4 needs Ampere INT4 or Blackwell FP4.
+  - **Decided 2026-10-21:** the paper states this as worded, and says explicitly that all
+    results are simulated (fake quantization) and no speed is measured.
+- **B11. Observers.**
+  - During training the ranges come from EMA observers: momentum 0.99, seeded by a 32-batch
+    FP pass, updated on training batches only, frozen in validation (`rsqr/ptq.py:517-567`,
+    `rsqr/fit.py:190-220`).
+  - Kept (`AGREED` 2026-10-20) and extended to the P sites (B5).
+  - Evaluation throws them away and recalibrates from scratch (D2), so they only need to be
+    deployment-like.
+  - Their tail definition is C3.
+
+---
+
+## C. RSQR student training
+
+| ID | Decision | Status | Code |
+|---|---|---|---|
+| C1 | Bit grid w, a ∈ [4, 8], 25 cells, a fresh draw per micro-batch | `AGREED` | keep |
+| C1b | Cells drawn **i.i.d. uniform** in training (validation keeps its fixed cycle) | `AGREED` 2026-10-21 | fix |
+| C2 | Loss 1 − cos; Adam with defaults; no weight decay, no grad clipping | `AGREED` keep 2026-10-21 | keep |
+| C2b | LR schedule: cosine to 0 over the epoch cap | `AGREED` keep 2026-10-21; stepping `OPEN (data talk)` | — |
+| C3 | One definition of a percentile clip: two-sided pX everywhere | `AGREED` 2026-10-21 | fix |
+| C4 | No dropout or stochastic depth is active (asserted) | `AGREED` 2026-10-21 | build (assert) |
+| C5 | Early stopping **on**; checkpoint = centre of the best 3-epoch window | `AGREED` (on); values `OPEN (data talk)` | fix |
+| C6 | BatchNorm: Pillar-0 T\* recalibrated and folded; STL-10 published, frozen | `AGREED` keep 2026-10-21; G1 `AGREED` | keep |
+| C7 | Teacher-feature cache keyed, including precision | `AGREED` 2026-10-21 | fix |
+| C8 | Seeding: the replicate seed drives split, torch and loader; bit draw unseeded | `AGREED` | keep |
+
+- **C1b. Sampling.**
+  - *Archive:* training draws cells **without replacement**: every one of the 25 cells
+    exactly once per round of 25 micro-batches, then reshuffle (`rsqr/_quant.py:47-74`,
+    `rsqr/fit.py:606-610`).
+  - Validation is a *separate*, deterministic cycle through all cells (`rsqr/fit.py:310-336`),
+    which is what makes the early-stopping signal stable.
+  - The user understood without-replacement to be meant for validation only. The archive
+    CLAUDE.md lists it as hardcoded, but an explicit agreement cannot be traced.
+  - Both schemes have the same expected objective (each cell equally likely); only the
+    variance differs.
+  - **Decided 2026-10-21: i.i.d. uniform.** Each training micro-batch draws one of the 25
+    cells uniformly at random, independent of earlier draws. Still unseeded (C8).
+- **C2.** Loss = 1 − cos(student features, teacher features), averaged over the batch
+  (`rsqr/fit.py:73-74`). Adam (β 0.9/0.999, ε 1e-8). lr 3e-5 for Pillar-0 (A10), 1e-4 for
+  STL-10. Batch size 1 (Pillar-0, memory) and 16 (STL-10).
+- **C2b.** `CosineAnnealingLR(T_max=epochs, eta_min=0)`, stepped **once per epoch**
+  (`rsqr/fit.py:750-751, :823`). The LR is constant within an epoch and reaches 0 at the
+  epoch cap, *even if early stopping ends training earlier*. Whether to step per optimizer
+  step instead depends on the budget (A4).
+- **C3. Percentile semantics.**
+  - *Archive:* the training observer clips **0.1% per tail** (`p_low=0.1, p_high=99.9`,
+    `rsqr/ptq.py:530`).
+  - The PTQ "p99.9" clips **0.05% per tail** (two-sided, `rsqr/ptq.py:336-350`).
+  - The same label means two different clips.
+  - **Decided 2026-10-21:** one definition, two-sided pX everywhere, with the observer default
+    p99.9 = 0.05% per tail.
+- **C4. Dropout / stochastic depth, verified by reading the code (2026-10-20).**
+  - Pillar-0's config says `drop_path_rate: 0.3`, but it is passed to
+    `AtlasStage(**atlas_args)`, which reads a parameter named `drop_path` (default 0.0) and
+    swallows `drop_path_rate` into `**kwargs` (`multimodal_atlas.py:339-344`,
+    `multimodal_msa.py:721-752`).
+  - So every `DropPath` in the image tower is `Identity`; `drop` and `attn_drop` are 0.0.
+  - ResNet18 has no dropout; timm's ViT defaults to 0.
+  - So the student in `train()` mode computes the same function as in `eval()` apart from
+    BatchNorm, which is frozen.
+  - *Proposal:* assert this at model build (no active Dropout/DropPath module), so a config
+    or library change cannot switch it on silently.
+- **C5. Early stopping.**
+  - *Agreed on* (2026-10-20); the archive's Pillar-0 replicates ran with it *off*
+    (`rsqr_eval/train.py:79`, `--early-stopping` is opt-in).
+  - Selection: the moving average of validation loss over 3 epochs; the saved checkpoint
+    is the *middle* epoch of the best window (`rsqr/fit.py:840`); patience 10 windows.
+  - With today's values the earliest possible stop is epoch 13, so under a 20-epoch cap it
+    would almost never fire. The window and patience values belong with the budget (A4).
+  - Validation cycles all 25 cells, so it needs ≥ 25 validation batches or the high-w cells
+    are never validated.
+  - Also: save the observers inside the checkpoint (today only `{epoch, student}` is saved),
+    for provenance.
+- **C6.** Pillar-0 has 8 BatchNorm layers, all in the patch-embedding stem.
+  - T\* re-estimates their statistics on the calib scans and folds them into the convs
+    (`rsqr_eval/fold_bn.py`), so training and evaluation see one fixed function.
+  - Gates: G0 (fatal if between-scan spread falls below 20% of the pretrained model's),
+    G1 (split-half noise, prints MARGINAL but is not fatal), G2 (fold exactness, fatal).
+  - STL-10 ResNet18 keeps its published BN statistics, frozen.
+  - **Decided 2026-10-21:** G1 stays a warning (prints MARGINAL, does not stop the job).
+  - **Decided 2026-10-21:** keep recalibrate-and-fold for now, and revisit together with A7.
+    The published statistics describe the *official* input distribution, so if the official
+    preprocessing is adopted, folding the published statistics may be right. In that case,
+    compare recalibrated vs published in the same FP gate.
+- **C7.** The teacher's features are computed once and cached (`rsqr/fit.py:151-161`). The
+  cache key covers checkpoint, scan order and seed but not precision (bf16 on CUDA,
+  `rsqr/fit.py:462-473`). Add precision to the key. The keyless-cache fallback goes (G).
+- **C8.** The replicate seed fixes the split, torch's global RNG and the training-batch
+  order. The bit-width draw is deliberately *unseeded* (Python `random`), so a replicate
+  varies the cell sequence as well. This is tested in the archive
+  (`tests/test_seed_replication.py`).
+
+---
+
+## D. Evaluation of frozen features
+
+| ID | Decision | Status | Code |
+|---|---|---|---|
+| D1 | PTQ scheme: `ptq_best` only | `AGREED` 2026-10-21 | fix (remove the others) |
+| D2 | Policy search scored on **raw (uncentred)** cosine to own FP, as in the archive | `AGREED` 2026-10-21 | keep |
+| D3 | Cell grid: fp, w8a8, w6a6, w4a4, **w3a4, w3a3** | `AGREED` 2026-10-21 | fix |
+| D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
+| D4 | Probe: standardise + balanced logistic regression, 5×5 CV, nested C primary | `AGREED` keep 2026-10-21 | keep |
+| D5 | Two primary endpoints at W4A4: DiD, and student − teacher quantized AUROC; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21 (both required); n replicates `OPEN (data talk)` | fix |
+| D6 | Random-init floor: 3 untrained nets per replicate | `AGREED` 2026-10-21 | build into the chain |
+| D7 | Geometry arms: one pre-registered endpoint (ρ@10 at W4A4), rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21 | fix |
+| D8 | Agreement statistics, trimmed | `AGREED` 2026-10-21 | fix |
+
+- **D1.** The archive extracts three schemes:
+  - `ptq_best` (D2);
+  - `ptq_naive`: per-tensor weights, minmax;
+  - `dynamic_minmax`: per-batch ranges, the old strawman.
+
+  Only `ptq_best` was used for results. Dropping the other two also removes the per-tensor
+  weight option and the legacy quantizer (G).
+- **D2. Policy search.**
+  - *What it does:* for each model and each cell it tries 30 candidate quantizers: 2
+    weight clips (minmax, mse) × 15 activation clips (minmax, mse, p99.999, p99.99, p99.9,
+    p99.5, p99, p98, p95, p90, p85, p80, p70, p60, p50) (`rsqr/ptq.py:1107-1209`).
+  - Each candidate quantizes the model, runs the dev scans, and is scored by how close its
+    features are to *the same model's* FP features. The closest wins.
+  - It uses no labels and no holdout scans; teacher and student each get their own search.
+  - *Why:* so the teacher gets the best PTQ an honest search finds. In the CT-CLIP era the
+    weak baseline lost 0.088 AUROC at W4A4 against 0.003 for the searched one.
+  - **Decided 2026-10-21: keep the raw (uncentred) cosine.** Known limitation: when all
+    features share a large common direction (STL-10 ResNet's post-ReLU features, where the
+    mean-offset term is 27% of the teacher's W4A4 loss), raw cosine is near 1 for every
+    candidate and separates them less sharply. Stated as such in the paper.
+- **D3. Cell grid** (the user's proposal, 2026-10-20).
+  - fp · w8a8 · w6a6 · w4a4 · w3a4 · w3a3, replacing the archive's w2a4.
+  - w3 and a3 sit just below the training range [4, 8], so they test extrapolation, less
+    extremely than 2-bit.
+  - A 3-bit weight has 7 levels, not ternary.
+  - One cell more than before.
+- **D3b.** Pre-registration needs exactly one secondary cell. **Decided 2026-10-21: w3a4.**
+  It lowers only the weights, as W2A4 did, so the archive's reading carries over.
+- **D4.**
+  - `StandardScaler` → `LogisticRegression(class_weight="balanced")`, C grid 1e-7…1e4
+    (12 values), 5 folds × 5 repeats with folds shared across cells
+    (`rsqr_eval/probing.py`, `rsqr_eval/_analysis.py:428-429`).
+  - **Nested C** (chosen inside each training fold) is primary; swept C (best on the
+    averaged CV) is descriptive and reads ~0.015-0.019 higher.
+  - No 1-SE rule.
+  - The scaler is an invertible affine map, so it changes only the L2 prior. Measured
+    effect < 0.01, no consistent sign.
+- **D5. Endpoints (decided 2026-10-21).** Two primary endpoints, both at W4A4, `ptq_best`,
+  nested AUROC, averaged over the admitted conditions (A5), per replicate:
+  1. **DiD** = (teacher FP − teacher W4A4) − (student FP − student W4A4): does the student
+     *lose less*?
+  2. **Quantized gap** = student W4A4 − teacher W4A4: is the quantized student *better* in
+     absolute terms?
+
+  Across replicates: mean ± s.d. (ddof = 1) and the 95% t-interval for each. How the two
+  verdicts combine: **both required** (decided 2026-10-21). "Replicated" needs both
+  t-interval lower bounds > 0. A conjunction needs no multiplicity correction. Each
+  verdict is still reported separately.
+  Within-replicate condition bootstrap, sign test and Wilcoxon are reported beside them.
+
+  **Absolute AUROC** is reported for every (model, cell) pair (mean ± s.d. over
+  replicates). Caveat, stated with it: masking the `-1` labels leaves an easier population,
+  so absolute AUROC is optimistic. The gaps between models on the same scans do not suffer
+  from that.
+- **D6.** An untrained network is a stronger floor than chance, because a random deep net
+  is a structured nonlinear function that a probe can use.
+  - In the archive, the pilot's three random nets scored 0.657 against Pillar-0's ~0.80.
+  - *Proposal:* `random@T_star.pt#{0,1,2}`, extracted at fp in the same job as each
+    replicate's grid, and part of the standard chain rather than an add-on.
+  - "Signal retained" = 100 · (AUROC − floor) / (teacher-FP AUROC − floor), as a ratio of
+    means over conditions.
+- **D7. Geometry arms** (ρ_k, PCA-truncated probes, marginals).
+  - Two inconsistencies to fix:
+    - `spectrum` builds the PCA basis on raw teacher-FP features, but `probe_rank_grid`
+      standardises first, while its docstring claims they are the same basis.
+    - `probe_rank_grid` computes retention as a *mean of per-condition ratios* with a 0.02
+      margin filter, while the seed report uses a *ratio of means*.
+  - **Decided 2026-10-21:** the unstandardised teacher-FP basis and the ratio of means
+    everywhere.
+  - **Decided 2026-10-21:** exactly one geometry endpoint is pre-registered:
+    - ρ@10 at W4A4, i.e. the mean correlation with the teacher-FP coordinates over the
+      teacher's top 10 principal components;
+    - student minus teacher, per replicate;
+    - replicated iff the 95% t-interval over replicates excludes 0.
+
+    The ρ_k curves, PCA-truncated probes and marginals are descriptive (mean ± s.d.).
+    In the archive this finding was post hoc, so the new data makes it an out-of-sample test.
+- **D8.** Keep `cos_centred`, CKA, `spread`, `var_kept` and `effective_rank`
+  (participation ratio). Drop the two RankMe variants, which disagree with
+  `effective_rank` by orders of magnitude depending on α and only invite confusion.
+
+---
+
+## E. QAT-initialization arm (in the paper, so pre-registered)
+
+| ID | Decision | Status | Code |
+|---|---|---|---|
+| E1 | Which conditions get the QAT arm | `OPEN (data talk)`: decided on Gefion from label counts | — |
+| E2 | W4A4 only | `AGREED` | keep |
+| E3 | Recipe carried over from v3 | `AGREED` keep 2026-10-21; budget `OPEN (data talk)` | keep |
+| E4 | Head fitted on the train pool only, scaler folded | `AGREED` keep 2026-10-21 | keep |
+| E5 | Validation set for model selection | `OPEN (data talk)` | — |
+| E6 | Holdout scored with the *best step's* observer ranges | `AGREED` 2026-10-21 | fix |
+| E7 | Each arm gets its own best PTQ policy (disclosed) | `AGREED` keep 2026-10-21 | keep |
+| E8 | Endpoint and its reading | `AGREED` keep 2026-10-21 | keep |
+| E9 | Self-distillation control: **not run**, stated as a limitation | `AGREED` 2026-10-21 | — |
+
+- **E1.** The archive's §11 rule, which selects on the *teacher* only:
+  - Step 1: mean W4A4 `ptq_best` AUROC drop ≥ 0.02 over the replicates, and > 0 in at
+    least 4 of 5.
+  - Step 2: FP-finetune ceiling < 0.90.
+  - Atelectasis is the control.
+  - **Deferred (2026-10-21):** the user decides on Gefion, once the positive/negative
+    counts per condition on the full set are known.
+  - Constraint to keep it pre-registered: decide from label counts alone (the archive's
+    2026-10-02 rule: "label counts only, never a known difference"), and write it into
+    PROTOCOL v2 before any feature extraction. The §11 rule above selects on the
+    teacher's PTQ results, which would not exist yet at that point.
+- **E3.** Recipe:
+  - Phase 1: head only, 1 epoch, lr 1e-3.
+  - Phase 2: the full backbone at lr 1e-5 and the head at 1e-3, cosine over 15 epochs.
+  - Batch 1 × accumulation 8; BCE with `pos_weight` = negatives/positives.
+  - Validation 4× per epoch; selection on a 5-evaluation moving average of val AUROC;
+    patience 10; at least 2 epochs.
+  - Early stopping is mandatory (the user's standing decision).
+  - Step-0 guard: the frozen head must reproduce its fp32 floor within 0.03.
+- **E4.** The head is fitted on `train_names` only (fitting it on validation scans inflated
+  selection in v1). C is swept by 5×5 CV inside the train pool. The scaler is folded into
+  the Linear, with an exactness assert.
+- **E5.** Today validation = calib ∪ dev (512 scans). Rare conditions had 8-13 validation
+  positives, i.e. an AUROC standard error of ~0.08-0.10. The full set allows a larger
+  validation set; the size goes to the data talk.
+- **E6.** *Archive:* the selected checkpoint's weights are restored, but the holdout is
+  scored with the observer ranges *at the end of training* (`rsqr_eval/finetune.py:700-705`).
+  **Decided 2026-10-21:** save the ranges with the best checkpoint (and with the
+  early-offset diagnostics) and score with them, so the reported number is the selected
+  model's number.
+- **E7.** Each initialization is quantized with its own selected PTQ policy, so where the
+  policies differ, "only the init differs" is not literally true. The report already flags
+  this; keep it and disclose.
+- **E8.**
+  - Per replicate × condition: student-init − teacher-init quantized holdout AUROC, paired
+    stratified scan bootstrap (10,000 resamples).
+  - Reported beside it: `frozen_gap` (the student advantage at step 0) and
+    `qat_added = delta − frozen_gap`. The archive's effect was the step-0 gap carried
+    through, not something QAT added.
+  - Across replicates: mean ± s.d. and the t-interval.
+  - The FP ceiling runs on r1 only.
+  - Arms whose run lengths differ > 2× are flagged.
+- **E9.** A student fine-tuned in FP only (`s_wonly_w8`) separates "was fine-tuned at all"
+  from "was fine-tuned quantization-aware". It was never run. In the archive's CT-CLIP era,
+  plain fine-tuning alone was worth +0.018 AUROC. **Decided 2026-10-21: left out.** The
+  paper states the limitation: a QAT-init advantage cannot be attributed to
+  quantization-aware training rather than to fine-tuning alone.
+
+---
+
+## F. STL-10's role
+
+| ID | Decision | Status | Code |
+|---|---|---|---|
+| F1 | STL-10 ResNet18 + ViT-B/16: 5 seed replicates, the full analysis set, plus decomposition tracking | `AGREED` 2026-10-21 | keep `analyze_cls`, `probe_rank_cls`, `decomp` |
+| F2 | STL-10 endpoints mirror Pillar-0's (D5, D7) in top-1 accuracy | `AGREED` 2026-10-21 | — |
+
+- The archive has, for STL-10:
+  - the multiclass siblings `analyze_cls` / `probe_rank_cls` (top-1 accuracy instead of AUROC);
+  - the decomposition-tracking check (`train.py --decomp`, `rsqr_eval/decomp.py`; one seed,
+    ResNet18 and ViT).
+- Everything was run with one seed only.
+- **Decided 2026-10-21:** 5 seed replicates per backbone and the same analysis set as
+  Pillar-0, in the multiclass form, plus the decomposition tracking.
+  - The 8,000-image test split is the fixed holdout.
+  - A replicate re-draws calib/dev/train from the 5,000 training images and the training seed.
+  - This makes "the method works where there is headroom" a claim with error bars.
+- **F2 (agreed 2026-10-21):** the STL-10 endpoints are the same as Pillar-0's, with top-1 accuracy of
+  a multinomial probe in place of AUROC:
+  - DiD and student − teacher quantized accuracy at W4A4 (both primary, both required);
+  - w3a4 (secondary);
+  - ρ@10 student − teacher at W4A4;
+  - the same t-interval rule over replicates.
+  - The random-init floor (D6) applies too.
+- The decomposition tracking stays descriptive: one figure per backbone, from replicate 1.
+  Whether to run it on all replicates is a cost question for the data talk.
+
+---
+
+## G. Removed from the method
+
+| Removed | Why |
+|---|---|
+| log2 attention-probability grid (`_quantize_probs_log2`, `_PROB_LOG_OCTAVES`) | Never agreed; replaced by linear (B5). |
+| Chunked attention (`_ChunkedQuantAttn`, `RSQR_CHUNKED_ATTENTION`) | Only needed for the nnFoundation ViT, which is dropped; built around log2. |
+| Legacy dynamic quantizer `rsqr/_quant.py` and its export as `rsqr.quantized_forward` | Per-tensor per-batch min-max, no attention quantization; the public export pointed users at the wrong quantizer. The package exports the `ptq` version instead. |
+| `quantizer="dynamic"` in `rsqr.fit` | Same quantizer, kept only to reproduce old runs. |
+| `dynamic_minmax` and `ptq_naive` extraction schemes | D1. |
+| Per-tensor weight option (`w_granularity="per_tensor"`) | Used only by `ptq_naive`; BN folding is exact only per channel. |
+| `fold_bn --bn-stats published`, `extract --recalibrate-bn` | Merlin-only remedies. |
+| Keyless teacher cache (legacy seed-42 contract) | C7. |
+| BatchNorm-live training (`rsqr.fit(freeze_bn=False)`, `train --no-freeze-bn`) | Merlin-only remedy; BN is frozen (STL-10) or folded (Pillar-0 T\*) in the new scope. Added 2026-10-21. |
+| Weight-only training mode (`a_bits=None`, `train --a-bits fp`) | Served only the self-distillation control, which E9 leaves out. Added 2026-10-21. |
+| `protocol8` condition subset (still a default in `--figure-conditions`) | Retired in the archive protocol; A5 replaces the frozen lists. |
+| Frozen-basis transfer (`embed.py`, `embed_cls.py`) and t-SNE, PCA filter, probe diagnostics | Not in the paper's analysis set. |
+| Merlin, CT-CLIP, nnFoundation CNN/ViT adapters and their probes/benchmarks | A1. |
+
+---
+
+## H. Integrity guards carried over
+
+These don't change what is measured; they make sure it is measured on the right data.
+
+- `split_id` stamps on every split, feature file, head and checkpoint. A wrong stamp is
+  fatal; there is no legacy-unstamped path in the new repo.
+- `open_features` is the only loader. *Fix:* `seeds_report` and `merge_features` must go
+  through it too (they call `np.load` directly).
+- `extract` and `fold_bn` exit when no GPU is visible.
+- The QAT step-0 floor guard (E3) and the budget-asymmetry warnings (E8).
+- New: the coverage guard (B1b) and the dropout assert (C4).
+
+---
+
+## Decision log
+
+| Date | Item | Decision |
+|---|---|---|
+| 2026-10-20 | A1, A10 | Pillar-0 + STL-10 only; full Merlin set; lr 3e-5 carried over. |
+| 2026-10-20 | E | QAT-init arm is in the paper, W4A4 only. |
+| 2026-10-20 | B5, B11 | Linear attention probabilities; EMA observers kept and extended to P. |
+| 2026-10-20 | B1b | Coverage guard: any GEMM escaping quantization is a hard error. |
+| 2026-10-20 | C5 | Early stopping on for RSQR training. |
+| 2026-10-20 | D3 | Cell grid proposed by the user: fp, w8a8, w6a6, w4a4, w3a4, w3a3. |
+| 2026-10-21 | C1b | Training cells drawn i.i.d. uniform. |
+| 2026-10-21 | C6 | Fold gate G1 stays a warning. |
+| 2026-10-21 | D3b | Secondary endpoint cell: w3a4. |
+| 2026-10-21 | E9 | Self-distillation control not run; stated as a limitation. |
+| 2026-10-21 | D7 | One pre-registered geometry endpoint (ρ@10, W4A4, student − teacher); the rest descriptive. |
+| 2026-10-21 | F1 | STL-10: 5 replicates per backbone, full analysis set, decomposition tracking. |
+| 2026-10-21 | B2 | Weight grid clamped to [−qmax, qmax] under every clipping policy. |
+| 2026-10-21 | B4 | Integer activation zero-point. |
+| 2026-10-21 | C3 | pX is two-sided everywhere; observer default p99.9 = 0.05% per tail. |
+| 2026-10-21 | D2 | Policy search keeps the raw cosine score. |
+| 2026-10-21 | B5 | P range: lo and hi both calibrated / observed, not pinned to 0. |
+| 2026-10-21 | D7 | Raw teacher-FP PCA basis and ratio of means in every geometry statistic. |
+| 2026-10-21 | E1 | QAT conditions decided on Gefion from label counts, before any features. |
+| 2026-10-21 | B8 | Every reported or gated evaluation in fp32, QAT arm included; training stays bf16. |
+| 2026-10-21 | E6 | QAT holdout scored with the selected step's weights AND observer ranges. |
+| 2026-10-21 | A5 | Admission rule type agreed; threshold and list in the data talk. |
+| 2026-10-21 | A8 | STL-10 preprocessing and teachers kept. |
+| 2026-10-21 | A9 | Single-GPU-type requirement deferred, not imposed. |
+| 2026-10-21 | A7 | Official Pillar-0 preprocessing found (rave); adopt-or-not left to the user after supervisor talk. |
+| 2026-10-21 | B1 | Quantization scope kept (every weight; every GEMM operand). |
+| 2026-10-21 | B3 | Weight clipping kept (PTQ searches minmax/mse; training minmax). |
+| 2026-10-21 | B7 | Half-to-even rounding, masked STE kept. |
+| 2026-10-21 | B9 | FP-model calibration, 2048-bin histograms kept. |
+| 2026-10-21 | B10 | Accelerability statement in the paper, as worded; no speed claimed. |
+| 2026-10-21 | C2 | Loss, Adam, lr and batch sizes kept. |
+| 2026-10-21 | C2b | Cosine-to-0 LR shape kept; stepping granularity in data talk. |
+| 2026-10-21 | C4 | Build-time assert: no active Dropout/DropPath. |
+| 2026-10-21 | C6 | BN recalibrate+fold kept for now; revisit published stats together with A7. |
+| 2026-10-21 | C7 | Teacher-cache key includes precision; keyless fallback dropped. |
+| 2026-10-21 | D1 | Only ptq_best extracted. |
+| 2026-10-21 | D3 | Grid confirmed: fp, w8a8, w6a6, w4a4, w3a4, w3a3. |
+| 2026-10-21 | D4 | Probe kept (nested C primary, swept descriptive). |
+| 2026-10-21 | D6 | Per-replicate random-init floor (3 nets) in the standard chain. |
+| 2026-10-21 | D8 | Agreement stats: centred cos, CKA, spread, var_kept, effective rank; RankMe dropped. |
+| 2026-10-21 | E3 | QAT recipe (v3) kept; budget in data talk. |
+| 2026-10-21 | E4 | Head on train pool only, C by CV, scaler folded. |
+| 2026-10-21 | E7 | Each QAT arm keeps its own best PTQ policy, differences disclosed. |
+| 2026-10-21 | D5 | Two primary endpoints (DiD; student − teacher W4A4 AUROC); absolute AUROC reported for every pair. |
+| 2026-10-21 | E8 | QAT endpoint kept: paired bootstrap, frozen_gap/qat_added, t-interval, ceiling on r1, run-length flag. |
+| 2026-10-21 | F2 | STL-10 endpoints mirror Pillar-0 in top-1 accuracy (both primaries, w3a4, rho@10, floor). |
+| 2026-10-21 | D5 | The two primary endpoints combine as 'both required'. |
+| 2026-10-21 | B5 | Archive-behaviour note corrected: training silently used log2 P and unquantized not-ready layers; the build must refuse both. |
+| 2026-10-21 | G | BN-live training and the weight-only training mode removed. |

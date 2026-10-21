@@ -1,0 +1,716 @@
+"""Shared machinery behind the analysis entry points.
+
+There is one entry point per job type — benchmarking (`analyze_cls`), weight+activation
+quantization (`analyze`), and weight-only quantization (`analyze_wonly`) — because their
+config grids, orderings, endpoints and captions genuinely differ, and a single script
+branching on all of that is how the weight-only configs came to be silently dropped from a
+table in the first place. What does NOT differ lives here, so the entry points stay thin
+and cannot drift apart.
+"""
+
+import argparse
+import json
+import os
+import sys
+from typing import Dict, List, Sequence
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+
+from rsqr_eval import _slurm, probing, stats
+from rsqr_eval.labels import MISSING, PROTOCOL_15, counts, resolve_conditions
+
+
+# ── partition stamps: which scans, and which partition they came from ─────
+#
+# `extract` writes two stamps into every features.npz. `feature_set` says WHICH PART of the
+# split the rows are (holdout / fit / ...), and `split_id` says WHICH SPLIT. Both were
+# being written and neither was ever read, so the protection their comments describe did
+# not exist. Every loader in the project now goes through `open_features`.
+#
+# Files written before the stamps existed carry neither. An absent stamp warns, because
+# refusing them would orphan every artifact on disk; a stamp that is present and WRONG is
+# fatal, because that is a real mismatch rather than an unknown one.
+
+_UNSTAMPED_WARNED = set()
+
+
+def _stamp(z, key):
+    return str(z[key]) if key in getattr(z, "files", ()) else None
+
+
+def open_features(path: str, *, expect: str = "holdout", allow_pickle: bool = False):
+    """`np.load` a features.npz, enforcing its partition stamps.
+
+    `expect=None` skips the `feature_set` check, for the callers that legitimately take
+    either partition (`fit_head` reads a fit file and a holdout file in one go).
+    """
+    z = np.load(path, allow_pickle=allow_pickle)
+    feature_set = _stamp(z, "feature_set")
+
+    if feature_set is None:
+        if path not in _UNSTAMPED_WARNED:
+            _UNSTAMPED_WARNED.add(path)
+            print(f"[analysis] WARNING {path} carries no 'feature_set' stamp (written "
+                  f"before stamping, or by a merge that dropped it). Its partition cannot "
+                  f"be verified — confirm by hand that it is the {expect or 'intended'} set.")
+    elif expect is not None and feature_set != expect:
+        sys.exit(
+            f"[analysis] {path} is the {feature_set!r} feature set, but this stage needs "
+            f"{expect!r}. Probing the fit pool as if it were the holdout cross-validates "
+            f"inside the scans the model trained on and reports an inflated number with no "
+            f"error raised — which is exactly why the stamp is written.")
+    return z
+
+
+def assert_same_partition(pairs, keys=("split_id", "feature_set")) -> None:
+    """Every `(path, npz)` must agree on each of `keys`.
+
+    `names` equality (checked separately by the callers that merge) catches two files
+    describing different scans. It cannot catch two files describing the *same* scans
+    quantized under policies selected on different dev sets, because the dev set never
+    appears in `names`. `split_id` covers all four lists and closes that gap.
+
+    `keys` is narrowed to `("split_id",)` by the one caller that legitimately holds two
+    different partitions of the SAME split — `fit_head`, which reads a fit file and a
+    holdout file together and must see their `feature_set` differ.
+    """
+    seen = {}
+    for path, z in pairs:
+        for key in keys:
+            value = _stamp(z, key)
+            if value is None:
+                continue
+            if key in seen and seen[key][0] != value:
+                sys.exit(
+                    f"[analysis] {path} has {key}={value!r} but {seen[key][1]} has "
+                    f"{seen[key][0]!r} — these files come from different partitions and "
+                    f"their cells are not comparable.")
+            seen.setdefault(key, (value, path))
+
+
+def load_features(paths: Sequence[str], teacher: str,
+                  expect: str = "holdout") -> Dict[str, np.ndarray]:
+    """Load one or more feature files into a single payload, teacher kept once.
+
+    A weight-only comparison is spread over two extract jobs — one per student — each of
+    which re-extracted the teacher. Merging them is only sound if those teacher cells agree,
+    so this ASSERTS it rather than trusting a check made once by hand. The cells are
+    produced by the same deterministic forward on the same scans, so exact equality is the
+    right bar; anything else means the files do not describe the same teacher and silently
+    averaging over them would be a fabrication.
+
+    `names` and `labels` must match exactly for the same reason: the probe pairs cells by
+    row position, so two files disagreeing on scan order would pair the wrong scans.
+    """
+    paths = list(paths)
+    base = open_features(paths[0], expect=expect)
+    out = {k: base[k] for k in base.files}
+    cells = [str(x) for x in base["cells"]]
+    opened = [(paths[0], base)]
+
+    for extra_path in paths[1:]:
+        extra = open_features(extra_path, expect=expect)
+        opened.append((extra_path, extra))
+        assert_same_partition(opened)
+        for shared in ("names", "labels", "label_names"):
+            if not np.array_equal(base[shared], extra[shared]):
+                sys.exit(f"[analysis] {extra_path} disagrees with {paths[0]} on {shared!r} "
+                         f"— these files do not describe the same scans, refusing to merge")
+
+        for entry in (str(x) for x in extra["cells"]):
+            model, config, scheme, key = entry.split("|")
+            if model == teacher:
+                if key not in out:
+                    sys.exit(f"[analysis] {extra_path} has teacher cell {key} that "
+                             f"{paths[0]} lacks — refusing to merge a partial teacher")
+                delta = float(np.abs(out[key] - extra[key]).max())
+                if delta != 0.0:
+                    sys.exit(f"[analysis] teacher cell {key} differs between {paths[0]} and "
+                             f"{extra_path} by {delta:.3e} — refusing to merge. Re-extract "
+                             f"both on the same GPU architecture (low-bit features are not "
+                             f"bitwise reproducible across them).")
+                continue
+            if key in out:
+                sys.exit(f"[analysis] duplicate non-teacher cell {key} across feature files")
+            out[key] = extra[key]
+            cells.append(entry)
+
+    out["cells"] = np.array(cells)
+    stamp = _stamp(base, "split_id")
+    print(f"[analysis] merged {len(paths)} feature file(s) -> {len(cells)} cells "
+          f"[{expect}, split_id {stamp or 'unstamped'}]")
+    return out
+
+
+def select_cells(payload, schemes: Sequence[str]) -> List[dict]:
+    want = {s.strip() for s in schemes if s.strip()}
+    cells = []
+    for entry in (str(x) for x in payload["cells"]):
+        model, config, scheme, key = entry.split("|")
+        if scheme in want or scheme == "fp":
+            cells.append(dict(model=model, config=config, scheme=scheme, key=key))
+    return cells
+
+
+def check_conditions(chosen: Sequence[str], payload) -> List[str]:
+    """Fail loudly on a frozen condition the feature file does not carry."""
+    have = {str(s) for s in payload["label_names"]}
+    missing = [c for c in chosen if c not in have]
+    if missing:
+        sys.exit(f"[analysis] conditions absent from the label table: {missing}")
+    return list(chosen)
+
+
+def auc_pivot(df: pd.DataFrame, order: Sequence[str], conditions: Sequence[str],
+              model_order: Sequence[str]) -> pd.DataFrame:
+    """Mean AUROC per (model, config) over exactly `conditions`, in plot order."""
+    sub = df[df.condition.isin(list(conditions))]
+    piv = sub.pivot_table(index="model", columns="config", values="auc")
+    return piv.reindex(index=[m for m in model_order if m in piv.index],
+                       columns=[c for c in order if c in piv.columns])
+
+
+def did_table(df: pd.DataFrame, conditions: Sequence[str], teacher: str,
+              order: Sequence[str], model_order: Sequence[str]) -> pd.DataFrame:
+    """Mean difference-in-differences per (student, config).
+
+        d_c = (AUC_teacher,fp - AUC_teacher,q) - (AUC_student,fp - AUC_student,q)
+
+    Positive means the student degrades LESS than the teacher does. Each model is measured
+    against its OWN full precision, so a student that starts from a different FP level
+    cannot confound the comparison — that is the reason the endpoint is a difference of
+    differences rather than a difference of AUROCs.
+
+    Averaged over conditions after differencing, never before: the conditions have wildly
+    different label counts and base rates, so a difference of two condition-averages would
+    weight them by nothing meaningful.
+    """
+    wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc")
+    configs = [c for c in order if c != "fp" and c in wide.columns]
+    students = [m for m in model_order if m != teacher]
+
+    rows = {}
+    for student in students:
+        vals = {}
+        for cfg in configs:
+            d = []
+            for cond in conditions:
+                try:
+                    t, s = wide.loc[(cond, teacher)], wide.loc[(cond, student)]
+                except KeyError:
+                    continue
+                if np.isfinite(t["fp"]) and np.isfinite(s["fp"]) \
+                        and np.isfinite(t[cfg]) and np.isfinite(s[cfg]):
+                    d.append((t["fp"] - t[cfg]) - (s["fp"] - s[cfg]))
+            vals[cfg] = float(np.mean(d)) if d else np.nan
+        rows[student] = vals
+    return pd.DataFrame(rows).T.reindex(index=students, columns=configs)
+
+
+def fidelity_table(agreement_csvs: Sequence[str], order: Sequence[str],
+                   model_order: Sequence[str], scheme: str) -> pd.DataFrame:
+    """Centred cosine to TEACHER full precision, from the extract stage's agreement.csv.
+
+    Deliberately a different reference point from `did_table`, which measures each model
+    against its own FP. Fidelity asks how much of the ORIGINAL representation survives, and
+    that question only has meaning against the teacher — so only the teacher is pinned at
+    1.0 at fp, and the students' shortfall there is the cost of fine-tuning.
+
+    `cos_centred_*` removes each matrix's own column mean before the row-wise cosine
+    (`extract.py:_centred`). The shared mean direction carries no scan-specific information
+    and an uncentred cosine is dominated by it, which is why the centred form is the one
+    plotted.
+
+    One CSV per extract job, mirroring --features: a comparison split across jobs has its
+    fidelity numbers split the same way, and reading only the first silently drops every
+    student but one from the figure. Rows shared between files (the teacher's) must agree,
+    for the same reason the merged teacher features must.
+    """
+    frames = []
+    for path in agreement_csvs:
+        if not os.path.exists(path):
+            print(f"[analysis] no agreement.csv at {path} — its models will be absent from "
+                  f"the fidelity figure (it comes from extract, not from probing)")
+            continue
+        frames.append(pd.read_csv(path))
+    if not frames:
+        return pd.DataFrame()
+
+    ag = pd.concat(frames, ignore_index=True)
+    ag = ag[(ag.scheme == scheme) | (ag.scheme == "fp")]
+    spread = (ag.groupby(["model", "config"])["cos_centred_teacher_fp"]
+              .agg(lambda v: float(np.ptp(v))))
+    if (spread > 1e-9).any():
+        bad = spread[spread > 1e-9]
+        sys.exit(f"[analysis] agreement.csv files disagree on cells {list(bad.index)} "
+                 f"(max spread {bad.max():.3e}) — they do not describe the same models")
+    ag = ag.drop_duplicates(subset=["model", "config"], keep="first")
+    piv = ag.pivot_table(index="model", columns="config", values="cos_centred_teacher_fp")
+    return piv.reindex(index=[m for m in model_order if m in piv.index],
+                       columns=[c for c in order if c in piv.columns])
+
+
+_SD_NOTE = ("Bars are +/-1 sd across the 5 fold partitions of the condition-averaged AUROC "
+            "-- partition noise on a fixed set of scans, NOT a sampling interval. Do not "
+            "read overlap between two series as absence of a difference: the paired "
+            "difference has its own spread, printed in summary.txt. The inferential "
+            "interval on the endpoint is the condition-level bootstrap.")
+
+
+def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model_order,
+                 out, agreement_csvs, caption_ptq, label, curves=None):
+    """The three figures and the tables behind them. Returns the printable lines.
+
+    Figure 1 is drawn over `figure_conditions` (the descriptive subset) and again over the
+    full `chosen` list, because the second is free from the same probe results and is the
+    unbiased reference the protocol asks to print alongside the selected cut.
+    """
+    from rsqr_eval import figures
+
+    def n_cond(n):
+        return f"{n} condition" + ("" if n == 1 else "s")
+
+    colors = figures.assign_colors(model_order, teacher)
+    lines = []
+
+    def emit(title, table):
+        lines.append(f"\n=== {title} ===\n" + table.to_string())
+        print(lines[-1])
+
+    # ── figure 1: AUROC ────────────────────────────────────────────────
+    auc8 = auc_pivot(df, order, figure_conditions, model_order)
+    emit(f"mean AUROC over {len(figure_conditions)} descriptive conditions ({scheme})",
+         auc8.round(4))
+    sd8 = sd_pivot(curves["figure"], order, model_order) if curves else None
+    figures.series_lines(
+        auc8, title=f"Probe AUROC under quantization — {label}",
+        ylabel=f"mean AUROC over {n_cond(len(figure_conditions))}",
+        path=os.path.join(out, "fig1_auroc.png"), colors=colors, teacher=teacher,
+        hline=0.5, hline_label="chance", yerr=sd8, caption=caption_ptq + " " + _SD_NOTE)
+
+    auc_all = auc_pivot(df, order, chosen, model_order)
+    emit(f"mean AUROC over all {len(chosen)} primary conditions ({scheme}) "
+         f"— unbiased reference", auc_all.round(4))
+    sd_all = sd_pivot(curves["primary"], order, model_order) if curves else None
+    figures.series_lines(
+        auc_all, title=f"Probe AUROC under quantization — {label} (all {len(chosen)})",
+        ylabel=f"mean AUROC over {n_cond(len(chosen))}",
+        path=os.path.join(out, f"fig1_auroc_all{len(chosen)}.png"), colors=colors,
+        teacher=teacher, hline=0.5, hline_label="chance", yerr=sd_all,
+        caption=caption_ptq + " " + _SD_NOTE)
+
+    if curves:
+        emit("sd across repeats of the condition-averaged AUROC (the figure-1 bars)",
+             sd_all.round(4))
+        lines.append(paired_sd_lines(curves["primary"], teacher, order, model_order))
+        print(lines[-1])
+
+    drop = (auc_all.sub(auc_all["fp"], axis=0) * -1).drop(columns=["fp"])
+    emit("drop from each model's own FP (positive = worse under quantization)",
+         drop.round(4))
+
+    # ── figure 2: difference-in-differences ────────────────────────────
+    did = did_table(df, chosen, teacher, order, model_order)
+    emit(f"difference-in-differences vs {teacher} over {len(chosen)} primary conditions "
+         f"(positive = student degrades less)", did.round(4))
+    figures.did_bars(
+        did, title=f"Difference-in-differences vs {teacher} — {label}",
+        ylabel=f"mean DiD over {n_cond(len(chosen))}",
+        path=os.path.join(out, "fig2_did.png"), colors=colors,
+        caption="Each model is compared against its OWN full precision, so models starting "
+                "at different FP levels cannot confound the comparison. Positive = the "
+                "student loses less AUROC to quantization than the teacher does.")
+
+    # ── figure 3: feature fidelity ─────────────────────────────────────
+    fid = fidelity_table(agreement_csvs, order, model_order, scheme)
+    if not fid.empty:
+        emit("centred cosine to TEACHER full-precision features", fid.round(4))
+        figures.series_lines(
+            fid, title=f"Centred cosine to teacher-FP features — {label}",
+            ylabel="centred cosine to teacher FP",
+            path=os.path.join(out, "fig3_fidelity.png"), colors=colors, teacher=teacher,
+            caption="Reference is the TEACHER's full-precision features throughout — unlike "
+                    "the difference-in-differences, which uses each model's own FP. Only "
+                    "the teacher is pinned at 1.0 at fp; a student's shortfall there is the "
+                    "representation given up to fine-tuning.")
+    # One tidy row per (model, config) instead of six separate (model x config) matrices.
+    # Every column below used to be its own CSV; they all share this index, so six files
+    # carried one table. Any of the old matrices is a single .pivot() from here, and the
+    # long form is what pandas/seaborn want anyway. NaN is meaningful and not padding:
+    # DiD is undefined for the teacher and at fp, and drop is undefined at fp.
+    parts = {"auc": auc8, "auc_primary": auc_all, "auc_sd": sd8,
+             "drop_from_own_fp": drop, "did": did,
+             "fidelity_cos": fid if not fid.empty else None}
+    tidy = None
+    for name, tbl in parts.items():
+        if tbl is None:
+            continue
+        s = tbl.stack(future_stack=True).rename(name)
+        s.index.names = ["model", "config"]
+        tidy = s.to_frame() if tidy is None else tidy.join(s, how="outer")
+    if tidy is not None:
+        tidy = tidy.reset_index()
+        tidy["config"] = pd.Categorical(tidy["config"], categories=order, ordered=True)
+        tidy = tidy.sort_values(["model", "config"])
+        tidy.to_csv(os.path.join(out, "summary_by_cell.csv"), index=False)
+
+    return lines
+
+
+# ── stages ─────────────────────────────────────────────────────────────────
+
+def select_conditions(d, teacher: str, args) -> dict:
+    """Probe the teacher's FP features only; keep the conditions it can actually do."""
+    labels = d["labels"]
+    names = [str(s) for s in d["label_names"]]
+    table = counts(labels, names)
+    eligible = table[(table.n_pos >= args.min_per_class)
+                     & (table.n_neg >= args.min_per_class)]
+    print(f"[analyze] {len(eligible)} conditions clear the count rule "
+          f"(>={args.min_per_class} per class)")
+
+    key = f"feat_{teacher}__fp"
+    if key not in d:
+        sys.exit(f"no {key} in the features file — cannot select conditions")
+
+    rows = []
+    for _, c in eligible.iterrows():
+        y_all = labels[:, int(c["index"])]
+        m = y_all != MISSING
+        y = y_all[m].astype(int)
+        fold_sets = probing.folds_for(y, args.folds, 1, args.seed + 1000 * int(c["index"]))
+        res, _ = probing.evaluate_cell(d[key][m], y, fold_sets)
+        rows.append({"condition": c["condition"], "n_pos": int(c.n_pos),
+                     "n_neg": int(c.n_neg), "teacher_fp_auc": res["auc"],
+                     "selected": bool(res["auc"] > args.signal_threshold)})
+        print(f"[analyze]   {c['condition']:32s} teacher FP {res['auc']:.4f}"
+              f"{'  <- selected' if rows[-1]['selected'] else ''}")
+
+    sel = pd.DataFrame(rows)
+    chosen = sel[sel.selected].condition.tolist()
+    print(f"[analyze] {len(chosen)}/{len(sel)} conditions carry teacher signal "
+          f"(> {args.signal_threshold})")
+    return {"threshold": args.signal_threshold, "teacher": teacher,
+            "selected": chosen, "all": sel.to_dict("records")}
+
+
+def _one_cell(X, y, fold_sets, cell, cond, args, seed):
+    res, scores = probing.evaluate_cell(X, y, fold_sets)
+    curve = res.pop("curve")
+    row = dict(condition=cond, n_pos=int((y == 1).sum()), n_neg=int((y == 0).sum()),
+               **cell, **res, **{f"auc_C{k}": v for k, v in curve.items()})
+    if args.stats and cell["config"] in nested_configs(args):
+        row["auc_nested"], row["auc_nested_sd"] = probing.nested_auc(
+            X, y, fold_sets, args.inner_folds, seed)
+    return row, scores
+
+
+def probe_grid(d, conditions: List[str], cells, args):
+    """Probe every cell on every selected condition, sharing folds across cells.
+
+    Parallel over cells rather than over conditions: cells are the larger axis (136 vs 8
+    here) and they share the fold sets, so this both balances better and keeps the pairing
+    exact. Each cell is independent — same folds, same labels, different features — so the
+    result does not depend on the worker count.
+    """
+    labels = d["labels"]
+    names = [str(s) for s in d["label_names"]]
+    n_jobs = args.n_jobs if args.n_jobs else (os.cpu_count() or 1)
+    rows, store = [], {}
+
+    for cond in conditions:
+        ci = names.index(cond)
+        y_all = labels[:, ci]
+        m = y_all != MISSING
+        y = y_all[m].astype(int)
+        seed = args.seed + 1000 * ci
+        fold_sets = probing.folds_for(y, args.folds, args.repeats, seed)
+
+        results = Parallel(n_jobs=n_jobs, prefer="processes")(
+            delayed(_one_cell)(d[c["key"]][m], y, fold_sets, c, cond, args, seed)
+            for c in cells)
+
+        for (row, scores), c in zip(results, cells):
+            rows.append(row)
+            for r, s in enumerate(scores):
+                store[f"{cond}|{c['key']}|{r}"] = s
+        store[f"__y__|{cond}"] = y
+        print(f"[analyze] probed {cond:32s} ({len(cells)} cells, {n_jobs} workers)")
+
+    return pd.DataFrame(rows), store
+
+
+# ── the shared entry-point body ────────────────────────────────────────────
+
+def add_common_args(ap, *, endpoint, conditions="protocol15"):
+    """Arguments every analysis job takes. Defaults that DIFFER per job are parameters."""
+    ap.add_argument("--features", action="append", required=True,
+                    help="features.npz from stage 2. Repeatable: several files are merged, "
+                         "which is how a comparison spread over separate extract jobs is "
+                         "brought back together. Teacher cells must agree exactly.")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--teacher", default="teacher")
+    ap.add_argument("--scheme", default="ptq_best", help="scheme plotted in the main tables")
+    ap.add_argument("--schemes", default="ptq_best,ptq_naive,dynamic_minmax")
+    ap.add_argument("--min-per-class", type=int, default=50)
+    ap.add_argument("--signal-threshold", type=float, default=0.60,
+                    help="only used by --conditions auto")
+    ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--inner-folds", type=int, default=5)
+    ap.add_argument("--repeats", type=int, default=5)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--n-jobs", type=int, default=0,
+                    help="parallel workers over cells; 0 = all cores")
+    ap.add_argument("--endpoint-config", default=endpoint,
+                    help="config anchoring the DiD confidence interval and paired tests")
+    ap.add_argument("--stats", action="store_true",
+                    help="add unbiased nested-CV AUROC, bootstrap CIs and paired tests")
+    ap.add_argument("--nested-configs", default="fp,w4a4,w2a4",
+                    help="configs that get the nested-CV AUROC under --stats (PROTOCOL §7: "
+                         "the primary estimator). fp and --endpoint-config are always "
+                         "included; a config absent from the grid is ignored.")
+    ap.add_argument("--conditions", default=conditions,
+                    help="'protocol15' / 'protocol8' (PROTOCOL.md §4), a comma-separated "
+                         "override, or 'auto' to re-select on teacher FP AUROC. 'auto' "
+                         "selects on the same scans the comparison is made on and so biases "
+                         "teacher-vs-student upward — the protocol forbids it for the "
+                         "primary endpoint, and it exists here for diagnostics only.")
+    ap.add_argument("--figure-conditions", default="protocol8",
+                    help="subset figure 1 is drawn over; the full --conditions set is "
+                         "always drawn alongside as the unbiased reference")
+    ap.add_argument("--agreement", action="append", default=None,
+                    help="agreement.csv for the fidelity figure. Repeatable. Defaults to "
+                         "the one beside each --features file.")
+    _slurm.add_argument(ap)
+    return ap
+
+
+def run(args, *, stage, config_order, label, caption_ptq):
+    """Load, probe, report. Everything job-type-specific arrives as a parameter."""
+    if _slurm.handle(args, stage):
+        return
+
+    os.makedirs(args.out, exist_ok=True)
+    d = load_features(args.features, args.teacher)
+    cells = select_cells(d, args.schemes.split(","))
+
+    # Model order follows first appearance in the cell list, i.e. the order the extract
+    # stage was given its --ckpt flags: teacher first, then students. Sorting alphabetically
+    # would put the teacher wherever its name happens to fall and reshuffle the palette
+    # whenever a student is renamed.
+    model_order, seen = [], set()
+    for c in cells:
+        if c["model"] not in seen:
+            seen.add(c["model"])
+            model_order.append(c["model"])
+    print(f"[{stage}] {len(model_order)} models: {', '.join(model_order)}")
+    if args.teacher not in seen:
+        sys.exit(f"[{stage}] no model named {args.teacher!r} in the features")
+
+    # Checked BEFORE probing, which is the expensive part: the config order is also the
+    # column filter, so a config it omits is dropped from every table without a word. That
+    # is how a whole weight-only grid once reduced to a lone `fp` column and exited 0.
+    # Discovering it after the probe would mean paying for the probe to learn nothing.
+    unknown = sorted({c["config"] for c in cells} - set(config_order))
+    if unknown:
+        sys.exit(f"[{stage}] configs {unknown} are not in this job type's CONFIG_ORDER — "
+                 f"they would be dropped from every table. Wrong entry point for these "
+                 f"features, or the order needs extending.")
+
+    # ── 1. conditions ──────────────────────────────────────────────────
+    if args.conditions.strip().lower() == "auto":
+        sel_blob = select_conditions(d, args.teacher, args)
+        chosen = sel_blob["selected"]
+    else:
+        chosen = check_conditions(resolve_conditions(args.conditions), d)
+        sel_blob = {"selected": chosen, "source": args.conditions, "reselected": False}
+        print(f"[{stage}] {len(chosen)} frozen conditions ({args.conditions}) — no "
+              f"selection performed on the test scans")
+    fig_conditions = [c for c in resolve_conditions(args.figure_conditions) if c in chosen]
+    sel_blob["figure_conditions"] = fig_conditions
+    with open(os.path.join(args.out, "conditions.json"), "w") as fh:
+        json.dump(sel_blob, fh, indent=2)
+    if not chosen:
+        sys.exit(f"[{stage}] no conditions to probe")
+    if not fig_conditions:
+        sys.exit(f"[{stage}] --figure-conditions is disjoint from --conditions")
+
+    # ── 2. probe ───────────────────────────────────────────────────────
+    df, store = probe_grid(d, chosen, cells, args)
+    df.to_csv(os.path.join(args.out, "probe_results.csv"), index=False)
+    np.savez_compressed(os.path.join(args.out, "oof_scores.npz"), **store)
+
+    # ── 3. tables and figures ──────────────────────────────────────────
+    order = [c for c in config_order if c in set(df.config)]
+
+    prim = df[(df.scheme == args.scheme) | (df.scheme == "fp")]
+
+    # Per-repeat curves for the figure-1 error bars, from the scores already in memory.
+    prim_cells = [c for c in cells if c["scheme"] in (args.scheme, "fp")]
+    curves = {"primary": repeat_auc(store, prim_cells, chosen, args.repeats),
+              "figure": repeat_auc(store, prim_cells, fig_conditions, args.repeats)}
+
+    # One per --features file, in the same order, so a comparison assembled from several
+    # extract jobs keeps every student in the fidelity figure.
+    agreements = args.agreement or [
+        os.path.join(os.path.dirname(os.path.abspath(f)), "agreement.csv")
+        for f in args.features]
+    out_lines = write_report(prim, chosen=chosen, figure_conditions=fig_conditions,
+                             teacher=args.teacher, scheme=args.scheme, order=order,
+                             model_order=model_order, out=args.out,
+                             agreement_csvs=agreements, caption_ptq=caption_ptq,
+                             label=label, curves=curves)
+
+    # ── 4. optional paired statistics ──────────────────────────────────
+    if args.stats:
+        out_lines.append(stats_section(df, prim, chosen, fig_conditions, args))
+        print(out_lines[-1])
+
+    with open(os.path.join(args.out, "summary.txt"), "w") as fh:
+        fh.write("\n".join(out_lines) + "\n")
+    print(f"\n[{stage}] wrote {args.out} (conditions.json, csv, figures, summary.txt)")
+
+
+def nested_configs(args) -> set:
+    """Configs whose cells get `auc_nested`: --nested-configs plus fp and the endpoint."""
+    return set(args.nested_configs.split(",")) | {"fp", args.endpoint_config}
+
+
+def did_per_condition(wide: pd.DataFrame, conditions: Sequence[str], teacher: str,
+                      student: str, config: str) -> np.ndarray:
+    """Per-condition d_c = (teacher fp - teacher q) - (student fp - student q).
+
+    `wide` is indexed (condition, model) with one column per config. Conditions missing
+    either model or holding a non-finite AUROC are dropped, so the caller's n is the length
+    of the result, not of `conditions`.
+    """
+    d = []
+    for cond in conditions:
+        try:
+            t, s = wide.loc[(cond, teacher)], wide.loc[(cond, student)]
+        except KeyError:
+            continue
+        if "fp" not in t.index or config not in t.index:
+            continue
+        v = (t["fp"] - t[config]) - (s["fp"] - s[config])
+        if np.isfinite(v):
+            d.append(float(v))
+    return np.asarray(d)
+
+
+def did_line(student: str, d: np.ndarray) -> str:
+    """One printed endpoint row: mean, condition-bootstrap CI, sign and Wilcoxon tests."""
+    mean, lo, hi = stats.bootstrap_mean_over_conditions(d)
+    st, wl = stats.sign_test(d), stats.wilcoxon(d)
+    return (f"  {student:12s} DiD={mean:+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]  "
+            f"wins {st['n_pos']}/{st['n']}  sign p={st['p']:.3g}  wilcoxon p={wl['p']:.3g}")
+
+
+def stats_section(df, prim, chosen, fig_conditions, args) -> str:
+    """Difference-in-differences with CIs and paired tests, on the primary conditions.
+
+    Printed twice per config: on `auc_nested` (PROTOCOL §7's primary estimator; C chosen
+    by inner CV, so it never sees the scores it is judged on) and on the swept `auc`
+    (C chosen on the reported scores; descriptive and optimistic). The CI resamples
+    conditions, not scans. `fig_conditions` is accepted for the caller's signature and
+    not used: the CT-CLIP-derived descriptive subset is not part of the protocol.
+    """
+    lines = []
+    configs = [args.endpoint_config] + sorted(
+        c for c in nested_configs(args) if c not in ("fp", args.endpoint_config))
+    students = [m for m in prim.model.unique() if m != args.teacher]
+    for col, tag in (("auc_nested", "nested C, PRIMARY estimator"),
+                     ("auc", "swept C, descriptive (optimistic)")):
+        if col not in prim.columns:
+            continue
+        wide = prim.pivot_table(index=["condition", "model"], columns="config", values=col)
+        for cfg in configs:
+            if cfg not in wide.columns or "fp" not in wide.columns:
+                continue
+            lines.append(f"\n=== difference-in-differences at {cfg}, {args.scheme}, {tag} "
+                         f"({len(chosen)} primary conditions) ===")
+            for student in students:
+                d = did_per_condition(wide, chosen, args.teacher, student, cfg)
+                if len(d):
+                    lines.append(did_line(student, d))
+    if not lines:
+        return (f"\n[stats] neither fp nor --endpoint-config {args.endpoint_config!r} "
+                f"carries a DiD in this grid — skipping the paired tests")
+    if "auc_nested" in df.columns:
+        gap = (df.auc - df.auc_nested).dropna()
+        if len(gap):
+            lines.append(f"\n  optimism of the swept C over {len(gap)} cells: "
+                         f"mean {gap.mean():+.4f} (quote auc_nested for absolute values)")
+    return "\n".join(lines)
+
+
+# ── partition-noise error bars ─────────────────────────────────────────────
+
+def repeat_auc(store, cells, conditions, repeats):
+    """{(model, config): [AUROC per repeat, averaged over conditions]}.
+
+    Recomputed from the stored out-of-fold scores rather than from `auc_sd` in the results
+    table. `auc_sd` is the spread of ONE condition's AUROC across partitions; the figure
+    plots the condition-AVERAGE, and averaging first then taking the spread keeps whatever
+    correlation the shared scans induce across conditions. Combining the per-condition sds
+    instead would have to assume that correlation away.
+
+    Free: the scores are already in memory from the probe, so nothing is refitted.
+    """
+    from rsqr_eval import probing
+
+    out = {}
+    for cell in cells:
+        per_repeat = []
+        for r in range(repeats):
+            vals = []
+            for cond in conditions:
+                key, ykey = f"{cond}|{cell['key']}|{r}", f"__y__|{cond}"
+                if key in store and ykey in store:
+                    vals.append(probing.auc(store[ykey], store[key]))
+            if vals:
+                per_repeat.append(float(np.mean(vals)))
+        if per_repeat:
+            out[(cell["model"], cell["config"])] = np.asarray(per_repeat)
+    return out
+
+
+def sd_pivot(curves, order, model_order):
+    """Std across repeats of the condition-averaged AUROC, shaped like the AUROC pivot."""
+    rows = {m: {c: (float(np.std(curves[(m, c)], ddof=1))
+                    if (m, c) in curves and len(curves[(m, c)]) > 1 else np.nan)
+                for c in order}
+            for m in model_order}
+    return pd.DataFrame(rows).T.reindex(index=model_order, columns=order)
+
+
+def paired_sd_lines(curves, teacher, order, model_order) -> str:
+    """Marginal per-cell spread beside the spread of the PAIRED difference.
+
+    Both are printed because neither alone is readable. Sharing folds across cells makes the
+    comparison paired, but it does NOT make the difference quieter in general: the DiD
+    combines four cells, and measured here its partition sd comes out comparable to or
+    larger than any single cell's (w4a4: paired 0.003-0.005 against marginal 0.001-0.003).
+    Cancellation shows up only where the two models genuinely agree — at w8afp, where
+    student and teacher are near-identical, the paired sd collapses to 0.0001.
+
+    So the honest use of these numbers is as a scale check on the point estimates, not as a
+    test. The inferential statement is the condition-level bootstrap in `stats_section`;
+    this is partition noise on one fixed set of scans.
+    """
+    lines = ["\n=== partition noise: marginal vs paired (sd across repeats) ==="]
+    configs = [c for c in order if c != "fp"]
+    for student in [m for m in model_order if m != teacher]:
+        for cfg in configs:
+            need = [(teacher, "fp"), (teacher, cfg), (student, "fp"), (student, cfg)]
+            if any(k not in curves for k in need):
+                continue
+            t_fp, t_q, s_fp, s_q = (curves[k] for k in need)
+            did = (t_fp - t_q) - (s_fp - s_q)
+            marg = float(np.std(curves[(student, cfg)], ddof=1))
+            lines.append(f"  {student:12s} {cfg:6s} marginal sd={marg:.4f}   "
+                         f"paired DiD sd={float(np.std(did, ddof=1)):.4f}   "
+                         f"DiD={float(did.mean()):+.4f}")
+    return "\n".join(lines)

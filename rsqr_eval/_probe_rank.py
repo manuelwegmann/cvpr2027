@@ -1,0 +1,259 @@
+"""Shared machinery behind the rank-probe entry points.
+
+There is one entry point per question -- `probe_rank` for a single representation,
+`probe_rank_grid` for a grid of cells read through one fixed basis -- because their loops
+genuinely differ in which cells get visited, and this repo's history says that is exactly
+when a single script branching on everything starts dropping columns from tables without a
+word (`_analysis.py` exists for the same reason). What does NOT differ lives here.
+
+The two findings the whole analysis rests on are enforced by `probe_curve`, which is the one
+place either estimator is chosen:
+
+  * **projections go through `probing.unscaled`.** `probing.pipeline` standardizes its input,
+    which on PCA coordinates whitens them -- a component holding 1e-6 of the leading
+    eigenvalue is divided up to unit variance and handed PC1's weight. Measured on Pillar-0
+    `cardiomegaly`, the full 1152-component projection reads 0.543 through `pipeline` against
+    0.800 unrotated: a clean-looking collapse produced entirely by the scaler.
+  * **the anchor goes through `probing.pipeline` on the UNPROJECTED features.** It is the
+    denominator for retention, and anchoring that on the largest k instead would let one
+    point of the curve define 100% for every other point.
+
+Because L2 logistic regression is invariant under an orthogonal map, those two meet at k=D,
+and `endpoint_gap` checks it. The identity is approximate for one stated reason: `pipeline`
+standardizes with per-training-fold statistics while `standardize` divides by the global
+spread before the SVD, so the residual is sd(train fold) vs sd(all scans). Centring
+differences are absorbed exactly by the intercept.
+"""
+
+import os
+import sys
+from typing import Dict, List, Sequence
+
+import numpy as np
+import pandas as pd
+from joblib import Parallel, delayed
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt                       # noqa: E402
+from matplotlib.ticker import NullLocator             # noqa: E402
+
+from rsqr_eval import figures, probing                # noqa: E402
+
+DEFAULT_KS = "5,10,20,50,100,200,full"
+
+# Values of the `probe` column: which estimator produced the row. Naming the module's
+# load-bearing asymmetry in the data beats leaving it in prose, and it keeps `k` an honest
+# integer rather than smuggling the string "raw" into it.
+PCA, RAW = "pca", "raw"
+
+# Above this, k=D and the anchor disagree by more than the global-vs-per-fold scaler can
+# explain. A warning, never an exit: the CSV is the expensive part and the failing gap is
+# the evidence worth keeping.
+ENDPOINT_TOL = 0.01
+
+VAR_COLOR, VAR_DASH = figures.PALETTE[1], (0, (5, 3))
+
+
+def parse_ks(spec: str, D: int) -> List[int]:
+    """`--ks` into a sorted list of component counts, `full` meaning D."""
+    out = set()
+    for tok in spec.replace(",", " ").split():
+        k = D if tok.strip().lower() == "full" else int(tok)
+        if not 1 <= k <= D:
+            sys.exit(f"[probe_rank] k={k} outside 1..{D}")
+        out.add(k)
+    return sorted(out)
+
+
+def n_workers(requested: int) -> int:
+    """Cores actually available to this process.
+
+    `os.cpu_count()` reports the MACHINE, not the cgroup, so under Slurm it returned 56 on a
+    `--cpus-per-task=32` allocation and joblib oversubscribed by ~1.75x. `sched_getaffinity`
+    respects the cpuset Slurm sets. Same class of problem as the OpenBLAS `NO_AFFINITY`
+    finding in CLAUDE.md, and the reason `_slurm.submit` pins the BLAS thread counts.
+    """
+    if requested:
+        return requested
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:                            # not Linux
+        return os.cpu_count() or 1
+
+
+def standardize(X: np.ndarray) -> np.ndarray:
+    """Each feature dimension divided by its own spread, over every scan.
+
+    Fit unmasked and outside the folds, which is sound because it is unsupervised -- no label
+    reaches it. Before the SVD rather than not at all for two reasons: Pillar-0's
+    per-dimension spreads span 84x, so a raw-covariance PCA lets the few widest dimensions
+    choose the leading components; and it is what makes k=D coincide with the published
+    probe, which is the correctness check. Zero-spread dimensions are left alone; they
+    contribute nothing to any component either way.
+    """
+    sd = X.std(0)
+    return X / np.where(sd > 0, sd, 1.0)
+
+
+def cumulative_variance(eigenvalues: np.ndarray) -> np.ndarray:
+    return np.cumsum(eigenvalues) / eigenvalues.sum()
+
+
+def _cell(P, y, fold_sets, estimator, tag: Dict) -> Dict:
+    """One probe. The joblib payload."""
+    res, _ = probing.evaluate_cell(P, y, fold_sets, estimator=estimator)
+    curve = res.pop("curve")
+    return dict(**tag, n_pos=int((y == 1).sum()), n_neg=int((y == 0).sum()),
+                **res, **{f"auc_C{c}": v for c, v in curve.items()})
+
+
+def probe_curve(P, X, y, fold_sets, ks: Sequence[int], cum_var: np.ndarray,
+                tag: Dict, n_jobs: int) -> List[Dict]:
+    """One PCA row per k plus the anchor row, for one labelled subset of one cell.
+
+    `P` is already projected and already masked -- each k is a column slice, so the SVD and
+    the matmul are paid once by the caller rather than once per k. `X` is the same rows
+    unprojected, for the anchor. `tag` is merged into every row, so the single-cell caller
+    passes `{"condition": c}` and the grid caller adds `model`/`config` without this
+    function changing.
+    """
+    jobs = [delayed(_cell)(P[:, :k], y, fold_sets, probing.unscaled,
+                           dict(tag, probe=PCA, k=int(k), n_dims=int(k),
+                                cum_var=float(cum_var[k - 1])))
+            for k in ks]
+    jobs.append(delayed(_cell)(X, y, fold_sets, probing.pipeline,
+                               dict(tag, probe=RAW, k=int(X.shape[1]),
+                                    n_dims=int(X.shape[1]), cum_var=np.nan)))
+    return Parallel(n_jobs=n_jobs, prefer="processes")(jobs)
+
+
+# ── diagnostics ────────────────────────────────────────────────────────────
+
+def pin_rate(df: pd.DataFrame) -> float:
+    """Fraction of probes whose chosen C sits on either end of the grid.
+
+    Summed across the two ends, never tested against the threshold one end at a time -- that
+    is the bug that let a 22% pin rate print no warning at all (the CT-CLIP-era protocol's §8).
+    """
+    ends = {probing.C_GRID[0], probing.C_GRID[-1]}
+    return float(df.best_C.isin(ends).mean())
+
+
+def endpoint_gap(df: pd.DataFrame, by: Sequence[str] = ("condition",),
+                 col: str = "auc") -> float:
+    """Worst `|auc(k=D) - auc(anchor)|` over `by` -- the correctness check.
+
+    `by` is the key each anchor belongs to: one condition for a single cell, or
+    `(condition, model, config)` for a grid, where every cell has its own anchor and every
+    one of them must be met.
+    """
+    pca = df[df.probe == PCA]
+    if pca.empty:
+        return float("nan")
+    full = pca[pca.k == pca.k.max()].set_index(list(by))[col]
+    raw = df[df.probe == RAW].set_index(list(by))[col]
+    return float((full - raw).abs().max())
+
+
+def diagnostics_note(df: pd.DataFrame, by: Sequence[str] = ("condition",),
+                     check: pd.DataFrame = None, col: str = "auc") -> str:
+    """The line printed and appended to every caption.
+
+    `check` is the subset the endpoint TOLERANCE applies to; the gap over the whole frame is
+    still reported, descriptively. They differ whenever a caller projects cells through a
+    scaling that is not their own, because the k=D identity then does not hold for them:
+    rotation invariance survives the rotation, not two different scalings. Thresholding those
+    cells fires a correctness warning on correct behaviour, which is worse than not warning
+    at all -- it trains the reader to ignore the line that caught the whitening bug.
+    """
+    rate = pin_rate(df)
+    gap_all = endpoint_gap(df, by, col)
+    gap_chk = endpoint_gap(df if check is None else check, by, col)
+    scope = "" if check is None else f" (checked cells {gap_chk:.4f})"
+    return (f"C-grid endpoint pin rate {rate:.1%}"
+            + ("  ** ABOVE the 10% PROTOCOL threshold: the grid, not the data, is the "
+               "binding constraint -- extend probing.C_GRID and rerun **"
+               if rate > 0.10 else "")
+            + f"; worst k=D vs anchor gap {gap_all:.4f}{scope}"
+            + (f"  ** ABOVE the {ENDPOINT_TOL:.2f} tolerance: a full-rank projection should "
+               "reproduce the unrotated probe, so this says the estimator on the components "
+               "is not the one intended **" if gap_chk > ENDPOINT_TOL else ""))
+
+
+# ── figures ────────────────────────────────────────────────────────────────
+#
+# Single panel with a twin y-axis, which is a convention nothing else in rsqr_eval uses --
+# the house pattern is stacked panels with sharex. A twin axis distorts when a range is
+# FITTED to its series, because that is the step where the author chooses the gap between
+# the curves. So neither range is fitted: each axis spans its own full attainable range,
+# decided before the data.
+
+def twin_axes(title: str, ylabel: str, ks: Sequence[int], *, left, right,
+              left_color=figures.INK_2):
+    """A framed left axis and a hand-styled twin, sharing a log x in k.
+
+    `figures._frame` is applied to the LEFT axis only, for two concrete reasons: it hides the
+    right spine, which is the one the twin exists to carry; and it draws a y-grid, so running
+    it on both would produce two grids at positions that do not correspond, visually
+    asserting a correspondence between the scales that does not exist.
+
+    The right axis takes the variance series' colour on its spine, ticks and label, so which
+    curve belongs to which scale needs no legend lookup. That is redundant with the markers,
+    not a substitute -- the house rule is that identity never rests on colour alone, and in
+    greyscale the markers and dashes still separate the series. `left_color` is neutral by
+    default because a panel carrying two probe lines has no single colour to claim.
+
+    `left`/`right` are `(lo, hi, ticks)`. Equal tick counts make the gridlines coincide, so
+    one grid serves both axes. **`right=None` skips the twin entirely** and returns `None`
+    in its place -- for a panel whose second quantity is carried elsewhere, where drawing a
+    second axis anyway would spend the reader's attention on a scale the figure is not
+    making a claim about.
+    """
+    fig, ax = plt.subplots(figsize=(9, 5.2), facecolor=figures.SURFACE)
+    ax2 = ax.twinx() if right is not None else None
+
+    figures._frame(ax, title, ylabel)
+    ax.set_ylim(left[0], left[1])
+    ax.set_yticks(left[2])
+    ax.yaxis.label.set_color(left_color)
+    ax.tick_params(axis="y", colors=left_color)
+    ax.spines["left"].set_color(left_color)
+
+    if ax2 is not None:
+        ax2.set_ylim(right[0], right[1])
+        ax2.set_yticks(right[2])
+        ax2.set_ylabel("cumulative variance explained", color=VAR_COLOR, fontsize=9)
+        ax2.tick_params(axis="y", colors=VAR_COLOR, labelsize=9)
+        ax2.spines["top"].set_visible(False)
+        ax2.spines["left"].set_visible(False)
+        ax2.spines["right"].set_visible(True)
+        ax2.spines["right"].set_color(VAR_COLOR)
+        ax2.spines["bottom"].set_color(figures.GRID)
+
+    x = np.asarray(ks, dtype=float)
+    ax.set_xscale("log")
+    ax.set_xticks(x)
+    ax.set_xticklabels([str(int(k)) for k in ks])
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.set_xlim(x[0] * 0.82, x[-1] * 1.22)
+    ax.set_xlabel("principal components kept (k), log scale", color=figures.INK_2,
+                  fontsize=9)
+    return fig, ax, ax2, x
+
+
+def draw_variance(ax2, x, cum_var):
+    ax2.plot(x, cum_var, color=VAR_COLOR, linewidth=1.8, linestyle=VAR_DASH,
+             marker=figures.MARKERS[1], markersize=5, zorder=3, label="variance explained")
+
+
+def legend(ax, ax2, loc="lower right"):
+    """One legend built from both axes; `ax2=None` for a single-axis panel."""
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2.get_legend_handles_labels() if ax2 is not None else ([], [])
+    ax.legend(h1 + h2, l1 + l2, frameon=False, labelcolor=figures.INK_2, fontsize=9, loc=loc)
+
+
+AUROC_LEFT = (0.5, 1.0, np.arange(0.5, 1.01, 0.1))
+AUROC_RIGHT = (0.0, 1.0, np.arange(0.0, 1.01, 0.2))
+RETENTION_LIM = (0.0, 1.08, np.arange(0.0, 1.01, 0.2))

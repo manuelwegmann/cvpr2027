@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rsqr"
+version = "0.1.0"
+description = "Random Sampling Quantization Robustness — make a trained model robust to low-bit quantization in one call."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { file = "LICENSE" }
+authors = [{ name = "Manuel Wegmann", email = "m.manuelwegmann.w@gmail.com" }]
+keywords = ["quantization", "quantization-aware-training", "qat", "pytorch", "robustness", "distillation"]
+dependencies = ["torch", "numpy"]
+
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+progress = ["tqdm"]
+examples = ["torchvision"]
+
+[project.urls]
+# TODO: update to the real repo URL once pushed to GitHub.
+Homepage = "https://github.com/manuelwegmann/rsqr"
+Repository = "https://github.com/manuelwegmann/rsqr"
+
+[tool.setuptools]
+packages = ["rsqr"]
