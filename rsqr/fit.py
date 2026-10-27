@@ -460,20 +460,15 @@ def _write_teacher_cache_key(cache_file: Path, key: str) -> None:
     os.replace(tmp, _key_path(cache_file))
 
 
-def _check_teacher_cache_key(cache_file: Path, key: str, legacy_ok: bool) -> None:
+def _check_teacher_cache_key(cache_file: Path, key: str) -> None:
     """Refuse a cache written for a different teacher, sample set or seed.
 
-    A cache without a key predates this check. It is accepted only under the contract it
-    was written under -- no caller key and the historical seed -- and refused otherwise:
-    failing closed costs one recomputation, failing open costs a whole training run
-    against the wrong targets.
+    A cache without a key cannot be shown to match, so it is refused too: failing closed
+    costs one recomputation, failing open costs a whole training run against the wrong
+    targets.
     """
     path = _key_path(cache_file)
     if not path.exists():
-        if legacy_ok:
-            print(f"[rsqr] teacher cache {cache_file} has no key (written before keys "
-                  f"existed); accepted under the legacy seed-{_SEED} contract")
-            return
         raise ValueError(
             f"teacher cache at {cache_file} carries no key, so it cannot be shown to match "
             f"this run's teacher, scans and seed. Delete it or point at a fresh path.")
@@ -542,9 +537,11 @@ def fit(
                     epochs are not directly comparable.
         teacher_cache_path:
                     optional .pt path for the cached teacher features. Written if absent,
-                    loaded if present. The cache depends on the teacher, the samples, and
-                    `seed` (which fixes the row order), so runs sharing all three can reuse
-                    it — which also removes a source of run-to-run variation.
+                    loaded if present — and only if its `<path>.key` sidecar exists and
+                    matches this run; a cache without one is refused. The cache depends on
+                    the teacher, the samples, and `seed` (which fixes the row order), so
+                    runs sharing all three can reuse it — which also removes a source of
+                    run-to-run variation.
         teacher_cache_key:
                     caller's identity for the teacher and the samples (the harness hashes
                     the teacher checkpoint and the ordered scan names). Combined with
@@ -628,8 +625,7 @@ def fit(
                 f"teacher cache at {cache_file} has {teacher_cache.shape[0]} rows but this "
                 f"run needs {n_subset}. The cache is only valid for the same model, "
                 f"dataset and n_train — delete it or point at a different path.")
-        _check_teacher_cache_key(cache_file, cache_key,
-                                 legacy_ok=teacher_cache_key is None and seed == _SEED)
+        _check_teacher_cache_key(cache_file, cache_key)
         print(f"[rsqr] loaded teacher cache {tuple(teacher_cache.shape)} from {cache_file}")
     else:
         teacher_cache = _cache_teacher_features(teacher, cache_loader, device, use_amp)
@@ -639,11 +635,12 @@ def fit(
             # same moment, and rename is atomic on POSIX, so a reader either sees the old
             # file or a complete new one — never a half-written tensor. The contents are
             # identical across those runs anyway (same model, data and seed), so whichever
-            # write lands last is equally correct.
+            # write lands last is equally correct. The key goes down first: a cache that
+            # appears before its key would be refused as keyless by a reader in between.
             tmp = cache_file.with_suffix(f".tmp.{os.getpid()}")
             torch.save(teacher_cache, tmp)
-            os.replace(tmp, cache_file)
             _write_teacher_cache_key(cache_file, cache_key)
+            os.replace(tmp, cache_file)
             print(f"[rsqr] wrote teacher cache {tuple(teacher_cache.shape)} to {cache_file}")
 
     collate = _make_collate(collate_fn)

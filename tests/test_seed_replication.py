@@ -347,11 +347,13 @@ def test_a_matching_cache_is_reused(tmp_path):
     assert torch.equal(torch.load(cache, weights_only=True), first)
 
 
-def test_an_unkeyed_cache_is_refused_by_a_keyed_run(tmp_path):
-    """A cache predating the key (or copied without its sidecar) fails closed."""
+def test_an_unkeyed_cache_is_always_refused(tmp_path):
+    """A cache predating the key (or copied without its sidecar) fails closed, with or
+    without a caller key."""
     cache = tmp_path / "teacher.pt"
     _fit(tmp_path / "a", teacher_cache_path=str(cache))
     os.remove(str(cache) + ".key")
     with pytest.raises(ValueError, match="carries no key"):
         _fit(tmp_path / "b", teacher_cache_path=str(cache), teacher_cache_key="k")
-    _fit(tmp_path / "c", teacher_cache_path=str(cache))     # legacy contract still honoured
+    with pytest.raises(ValueError, match="carries no key"):
+        _fit(tmp_path / "c", teacher_cache_path=str(cache))

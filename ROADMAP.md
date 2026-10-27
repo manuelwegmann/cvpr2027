@@ -1,7 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-27: R3 committed; R4 done, awaiting the user's commit; next is R5.**
+move. It is updated after every unit of work. **Last updated: 2026-10-27: R4 committed; R5 done, awaiting the user's commit; next is R6.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -29,7 +29,7 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Next unit: R5** (spec below, under "How a unit is done"). The user commits after each unit.
+2. **Next unit: R6** (spec below, under "How a unit is done"). The user commits after each unit.
 3. **Current test baseline: 359 passed, 1 skipped, 0 failed** (after R2). The skip is
    `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
    rewritten on a synthetic split in the step-4 QAT-arm unit.
@@ -76,18 +76,27 @@ Where the details live:
     original exactness, and now also check that both sides are really quantized (a fix
     after review, mutation-checked).
 
+  3/3 reviewers OK. 359 passed / 1 skipped. *Committed.*
+- [x] **R5, keyless teacher cache removed:**
+  - a teacher cache without its `.key` file is now always refused, whatever the caller key
+    or seed;
+  - the test that asserted the old seed-42 fallback now asserts refusal; a reviewer put the
+    exact old fallback back and the test caught it;
+  - fixes after review: the key file is written before the cache appears, so a reader can
+    never see a cache without its key, and the public docstring states the rule.
+
   3/3 reviewers OK. 359 passed / 1 skipped. *Awaiting commit.*
 
 ## In progress
 
-- Nothing is running. R4 is done and awaits the user's commit.
+- Nothing is running. R5 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
 ### Step 3, remaining removals (one commit each)
 - [x] R3: `ptq_naive`, per-tensor weights, the `dynamic` activation policy (done 2026-10-22)
 - [x] R4: BN-live training and the weight-only mode, plus the temporary `analyze_wonly.py` (done 2026-10-27)
-- [ ] R5: keyless teacher cache
+- [x] R5: keyless teacher cache (done 2026-10-27)
 - [ ] R6: RankMe statistics
 - [ ] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (`fold_bn --bn-stats published` stays)
 - [ ] R8: the `protocol8` condition list
@@ -331,3 +340,4 @@ commit summary handed over.
 | 2026-10-21 | Record files reviewed (cold start, fact check, consistency) and fixed; unit procedure gains a baseline copy (step 0) and a "done" rule; R3-R9 specs re-verified against the code. Not yet committed. |
 | 2026-10-22 | Records committed (`27e8a13`); R3 done (3/3 reviewers; added a per-channel weight test and a start-up `--schemes` check); awaiting commit |
 | 2026-10-27 | R3 committed; R4 done (3/3 reviewers; quantization-engaged check added to the accumulation test); awaiting commit |
+| 2026-10-27 | R4 committed; R5 done (3/3 reviewers; key now written before the cache; docstring); awaiting commit |
