@@ -147,11 +147,10 @@ def load_cells(z) -> List[Cell]:
 def pick_cell(cells: List[Cell], model: str, config: str, scheme: str = None) -> Cell:
     """The one cell for (model, config), disambiguated by scheme when several exist.
 
-    A quantized config can carry more than one PTQ scheme in the same file (`ptq_best`,
-    `ptq_naive`, ...). Rather than silently taking the first, prefer `ptq_best` -- the
-    honest baseline the rest of the analysis uses -- and refuse if the choice is still
-    ambiguous, so a figure never quietly compares a student's best PTQ against a teacher's
-    naive one.
+    A quantized config can carry more than one PTQ scheme in the same file. Rather than
+    silently taking the first, prefer `ptq_best` -- the honest baseline the rest of the
+    analysis uses -- and refuse if the choice is still ambiguous, so a figure never quietly
+    compares a student's best PTQ against a teacher's under some other scheme.
     """
     hits = [c for c in cells if c.model == model and c.config == config
             and (scheme is None or c.scheme == scheme)]

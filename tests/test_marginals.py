@@ -6,9 +6,9 @@ decisions that would produce a plausible-looking figure pointing the wrong way:
   * **dimension selection** must rank by variance in the REFERENCE cell, not in whichever
     cell happens to be first. Planting the variance in known columns and asking for them
     back is the whole test;
-  * **scheme disambiguation** must not silently pair a teacher's naive PTQ against a
-    student's best one. A file holding two schemes is built here and the resolution is
-    asserted, along with the refusal when it stays ambiguous;
+  * **scheme disambiguation** must not silently pair a teacher's PTQ under one scheme
+    against a student's under another. A file holding two schemes is built here and the
+    resolution is asserted, along with the refusal when it stays ambiguous;
   * **the student's FP cell must be on the figure.** It is the control that separates
     fine-tuning drift from quantization robustness, and a refactor that dropped it would
     still draw a perfectly readable three-curve panel.
@@ -84,14 +84,14 @@ def test_top_dims_clamps_to_the_available_width():
 
 
 def test_pick_cell_prefers_ptq_best_when_several_schemes_exist(tmp_path):
-    z = np.load(_features(tmp_path / "f.npz", schemes=("ptq_naive", "ptq_best")))
+    z = np.load(_features(tmp_path / "f.npz", schemes=("scheme_a", "ptq_best")))
     cells = marginals.load_cells(z)
     assert marginals.pick_cell(cells, "teacher", "w4a4").scheme == "ptq_best"
-    assert marginals.pick_cell(cells, "teacher", "w4a4", "ptq_naive").scheme == "ptq_naive"
+    assert marginals.pick_cell(cells, "teacher", "w4a4", "scheme_a").scheme == "scheme_a"
 
 
 def test_pick_cell_refuses_an_ambiguous_choice(tmp_path):
-    z = np.load(_features(tmp_path / "f.npz", schemes=("ptq_naive", "ptq_other")))
+    z = np.load(_features(tmp_path / "f.npz", schemes=("scheme_a", "scheme_b")))
     cells = marginals.load_cells(z)
     with pytest.raises(SystemExit, match="ambiguous"):
         marginals.pick_cell(cells, "teacher", "w4a4")

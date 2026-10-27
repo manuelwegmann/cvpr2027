@@ -48,7 +48,7 @@ from rsqr_eval.splits import (CALIB_SEED, assert_checkpoint_split,  # noqa: E402
                               resolve_and_persist, split_fingerprint)
 
 DEFAULT_CONFIGS = "fp,w8a8,w8a4,w6a6,w4a8,w4a4,w4a3,w4a2,w3a4,w2a8,w2a4,w2a2"
-DEFAULT_SCHEMES = "ptq_best,ptq_naive"
+DEFAULT_SCHEMES = "ptq_best"
 
 # `--ckpt name=random[@ref.pt][#seed]` builds the backbone's architecture with untrained
 # weights instead of loading a checkpoint. See parse_random() for what `@ref.pt` is for.
@@ -132,13 +132,6 @@ def randomize(model, seed: int):
           f"reset_parameters(), {n_bare / 1e6:.3f}M bare tensors via scale-matched normal "
           f"({100 * n_bare / n_all:.2f}%)")
     return model
-
-
-
-def naive_spec(w, a):
-    """The deployable-but-unconsidered baseline: per-tensor weights, no clipping search."""
-    return QuantSpec(w_bits=w, a_bits=a, w_granularity="per_tensor",
-                     w_policy="minmax", a_policy="minmax")
 
 
 # ── feature-agreement metrics (post-hoc, on the extracted matrices) ────────────
@@ -256,17 +249,15 @@ def agreement_table(payload, cells):
         # A cell whose quantization overflowed poisons every metric here, and LAPACK's SVD
         # answers a non-finite matrix with LinAlgError rather than NaN -- which used to
         # take the whole stage down *after* E3 had finished, discarding the summary for 67
-        # healthy cells because one had died (Merlin,
-        # `feat_teacher__w3a4__dynamic_minmax`, 4.6M NaN over 2496 of 2500 rows: 3-bit
-        # per-tensor weights under the legacy dynamic quantizer). One dead cell is a
-        # finding about that cell, not a reason to lose the other 67, so it is recorded as
-        # NaN and named loudly instead.
+        # healthy cells because one had died (a Merlin w3a4 cell, 4.6M NaN over 2496 of
+        # 2500 rows). One dead cell is a finding about that cell, not a reason to lose the
+        # other 67, so it is recorded as NaN and named loudly instead.
         n_bad = int((~np.isfinite(X)).any(axis=1).sum())
         if n_bad:
             print(f"[extract] WARNING {key}: {n_bad}/{len(X)} rows non-finite — that cell "
                   f"overflowed. Its agreement metrics are NaN; every other cell is "
-                  f"unaffected. Do not quote it, and check whether it is a scheme you "
-                  f"actually rely on before spending anything on it.")
+                  f"unaffected. Do not quote it, and find out why it overflowed before "
+                  f"relying on that cell.")
             rows.append(dict(model=model, config=config, scheme=scheme,
                              effective_rank=np.nan, rankme=np.nan,
                              rankme_centred=np.nan, spread=np.nan,
@@ -355,6 +346,11 @@ def main():
                          "a new --out). Stamped into features.npz and the provenance.")
     _slurm.add_argument(ap)
     args = ap.parse_args()
+    # Checked here, not in spec_for: an unknown scheme would otherwise surface only after
+    # calibration and the policy search, hours into the job.
+    schemes = [s.strip() for s in args.schemes.split(",") if s.strip()]
+    if set(schemes) - {"ptq_best"}:
+        ap.error(f"--schemes {args.schemes!r}: the only extraction scheme is ptq_best")
 
     if _slurm.handle(args, "extract"):
         return
@@ -366,7 +362,6 @@ def main():
     backbone = models.load(args.model)
 
     configs = [(t.strip(), *parse_bits(t.strip())) for t in args.configs.split(",") if t.strip()]
-    schemes = [s.strip() for s in args.schemes.split(",") if s.strip()]
 
     dataset = backbone.build_dataset()
     print(f"[extract] backbone={args.model} | dataset: {len(dataset)} scans discovered")
@@ -540,8 +535,6 @@ def main():
     def spec_for(mname, tag, w, a, scheme):
         if scheme == "ptq_best":
             return QuantSpec(**selected_blob["selected"][f"{mname}::{tag}"]["spec"])
-        if scheme == "ptq_naive":
-            return naive_spec(w, a)
         raise ValueError(scheme)
 
     # ── BN recalibration (evaluation time only) ───────────────────────────

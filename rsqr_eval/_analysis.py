@@ -453,7 +453,7 @@ def add_common_args(ap, *, endpoint, conditions="protocol15"):
     ap.add_argument("--out", required=True)
     ap.add_argument("--teacher", default="teacher")
     ap.add_argument("--scheme", default="ptq_best", help="scheme plotted in the main tables")
-    ap.add_argument("--schemes", default="ptq_best,ptq_naive")
+    ap.add_argument("--schemes", default="ptq_best")
     ap.add_argument("--min-per-class", type=int, default=50)
     ap.add_argument("--signal-threshold", type=float, default=0.60,
                     help="only used by --conditions auto")

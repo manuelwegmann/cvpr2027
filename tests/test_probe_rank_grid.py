@@ -155,10 +155,10 @@ def test_select_cells_forces_the_teacher_fp_cell_in():
 
 def test_select_cells_honours_the_scheme_but_not_for_fp():
     d, _ = two_model_payload()
-    assert not [c for c in select_cells(d, ["s1"], ["w4a4"], "ptq_naive", "teacher")
+    assert not [c for c in select_cells(d, ["s1"], ["w4a4"], "scheme_b", "teacher")
                 if c["config"] == "w4a4"]
     # fp cells carry scheme "fp" and must survive any --scheme.
-    assert [c for c in select_cells(d, ["s1"], ["fp"], "ptq_naive", "teacher")
+    assert [c for c in select_cells(d, ["s1"], ["fp"], "scheme_b", "teacher")
             if c["model"] == "s1"]
 
 

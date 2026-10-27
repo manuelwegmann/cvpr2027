@@ -1,12 +1,11 @@
 """Post-training quantization: calibration, clipping policies, and static fake-quant.
 
-A dynamic quantizer recomputes `x.min()/x.max()` on every forward. That is fine as a
-training-time noise model but it is not a deployable quantizer, and using it to *evaluate*
-a baseline understates what PTQ can do: a real integer kernel needs a scale baked into the
-graph, and min/max hands the whole range to whichever single element is most extreme — at
-4 bits there are 16 levels in total, so one outlier can cost most of the resolution. Worse,
-at batch size 1 the range is derived from the very sample being evaluated, which is an
-oracle no deployment has.
+A real integer kernel needs its activation scale baked into the graph, so the range has to
+be fixed before deployment rather than recomputed from `x.min()/x.max()` on every forward.
+A range taken from each batch is not deployable — at batch size 1 it is derived from the
+very sample being evaluated, which is an oracle no deployment has — and min/max hands the
+whole range to whichever single element is most extreme: at 4 bits there are 16 levels in
+total, so one outlier can cost most of the resolution.
 
 This module implements what PTQ actually does: push a calibration set through the model,
 record each layer's input-activation distribution as a histogram, then choose a clipping
@@ -74,17 +73,14 @@ class QuantSpec:
     """
     w_bits: Optional[int] = None
     a_bits: Optional[int] = None
-    w_granularity: str = "per_channel"   # per_channel | per_tensor
     w_policy: str = "minmax"             # minmax | mse
-    a_policy: str = "percentile"         # minmax | percentile | mse | dynamic
+    a_policy: str = "percentile"         # minmax | percentile | mse
     a_percentile: float = 99.9
 
     def __post_init__(self):
-        if self.w_granularity not in ("per_channel", "per_tensor"):
-            raise ValueError(f"bad w_granularity {self.w_granularity!r}")
         if self.w_policy not in ("minmax", "mse"):
             raise ValueError(f"bad w_policy {self.w_policy!r}")
-        if self.a_policy not in ("minmax", "percentile", "mse", "dynamic"):
+        if self.a_policy not in ("minmax", "percentile", "mse"):
             raise ValueError(f"bad a_policy {self.a_policy!r}")
         if not 0.0 < self.a_percentile <= 100.0:
             raise ValueError(f"bad a_percentile {self.a_percentile!r}")
@@ -217,7 +213,7 @@ def _fake_quant_symmetric(x: torch.Tensor, absmax: torch.Tensor,
 _MSE_SEARCH_SAMPLES = 8192
 
 
-def _mse_clip_absmax(w: torch.Tensor, n_bits: int, per_channel: bool,
+def _mse_clip_absmax(w: torch.Tensor, n_bits: int,
                      n_steps: int = 80, lo_frac: float = 0.2) -> torch.Tensor:
     """Search the clipping threshold that minimizes ||w - Q(w)||².
 
@@ -226,7 +222,7 @@ def _mse_clip_absmax(w: torch.Tensor, n_bits: int, per_channel: bool,
     that trade is usually worth taking, and how much is worth taking is data-dependent,
     hence a search rather than a fixed rule.
     """
-    flat = w.reshape(w.shape[0], -1) if per_channel else w.reshape(1, -1)
+    flat = w.reshape(w.shape[0], -1)
     absmax = flat.abs().amax(dim=1, keepdim=True)
     if flat.shape[1] > _MSE_SEARCH_SAMPLES:
         # Deterministic stride subsample; absmax above is still taken over everything, so
@@ -248,10 +244,9 @@ def _mse_clip_absmax(w: torch.Tensor, n_bits: int, per_channel: bool,
 
 def weight_absmax(w: torch.Tensor, spec: QuantSpec) -> torch.Tensor:
     """The clipping threshold for `w` under `spec` — the expensive half of quantizing it."""
-    per_channel = spec.w_granularity == "per_channel"
     if spec.w_policy == "mse":
-        return _mse_clip_absmax(w, spec.w_bits, per_channel)
-    flat = w.reshape(w.shape[0], -1) if per_channel else w.reshape(1, -1)
+        return _mse_clip_absmax(w, spec.w_bits)
+    flat = w.reshape(w.shape[0], -1)
     return flat.abs().amax(dim=1, keepdim=True)
 
 
@@ -265,11 +260,10 @@ def quantize_weight(w: torch.Tensor, spec: QuantSpec,
     """
     if spec.w_bits is None:
         return w
-    per_channel = spec.w_granularity == "per_channel"
     if absmax is None:
         absmax = weight_absmax(w, spec)
     # Broadcast the per-output-channel scale back over the weight's trailing dims.
-    shape = (-1,) + (1,) * (w.dim() - 1) if per_channel else (1,) * w.dim()
+    shape = (-1,) + (1,) * (w.dim() - 1)
     return _fake_quant_symmetric(w, absmax.reshape(shape), spec.w_bits)
 
 
@@ -378,7 +372,7 @@ class ActHistogram:
             return self.percentile(spec.a_percentile)
         if spec.a_policy == "mse":
             return self.mse(spec.a_bits or 8)
-        raise ValueError(f"no static range for a_policy={spec.a_policy!r}")
+        raise ValueError(f"unknown a_policy={spec.a_policy!r}")
 
     # -- serialization ------------------------------------------------------
 
@@ -876,10 +870,9 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
     """Patch every quantizable layer to run fake-quantized, then restore on exit.
 
     Activation ranges come from, in order of precedence: `observers` (training), then
-    `calibration` (static PTQ), then the tensor itself when `spec.a_policy == "dynamic"`.
-    A layer whose range is unavailable from the requested source is left with FP
-    activations rather than silently falling back to a different policy — a silent
-    fallback would mean the reported scheme is not the scheme that ran.
+    `calibration` (static PTQ). A layer whose range is unavailable from the requested source
+    is left with FP activations rather than silently falling back to a different policy — a
+    silent fallback would mean the reported scheme is not the scheme that ran.
 
     Weights are re-quantized on every forward from their current values, so this is correct
     during training when the weights are still moving.
@@ -910,7 +903,7 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                     else max(base_spec.a_bits, exempt_bits))
 
             lo = hi = None
-            if spec.a_bits is not None and spec.a_policy != "dynamic":
+            if spec.a_bits is not None:
                 if observers is not None and name in observers and observers[name].ready:
                     lo, hi = observers[name].lo, observers[name].hi
                 elif calibration is not None and name in calibration.hists:
@@ -943,10 +936,7 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                         observers[nm].observe(x)
                     xq = x
                     if sp.a_bits is not None:
-                        if sp.a_policy == "dynamic":
-                            xq = _fake_quant_affine(x, x.detach().min(), x.detach().max(),
-                                                    sp.a_bits)
-                        elif lo is not None:
+                        if lo is not None:
                             lo_t = torch.as_tensor(lo, dtype=x.dtype, device=x.device)
                             hi_t = torch.as_tensor(hi, dtype=x.dtype, device=x.device)
                             # No outer clamp: the fused quantizer clips internally and
@@ -965,7 +955,7 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                             raise RuntimeError(
                                 f"layer {nm!r} ran with no calibrated activation range for "
                                 f"a_policy={sp.a_policy!r}. Calibrate on data that "
-                                f"exercises this layer, or use a_policy='dynamic'.")
+                                f"exercises this layer.")
                     return _layer_forward(lyr, quantize_weight(lyr.weight, sp, am))(xq)
                 return q_forward
 
@@ -1003,8 +993,8 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
 # in tightness and the winner was percentile(99.9) -- the tightest value the grid contained.
 # A win at the edge of a grid measures the grid, not the data, so the teacher's PTQ was
 # weaker than an honest search at exactly the bit-widths the experiment is about. Same
-# failure as the clipped `C` grid that job 8843 caught, and as the dynamic-minmax baseline
-# before it. The low end matters most at a3/a2, where the useful clip is tighter still.
+# failure as the clipped `C` grid that job 8843 caught. The low end matters most at a3/a2,
+# where the useful clip is tighter still.
 # The a2 extension (85 down to 50) was forced by the STL-10 low-bit grid: at w4a2/w2a4/w2a2
 # the winner was percentile(90.0) -- then the tightest rung -- for 8 of 32 cells across both
 # backbones, i.e. the same edge-of-grid failure this list was widened to fix, one bit-width
@@ -1036,8 +1026,8 @@ def reference_features(model, loader, device=None) -> torch.Tensor:
 
 
 def candidate_specs(w_bits: Optional[int], a_bits: Optional[int],
-                    a_policies=DEFAULT_A_POLICIES, w_policies=DEFAULT_W_POLICIES,
-                    w_granularity: str = "per_channel") -> List[QuantSpec]:
+                    a_policies=DEFAULT_A_POLICIES,
+                    w_policies=DEFAULT_W_POLICIES) -> List[QuantSpec]:
     """The policy grid searched for one bit-config.
 
     Collapses to a single candidate when a side is full precision — there is no clipping
@@ -1046,8 +1036,7 @@ def candidate_specs(w_bits: Optional[int], a_bits: Optional[int],
     specs = []
     for w_policy in (w_policies if w_bits is not None else ("minmax",)):
         for a_policy, pct in (a_policies if a_bits is not None else (("minmax", 0.0),)):
-            specs.append(QuantSpec(w_bits=w_bits, a_bits=a_bits,
-                                   w_granularity=w_granularity, w_policy=w_policy,
+            specs.append(QuantSpec(w_bits=w_bits, a_bits=a_bits, w_policy=w_policy,
                                    a_policy=a_policy, a_percentile=pct if pct else 99.9))
     return specs
 
@@ -1056,7 +1045,6 @@ def candidate_specs(w_bits: Optional[int], a_bits: Optional[int],
 def select_policy(model: nn.Module, loader, calib: Calibration,
                   w_bits: Optional[int], a_bits: Optional[int],
                   a_policies=DEFAULT_A_POLICIES, w_policies=DEFAULT_W_POLICIES,
-                  w_granularity: str = "per_channel",
                   exempt: Sequence[str] = (), exempt_bits: int = 8,
                   device=None) -> Tuple[QuantSpec, List[dict]]:
     """Pick the PTQ policy that best preserves this model's own FP features.
@@ -1078,7 +1066,7 @@ def select_policy(model: nn.Module, loader, calib: Calibration,
     Returns the winning spec and the full scored grid, so the margin is inspectable rather
     than an unexplained choice.
     """
-    specs = candidate_specs(w_bits, a_bits, a_policies, w_policies, w_granularity)
+    specs = candidate_specs(w_bits, a_bits, a_policies, w_policies)
     sums = [0.0] * len(specs)
     n = 0
     # One cache for the whole search: the weight ranges are identical on every batch.
@@ -1261,9 +1249,9 @@ def attach_observers(model: nn.Module, momentum: float = 0.99,
 #
 # It is numerically free for this quantizer: folding scales output channel c of W by a_c,
 # and symmetric per-OUTPUT-CHANNEL weight quantization absorbs that exactly into the
-# channel's scale, leaving the rounding pattern untouched (measured: 8e-08 relative). Under
-# per-tensor weights it would NOT be free (1.4e-01), so this is safe only while
-# w_granularity stays per_channel.
+# channel's scale, leaving the rounding pattern untouched (measured: 8e-08 relative). A
+# single scale shared across channels could not absorb it (1.4e-01), so the exactness rests
+# on the weight scale being per output channel.
 
 _CONV = (nn.Conv1d, nn.Conv2d, nn.Conv3d)
 

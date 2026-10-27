@@ -66,7 +66,7 @@ def main():
     exempt_bits = int(getattr(backbone, "HIGH_PRECISION_BITS", 8))
 
     print(f"[verify] {args.model} :: {key}")
-    print(f"[verify] spec: w={spec.w_bits} a={spec.a_bits} {spec.w_granularity} "
+    print(f"[verify] spec: w={spec.w_bits} a={spec.a_bits} "
           f"w_policy={spec.w_policy} a_policy={spec.a_policy}({spec.a_percentile})")
     print(f"[verify] exempt: {exempt or '(none)'} @ {exempt_bits} bits")
     print(f"[verify] calibration: {len(calib.hists)} sites")

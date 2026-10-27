@@ -262,8 +262,8 @@ def sample_name(dataset, i: int) -> str:
 # It scales output channel c of W by a_c; symmetric *per-output-channel* weight
 # quantization derives a separate scale per channel, so that factor is absorbed exactly
 # into the channel's quant scale and the rounding pattern is untouched (measured: 8e-08
-# relative, i.e. float noise). Under per-tensor weights it would NOT be free -- 1.4e-01 --
-# so this is safe only as long as w_granularity stays per_channel.
+# relative, i.e. float noise). A single scale shared across channels could not absorb it
+# -- 1.4e-01 -- so the exactness rests on the weight scale being per output channel.
 
 # Folding now lives in rsqr.ptq, generalised over Conv1d/2d/3d and over the naming
 # conventions of both this backbone and torchvision's ResNet. Re-exported so the

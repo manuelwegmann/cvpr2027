@@ -1,8 +1,8 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-21 (evening): R2 committed;
-the R2 record updates and the doc fixes are not yet committed; next is R3.**
+move. It is updated after every unit of work. **Last updated: 2026-10-22: R3 done, awaiting the user's
+commit; next is R4.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -30,9 +30,9 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Next unit: R3** (spec below, under "How a unit is done"). The user commits after each unit.
+2. **Next unit: R4** (spec below, under "How a unit is done"). The user commits after each unit.
 3. **Current test baseline: 364 passed, 1 skipped, 0 failed** (after R2). The skip is
-   `tests/test_finetune.py:745` (needs the pilot's Pillar-0 split, not ported); it is
+   `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
    rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
    Hendrix is Python 3.6 and must not be used):
@@ -56,17 +56,27 @@ Where the details live:
 - [x] **R2, legacy quantizer removed:** `_quant.py` deleted (the sampler moved into `fit.py`
   unchanged); the package now exports `ptq.quantized_forward`, `QuantSpec` and `calibrate`.
   3/3 reviewers OK. 364 passed / 1 skipped. *Committed.*
+- [x] **Records reviewed and made resume-ready** (cold start, fact check, consistency):
+  *committed 2026-10-22 (`27e8a13`).*
+- [x] **R3, `ptq_naive`, per-tensor weights and `a_policy="dynamic"` removed:** 3/3
+  reviewers OK. Fixes after review:
+  - a new test pins per-output-channel weight scaling on both clipping paths; it passes on
+    the real code and fails on a planted per-tensor bug, and the deleted per-tensor test
+    had been its only guard;
+  - a new test checks that `dynamic` stays rejected;
+  - `extract --schemes` now rejects anything but `ptq_best` at start-up;
+  - stale wording fixed.
+
+  364 passed / 1 skipped (= 364 - 3 deleted + 3 new). *Awaiting commit.*
 
 ## In progress
 
-- Nothing is running. The code matches the user's last commit (R2). The R2 record-file
-  updates (`ROADMAP.md`, `CLAUDE.md`, `PORTING.md`) and the 2026-10-21 doc fixes are not yet
-  committed.
+- Nothing is running. R3 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
 ### Step 3, remaining removals (one commit each)
-- [ ] R3: `ptq_naive`, per-tensor weights, the `dynamic` activation policy
+- [x] R3: `ptq_naive`, per-tensor weights, the `dynamic` activation policy (done 2026-10-22)
 - [ ] R4: BN-live training and the weight-only mode, plus the temporary `analyze_wonly.py`
 - [ ] R5: keyless teacher cache
 - [ ] R6: RankMe statistics
@@ -96,7 +106,7 @@ Where the details live:
   `splits`, `assert_checkpoint_split`, `fit_head`, `finetune`; `merge_features` and
   `seeds_report` read through `open_features`).
 - [ ] QAT arm: B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
-  `tests/test_finetune.py:745` on a synthetic split.
+  `tests/test_finetune.py:743` on a synthetic split.
 - [ ] The missing tests: labels masking, train.py end to end, extract.py end to end, the
   sampler, the adapter asserts.
 
@@ -310,3 +320,4 @@ commit summary handed over.
 | 2026-10-20 | Port decided; `METHOD.md` draft 1 |
 | 2026-10-21 | `METHOD.md` draft 2; official Pillar-0 preprocessing found (A7); data layout and checksums; keep/drop list approved; snapshot committed; R1 committed; R2 committed; this roadmap created |
 | 2026-10-21 | Record files reviewed (cold start, fact check, consistency) and fixed; unit procedure gains a baseline copy (step 0) and a "done" rule; R3-R9 specs re-verified against the code. Not yet committed. |
+| 2026-10-22 | Records committed (`27e8a13`); R3 done (3/3 reviewers; added a per-channel weight test and a start-up `--schemes` check); awaiting commit |

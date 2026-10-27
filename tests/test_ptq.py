@@ -1,8 +1,8 @@
 """Tests for the PTQ core.
 
 These check the properties the evaluation actually leans on: that more bits means less
-error, that per-channel beats per-tensor, that clipping policies do what their names say,
-and that calibration is deterministic.
+error, that clipping policies do what their names say, and that calibration is
+deterministic.
 """
 
 import numpy as np
@@ -41,19 +41,6 @@ def test_weight_8bit_is_near_lossless():
     w = torch.randn(64, 128)
     rel = (w - quantize_weight(w, QuantSpec(w_bits=8))).norm() / w.norm()
     assert rel < 0.01, f"8-bit per-channel weights should be ~lossless, got {rel:.4f}"
-
-
-def test_per_channel_beats_per_tensor():
-    """Per-channel is the primary setting precisely because of this inequality.
-
-    Channels are given deliberately mismatched scales, which is the situation per-tensor
-    quantization handles badly and which real networks routinely contain.
-    """
-    torch.manual_seed(0)
-    w = torch.randn(16, 64) * torch.logspace(-2, 2, 16).unsqueeze(1)
-    e_ch = (w - quantize_weight(w, QuantSpec(w_bits=4, w_granularity="per_channel"))).pow(2).sum()
-    e_t = (w - quantize_weight(w, QuantSpec(w_bits=4, w_granularity="per_tensor"))).pow(2).sum()
-    assert e_ch < e_t, f"per-channel {e_ch:.4g} should beat per-tensor {e_t:.4g}"
 
 
 def test_mse_policy_beats_minmax_on_outliers():
@@ -222,7 +209,7 @@ def test_policy_search_clips_away_rare_outliers():
     """One extreme outlier must not be allowed to consume the whole 4-bit range.
 
     This is the regime the PTQ upgrade exists for. If clipping did not win here,
-    `ptq_best` would be an elaborate way to reproduce `ptq_naive`.
+    `ptq_best` would be an elaborate way to reproduce plain min-max.
     """
     torch.manual_seed(0)
     m = _model()
@@ -385,9 +372,9 @@ def test_mse_search_subsampling_agrees_with_the_full_search():
     full = ptq._MSE_SEARCH_SAMPLES
     try:
         ptq._MSE_SEARCH_SAMPLES = 10 ** 9          # force the exhaustive path
-        exact = _mse_clip_absmax(w, 4, per_channel=True)
+        exact = _mse_clip_absmax(w, 4)
         ptq._MSE_SEARCH_SAMPLES = 8192
-        approx = _mse_clip_absmax(w, 4, per_channel=True)
+        approx = _mse_clip_absmax(w, 4)
     finally:
         ptq._MSE_SEARCH_SAMPLES = full
     assert torch.allclose(exact, approx, rtol=0.05), \
@@ -406,14 +393,6 @@ def test_grad_enabled_defaults_to_recomputing_weights():
             lin.weight.mul_(3.0)
         after = m(x)
     assert not torch.allclose(before, after)
-
-
-def test_dynamic_policy_needs_no_calibration():
-    m = _model()
-    x = torch.randn(4, 32)
-    with torch.no_grad():
-        with quantized_forward([m], QuantSpec(w_bits=4, a_bits=4, a_policy="dynamic")):
-            assert torch.isfinite(m(x)).all()
 
 
 def test_gradients_flow_through_quantized_forward():
@@ -465,15 +444,16 @@ def test_observers_take_precedence_over_calibration():
 
 def test_observers_only_update_when_asked():
     m = _model()
+    calib = calibrate(m, _loader(), n_batches=4)
     obs = attach_observers(m)
     with torch.no_grad():
-        with quantized_forward([m], QuantSpec(w_bits=8, a_bits=8, a_policy="dynamic"),
-                               observers=obs, update_observers=False):
+        with quantized_forward([m], QuantSpec(w_bits=8, a_bits=8, a_policy="percentile"),
+                               calib, observers=obs, update_observers=False):
             m(torch.randn(4, 32))
     assert not any(o.ready for o in obs.values())
 
     with torch.no_grad():
-        with quantized_forward([m], QuantSpec(w_bits=8, a_bits=8, a_policy="dynamic"),
+        with quantized_forward([m], QuantSpec(w_bits=8, a_bits=8, a_policy="percentile"),
                                observers=obs, update_observers=True):
             m(torch.randn(4, 32))
     assert all(o.ready for o in obs.values())
@@ -497,9 +477,24 @@ def test_parse_bits_and_tags():
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"w_granularity": "per_group"}, {"w_policy": "kl"},
-    {"a_policy": "entropy"}, {"a_percentile": 0.0}, {"w_bits": 0},
+    {"w_policy": "kl"}, {"a_policy": "entropy"}, {"a_percentile": 0.0}, {"w_bits": 0},
+    {"a_policy": "dynamic"},
 ])
 def test_bad_specs_are_rejected(kwargs):
     with pytest.raises(ValueError):
         QuantSpec(**kwargs)
+
+
+@pytest.mark.parametrize("w_policy", DEFAULT_W_POLICIES)
+def test_weight_scales_are_per_output_channel(w_policy):
+    """Rescaling one output row rescales its quantized row and leaves the others alone.
+
+    That is per-output-channel scaling, the only granularity, and what makes BatchNorm
+    folding exact. Power-of-two factors keep the rescaling exact in floating point, so the
+    two sides must agree to the bit.
+    """
+    torch.manual_seed(0)
+    w = torch.randn(16, 64)
+    a = 2.0 ** torch.arange(-8, 8, dtype=torch.float32)[:, None]
+    spec = QuantSpec(w_bits=4, a_bits=None, w_policy=w_policy)
+    assert torch.equal(quantize_weight(a * w, spec), a * quantize_weight(w, spec))

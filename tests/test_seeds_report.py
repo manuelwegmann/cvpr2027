@@ -57,8 +57,8 @@ def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CON
             rho = 1.0 if (m, c) == ("teacher", "fp") else 0.9 + did
             ss.append({"model": m, "config": c, "scheme": scheme,
                        "rho_teacher_at_10": rho, "rho_own_at_10": rho})
-            # a naive-scheme row that must be filtered out
-            ss.append({"model": m, "config": c, "scheme": "ptq_naive",
+            # a row under another scheme that must be filtered out
+            ss.append({"model": m, "config": c, "scheme": "scheme_b",
                        "rho_teacher_at_10": -9.0, "rho_own_at_10": -9.0})
             for k in (1, 10, 100, 1152):
                 sp.append({"model": m, "config": c, "scheme": scheme, "k": k,
@@ -115,7 +115,7 @@ def test_mean_and_sample_sd_over_replicates(tmp_path):
     assert row["mean"] == pytest.approx(v.mean())
     assert row["sd"] == pytest.approx(v.std(ddof=1))
     assert row["n"] == len(v)
-    # a filtered-out ptq_naive row would drag this to ~-4
+    # an unfiltered scheme_b row would drag this to ~-4
     rho = agg[(agg.metric == "rho_teacher_at_10") & (agg.model == STUDENT)
               & (agg.config == "w4a4")].iloc[0]
     assert rho["mean"] == pytest.approx(0.9 + v.mean())

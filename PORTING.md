@@ -296,12 +296,15 @@ Each unit follows the procedure in ROADMAP.md ("How a unit is done"): a pre-unit
 |---|---|---|---|
 | R1 | chunked attention | committed 2026-10-21; 3/3 reviewers OK, no fixes | 369 passed, 1 skipped (= baseline); 1 test adapted, none deleted |
 | R2 | legacy quantizer (`_quant.py`, `quantizer="dynamic"`, `dynamic_minmax`, the package export) | committed 2026-10-21; 3/3 reviewers OK, no fixes | 364 passed, 1 skipped; 5 tests of the removed quantizer deleted; 6 converted to the kept path (2 gradient-accumulation tests had silently run the legacy quantizer) |
+| R3 | `ptq_naive`, per-tensor weights (`QuantSpec.w_granularity`), `a_policy="dynamic"` | done 2026-10-22; 3/3 reviewers OK; fixes: per-channel test added (the deleted per-tensor test had been its only guard), `dynamic` rejection case, start-up `--schemes` check, wording | 364 passed, 1 skipped; 3 deleted (per-tensor test, dynamic test, `per_group` case), 3 added |
 
 Leftovers noticed in passing, each for the unit named:
 - `rsqr_eval/mem_probe.py:32`: the docstring example names `nnfoundation_vit` (backbone cleanup).
 - `rsqr_eval/_slurm.py`: RESOURCES entries `profile_step`, `attn_probe`, `smoke_scope` for dropped tools (step 5, cluster profile).
 - R2: `rsqr.fit` no longer writes `"quantizer"` into results/provenance, so `config_hash` differs from archive runs with otherwise identical settings (behaviour unchanged).
 - R2: `extract --schemes` with an unknown name fails only after calibration/search; an argparse-time check would be cheap (step 4 or 5).
-- R2 -> R3: the converted fixtures in `tests/test_analysis.py` (dead cell now `ptq_naive`) and `tests/test_marginals.py` (`ptq_naive`/`ptq_other`) need re-converting when R3 removes `ptq_naive`.
-- R2: a history comment in `rsqr_eval/extract.py:~260` still names `dynamic_minmax`; reword it like the matching test comment.
+- R3: `ptq_selected.json` files written before R3 (every archive file) carry `"w_granularity"` and no longer load (`QuantSpec(**spec)` raises TypeError in `extract --skip-selection`, `finetune --ptq-dir`, `verify_quant`). Intended: the port carries no archive artifacts; new files cannot contain the key.
+- R3: `README.md` still says "Weight granularity | per-tensor" (wrong since before R3); fixed with the README rewrite.
+- [done in R3] R2 -> R3: the converted fixtures in `tests/test_analysis.py` (dead cell now `ptq_naive`) and `tests/test_marginals.py` (`ptq_naive`/`ptq_other`) need re-converting when R3 removes `ptq_naive`.
+- [done in R3] R2: a history comment in `rsqr_eval/extract.py:~260` still names `dynamic_minmax`; reword it like the matching test comment.
 - The dropped `test_chunked_attention.py` held the only test of a backward pass through the patched attention. A non-chunked replacement is due with the B5 linear-P training build.

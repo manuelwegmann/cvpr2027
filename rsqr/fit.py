@@ -207,8 +207,7 @@ def _quant_ctx(student, w_bits, a_bits, observers, update_observers,
     # wrapper, for a forward whose activations stay in full precision either way.
     if a_bits is None:
         update_observers = False
-    spec = QuantSpec(w_bits=w_bits, a_bits=a_bits,
-                     w_granularity="per_channel", w_policy="minmax",
+    spec = QuantSpec(w_bits=w_bits, a_bits=a_bits, w_policy="minmax",
                      a_policy="percentile")
     return _static_quantized_forward([student], spec, calibration=None,
                                      observers=observers,

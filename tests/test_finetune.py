@@ -453,12 +453,10 @@ def test_weight_range_cache_is_exact_inside_one_optimizer_step():
 def test_selected_spec_reads_the_cell_policy_and_checks_bits(tmp_path):
     import json as _json
     (tmp_path / "ptq_selected.json").write_text(_json.dumps({"selected": {
-        "teacher::w2a4": {"spec": {"w_bits": 2, "a_bits": 4, "w_granularity": "per_channel",
-                                   "w_policy": "mse", "a_policy": "percentile",
-                                   "a_percentile": 99.999}},
-        "teacher::w4a4": {"spec": {"w_bits": 2, "a_bits": 4, "w_granularity": "per_channel",
-                                   "w_policy": "mse", "a_policy": "percentile",
-                                   "a_percentile": 99.9}}}}))
+        "teacher::w2a4": {"spec": {"w_bits": 2, "a_bits": 4, "w_policy": "mse",
+                                   "a_policy": "percentile", "a_percentile": 99.999}},
+        "teacher::w4a4": {"spec": {"w_bits": 2, "a_bits": 4, "w_policy": "mse",
+                                   "a_policy": "percentile", "a_percentile": 99.9}}}}))
     spec, key = finetune.selected_spec(str(tmp_path), "teacher", 2, 4)
     assert key == "teacher::w2a4" and spec.w_policy == "mse" and spec.a_percentile == 99.999
     with pytest.raises(SystemExit, match="is for w2a4"):
