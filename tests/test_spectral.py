@@ -1,14 +1,14 @@
-"""Tests for the spectral feature-agreement metrics in rsqr_eval.extract.
+"""Tests for the spectral feature-agreement metric in rsqr_eval.extract.
 
-These are validated against the closed-form values the definitions force (a flat
-spectrum of k directions must give exactly k, a rank-1 matrix must give 1) and against
-the ordering the Renyi family guarantees, not against a stored expected number.
+These are validated against the closed-form values the definition forces (a flat
+spectrum of k directions must give exactly k, a matrix with no scan-to-scan variance
+must not read high-rank), not against a stored expected number.
 """
 
 import numpy as np
 import pytest
 
-from rsqr_eval.extract import (_centred, effective_rank, rankme, rankme_centred)
+from rsqr_eval.extract import effective_rank
 
 
 def _flat(n, d, k, seed=0):
@@ -23,47 +23,39 @@ def _flat(n, d, k, seed=0):
 
 
 @pytest.mark.parametrize("k", [1, 2, 5, 17])
-def test_both_measures_give_k_on_a_flat_spectrum(k):
-    """alpha is irrelevant when the spectrum is flat: every Renyi order returns k."""
+def test_effective_rank_gives_k_on_a_flat_spectrum(k):
     X = _flat(200, 64, k)
     assert effective_rank(X) == pytest.approx(k, rel=1e-6)
-    assert rankme_centred(X) == pytest.approx(k, rel=1e-3)
 
 
-def test_collapse_reads_as_one():
+def test_effective_rank_is_the_participation_ratio():
+    """(sum s^2)^2 / sum s^4 on a non-flat spectrum. A flat one reads k for every Renyi
+    order, so only an uneven spectrum pins alpha=2 and the squaring of s."""
+    rng = np.random.default_rng(2)
+    n, d = 200, 16
+    s = np.linspace(1.0, 10.0, d)
+    q = np.linalg.qr(np.column_stack([np.ones(n), rng.normal(size=(n, d))]))[0][:, 1:]
+    v = np.linalg.qr(rng.normal(size=(d, d)))[0]
+    X = (q * s) @ v.T                       # zero-mean columns, singular values exactly s
+    lam = s ** 2
+    assert effective_rank(X) == pytest.approx(lam.sum() ** 2 / (lam ** 2).sum(), rel=1e-9)
+
+
+def test_effective_rank_ignores_the_shared_mean():
+    """A large common offset is one direction to an uncentred spectrum (it would read ~1);
+    centred, the near-isotropic scan-to-scan variation is what gets counted."""
+    rng = np.random.default_rng(3)
+    X = rng.normal(size=(400, 32)) * 0.01 + 5.0
+    assert effective_rank(X) > 20
+
+
+def test_collapse_does_not_read_high_rank():
     """A representation carrying no scan-to-scan variance must not look high-rank."""
     X = np.tile(np.linspace(0, 1, 32), (500, 1))              # every row identical
-    assert rankme(X) == pytest.approx(1.0, abs=1e-3)
     assert effective_rank(X + 1e-12) < 2.0
 
 
-def test_rankme_exceeds_participation_ratio_on_a_decaying_spectrum():
-    """alpha=1 credits the small-eigenvalue tail that alpha=2 discounts."""
-    rng = np.random.default_rng(0)
-    X = rng.normal(size=(400, 64)) * (np.arange(1, 65) ** -1.0)   # power-law spectrum
-    assert rankme_centred(X) > effective_rank(X)
-
-
-def test_all_measures_are_scale_invariant():
+def test_effective_rank_is_scale_invariant():
     rng = np.random.default_rng(1)
     X = rng.normal(size=(300, 32))
-    for fn in (effective_rank, rankme, rankme_centred):
-        assert fn(X * 1e4) == pytest.approx(fn(X), rel=1e-6)
-
-
-def test_centring_is_what_separates_rankme_from_rankme_centred():
-    """On data with a large shared mean, the uncentred number is dominated by it."""
-    rng = np.random.default_rng(2)
-    X = rng.normal(size=(400, 32)) * 0.01 + np.full(32, 5.0)   # tiny spread, big mean
-    assert rankme(X) < 1.5                     # one direction: the mean
-    assert rankme_centred(X) > 20              # the actual variation is near-isotropic
-    assert rankme_centred(X) == pytest.approx(rankme(_centred(X)), rel=1e-9)
-
-
-def test_matches_published_rankme_formula():
-    """Independent re-derivation of exp(H) over sigma / ||sigma||_1, as published."""
-    rng = np.random.default_rng(3)
-    X = rng.normal(size=(120, 20))
-    s = np.linalg.svd(X, compute_uv=False)
-    p = s / s.sum() + 1e-7
-    assert rankme(X) == pytest.approx(float(np.exp(-(p * np.log(p)).sum())), rel=1e-12)
+    assert effective_rank(X * 1e4) == pytest.approx(effective_rank(X), rel=1e-6)

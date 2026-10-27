@@ -159,14 +159,14 @@ def linear_cka(X, Y):
     return float(cross / max(denom, 1e-30))
 
 
-# Both spectral summaries below are exp(Renyi entropy) of the normalised spectrum and
-# differ only in the order alpha and in what they are fed. alpha=2 (participation ratio)
-# discounts the small-eigenvalue tail; alpha=1 (Shannon) keeps crediting it, so rankme
-# reads higher than effective_rank on any non-flat spectrum. Reporting both is a cheap
-# second opinion: when they disagree the collapse is in the tail, not the head.
+# effective_rank is the participation ratio of the centred covariance spectrum, i.e.
+# exp(Renyi entropy) of order alpha=2 of the normalised eigenvalues. alpha=2 discounts
+# the small-eigenvalue tail, so the number counts the directions that carry the variance,
+# and centring keeps the shared mean direction (see the note above _centred) from
+# counting as one.
 
 def _svals(X):
-    """Singular values, descending. Shared by every spectral metric here."""
+    """Singular values, descending."""
     return np.linalg.svd(X, compute_uv=False)
 
 
@@ -175,37 +175,9 @@ def _participation_ratio(s):
     return float(lam.sum() ** 2 / max((lam ** 2).sum(), 1e-30))
 
 
-def _shannon_rank(s):
-    """exp(H) of the L1-normalised singular values (Roy & Vetterli 2007).
-
-    The +eps is RankMe's, and is there to keep log(0) out of a rank-deficient spectrum;
-    it leaves p summing to slightly over 1, which is worth ~5e-5 at D=512 and is kept
-    only so the number is comparable to published RankMe figures.
-    """
-    p = s / max(s.sum(), 1e-30) + 1e-7
-    return float(np.exp(-(p * np.log(p)).sum()))
-
-
 def effective_rank(X):
     """Participation ratio of the centred covariance spectrum; ~1 means total collapse."""
     return _participation_ratio(_svals(_centred(X)))
-
-
-def rankme(X):
-    """RankMe (Garrido et al., ICML 2023) as published: uncentred, alpha=1, on sigma.
-
-    Uncentred is the published definition and the only form comparable to numbers quoted
-    in the literature, but on l2-normed CLIP latents a large share of this spectrum IS
-    the shared mean direction (see the note above _centred), which carries no
-    scan-specific information. Prefer rankme_centred for claims about what quantization
-    did to the representation, and effective_rank for collapse detection.
-    """
-    return _shannon_rank(_svals(X))
-
-
-def rankme_centred(X):
-    """RankMe on the centred matrix — differs from effective_rank only in alpha."""
-    return _shannon_rank(_svals(_centred(X)))
 
 
 def variance_kept(X, ref):
@@ -259,19 +231,13 @@ def agreement_table(payload, cells):
                   f"unaffected. Do not quote it, and find out why it overflowed before "
                   f"relying on that cell.")
             rows.append(dict(model=model, config=config, scheme=scheme,
-                             effective_rank=np.nan, rankme=np.nan,
-                             rankme_centred=np.nan, spread=np.nan,
+                             effective_rank=np.nan, spread=np.nan,
                              n_nonfinite_rows=n_bad))
             continue
-        # Two spectra serve three metrics; computing them here rather than calling the
-        # one-argument helpers avoids a duplicate SVD of the centred matrix per cell,
-        # which at 136 cells of [2500, 512] is most of this function's runtime.
         with threadpool_limits(limits=1):
-            s_raw, s_cen = _svals(X), _svals(_centred(X))
+            rank = effective_rank(X)
         row = dict(model=model, config=config, scheme=scheme,
-                   effective_rank=_participation_ratio(s_cen),
-                   rankme=_shannon_rank(s_raw),
-                   rankme_centred=_shannon_rank(s_cen),
+                   effective_rank=rank,
                    spread=_spread(X))
         if teacher_fp is not None:
             t = teacher_fp.astype(np.float64)
@@ -657,7 +623,7 @@ def main():
     print(f"[extract] wrote {agree_csv}\n")
 
     show = ["model", "config", "scheme", "spread", "cos_own_fp", "cos_centred_own_fp",
-            "cka_teacher_fp", "var_kept_teacher_fp", "effective_rank", "rankme_centred"]
+            "cka_teacher_fp", "var_kept_teacher_fp", "effective_rank"]
     print(df[[c for c in show if c in df.columns]].to_string(index=False, float_format="%.4f"))
 
     collapsed = df[(df.get("var_kept_teacher_fp", 1) < 0.25) | (df.effective_rank < 2.0)]

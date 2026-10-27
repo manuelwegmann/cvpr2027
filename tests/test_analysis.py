@@ -313,3 +313,13 @@ def test_agreement_table_is_unchanged_when_every_cell_is_finite():
     df = agreement_table(payload, cells)
     assert df.effective_rank.notna().all()
     assert (df.n_nonfinite_rows == 0).all()
+
+
+def test_agreement_table_reports_each_cells_effective_rank():
+    from rsqr_eval.extract import agreement_table, effective_rank
+
+    payload, cells = _payload_with_one_dead_cell()
+    payload["feat_teacher__w3a4__ptq_best"] = payload["feat_teacher__fp"] * 0.9
+    df = agreement_table(payload, cells)
+    want = [effective_rank(payload[key].astype(np.float64)) for *_, key in cells]
+    assert df.effective_rank.tolist() == pytest.approx(want, rel=1e-12)
