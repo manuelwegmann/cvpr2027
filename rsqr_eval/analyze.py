@@ -5,11 +5,11 @@
         --out runs/pillar0_paper/grid/report --submit
 
 One entry point per job type. This one covers grids where both weights and activations are
-quantized (`w4a4`, `w2a4`, ...); weight-only grids go through `analyze_wonly`, and
-accuracy-metric benchmarks through `analyze_cls`. They differ in their config ordering,
-their endpoint, and what their captions have to warn a reader about — enough that a single
-script branching on all three is how weight-only configs came to be dropped from a table
-without a word. Everything they share lives in `_analysis.py`.
+quantized (`w4a4`, `w2a4`, ...); accuracy-metric benchmarks go through `analyze_cls`. They
+differ in their config ordering, their endpoint, and what their captions have to warn a
+reader about — enough that a single script branching on all of that is how weight-only
+configs came to be dropped from a table without a word. Everything they share lives in
+`_analysis.py`.
 
 **Conditions are frozen, not selected.** `--conditions` defaults to the 15-condition primary
 list of PROTOCOL.md §4, chosen by label count alone. Selection on teacher FP AUROC measured

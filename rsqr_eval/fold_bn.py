@@ -148,12 +148,7 @@ def main():
                          "running stats, making T* algebraically equal to the pretrained "
                          "model in eval mode. See the G0 note in the docstring.")
     ap.add_argument("--ckpt", default=None,
-                    help="Checkpoint to fold, instead of the pretrained backbone. Use this "
-                         "to fold a TRAINED STUDENT after a --no-freeze-bn run: with "
-                         "BatchNorm live the running buffers drift, and those drifted "
-                         "buffers are part of the function the student learned. Fold the "
-                         "student's OWN statistics -- folding the teacher's would impose a "
-                         "normalisation it was never trained under. Pair with "
+                    help="Checkpoint to fold, instead of the pretrained backbone. Pair with "
                          "--bn-stats published, which is exact algebra.")
     ap.add_argument("--gate-scans", type=int, default=32,
                     help="scans used for the fold-equivalence check")

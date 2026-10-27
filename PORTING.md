@@ -297,6 +297,7 @@ Each unit follows the procedure in ROADMAP.md ("How a unit is done"): a pre-unit
 | R1 | chunked attention | committed 2026-10-21; 3/3 reviewers OK, no fixes | 369 passed, 1 skipped (= baseline); 1 test adapted, none deleted |
 | R2 | legacy quantizer (`_quant.py`, `quantizer="dynamic"`, `dynamic_minmax`, the package export) | committed 2026-10-21; 3/3 reviewers OK, no fixes | 364 passed, 1 skipped; 5 tests of the removed quantizer deleted; 6 converted to the kept path (2 gradient-accumulation tests had silently run the legacy quantizer) |
 | R3 | `ptq_naive`, per-tensor weights (`QuantSpec.w_granularity`), `a_policy="dynamic"` | done 2026-10-22; 3/3 reviewers OK; fixes: per-channel test added (the deleted per-tensor test had been its only guard), `dynamic` rejection case, start-up `--schemes` check, wording | 364 passed, 1 skipped; 3 deleted (per-tensor test, dynamic test, `per_group` case), 3 added |
+| R4 | BatchNorm-live training, weight-only training, temporary `analyze_wonly.py` | done 2026-10-27; 3/3 reviewers OK; fix: the accumulation test now asserts both sides are quantized (two mutants had slipped through), comment rewrap | 359 passed, 1 skipped; 7 test ids deleted (BN-live/`_bn_batch_stats`/analyze_wonly), 2 added (BN stays frozen in training forwards; weight-only refused before work) |
 
 Leftovers noticed in passing, each for the unit named:
 - `rsqr_eval/mem_probe.py:32`: the docstring example names `nnfoundation_vit` (backbone cleanup).
@@ -305,6 +306,13 @@ Leftovers noticed in passing, each for the unit named:
 - R2: `extract --schemes` with an unknown name fails only after calibration/search; an argparse-time check would be cheap (step 4 or 5).
 - R3: `ptq_selected.json` files written before R3 (every archive file) carry `"w_granularity"` and no longer load (`QuantSpec(**spec)` raises TypeError in `extract --skip-selection`, `finetune --ptq-dir`, `verify_quant`). Intended: the port carries no archive artifacts; new files cannot contain the key.
 - R3: `README.md` still says "Weight granularity | per-tensor" (wrong since before R3); fixed with the README rewrite.
+- **Flaky test (pre-dates R4, fix as its own small unit):** `tests/test_analysis.py::test_nested_dids_are_computed_from_the_nested_column` seeds its fixture with `abs(hash((model, cfg)))`, and Python randomises string hashing per process. The printed DiD occasionally lands on a 4th-decimal rounding boundary (`+0.0487` vs `+0.0488`). Fix: a stable seed (e.g. `zlib.crc32`).
+- R4: the gradient-accumulation test proves exact equivalence with the activation ranges *pinned* (observer momentum 1.0). In real training the observers move every micro-batch, so accumulated and real-batch updates differ by about 1e-4. That is expected, and was already untested before R4 (weight-only cells skipped observers).
+- R4: the trailing-window scaling (`loss / window` for a short last window) is untested: n=8 with accum=8 divides evenly. Add a case with the step-4 tests.
+- R4: `train.py --a-bits` parsing and the `--decomp-cells` pre-check have no test (also before R4). Add with the step-4 train end-to-end test.
+- R4: `analyze` has no entry point for weight-only *evaluation* cells (`w*afp`) any more; they still extract, and spectrum/decomp handle them. Not used by the D3 grid.
+- R4: `rsqr.fit` no longer has an escape from the frozen-BatchNorm scale runaway seen on Merlin (BN-live was it). It does not apply in scope: STL-10 ResNet18 trains fine with frozen BN, and Pillar-0's BN is folded into T\*.
+- R4: `rsqr_eval/mem_probe.py` help (`--a-bits -1` "weight-only probe" of a training step) and `fold_bn.py`'s `--ckpt` guard message lean on the removed modes; reword with the mem_probe/backbone cleanup and with open question 11.
 - [done in R3] R2 -> R3: the converted fixtures in `tests/test_analysis.py` (dead cell now `ptq_naive`) and `tests/test_marginals.py` (`ptq_naive`/`ptq_other`) need re-converting when R3 removes `ptq_naive`.
 - [done in R3] R2: a history comment in `rsqr_eval/extract.py:~260` still names `dynamic_minmax`; reword it like the matching test comment.
 - The dropped `test_chunked_attention.py` held the only test of a backward pass through the patched attention. A non-chunked replacement is due with the B5 linear-P training build.

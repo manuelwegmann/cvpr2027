@@ -38,7 +38,7 @@ Files written new in this repo (not copies): CLAUDE.md, METHOD.md, PORTING.md, P
 | `rsqr_eval/analyze.py` | keep-trim | `8759763578cdb01443f63296fea68e3f01c2f8adb6da351049f488b3f7787710` |
 | `rsqr_eval/analyze_cls.py` | keep-trim | `7209e5781b2a54b9de2405aab8ac5e2144b0c30246446e60a85e2fc8ee057acf` |
 | `rsqr_eval/analyze_ft.py` | keep-trim | `4887e338145973a17c6eafe6f8e54dd495b5b5be92faa8ea758b267535ded24d` |
-| `rsqr_eval/analyze_wonly.py` | temporary | `75c9129ef33dfa992cf3a5d55bade7738d9873928e4d374892b749eaaf62a0da` |
+| `rsqr_eval/analyze_wonly.py` | temporary; **deleted in R4** | `75c9129ef33dfa992cf3a5d55bade7738d9873928e4d374892b749eaaf62a0da` |
 | `rsqr_eval/audit_labels.py` | keep-trim | `5186cbd198043f7ecaa76b47e29a4fab57a510477a86acf209649062386d1f8a` |
 | `rsqr_eval/decomp.py` | keep-trim | `d94ea7e27b50b04fd46565a353fbd8a1c1b2399b5ab7cc574960d17fc6c7c6c2` |
 | `rsqr_eval/embed.py` | temporary | `b037a2168508691f6347d53b0332dfecc734c7a83accf254fed27b2976f46b1e` |

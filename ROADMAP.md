@@ -1,8 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-22: R3 done, awaiting the user's
-commit; next is R4.**
+move. It is updated after every unit of work. **Last updated: 2026-10-27: R3 committed; R4 done, awaiting the user's commit; next is R5.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -30,8 +29,8 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Next unit: R4** (spec below, under "How a unit is done"). The user commits after each unit.
-3. **Current test baseline: 364 passed, 1 skipped, 0 failed** (after R2). The skip is
+2. **Next unit: R5** (spec below, under "How a unit is done"). The user commits after each unit.
+3. **Current test baseline: 359 passed, 1 skipped, 0 failed** (after R2). The skip is
    `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
    rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -67,17 +66,27 @@ Where the details live:
   - `extract --schemes` now rejects anything but `ptq_best` at start-up;
   - stale wording fixed.
 
-  364 passed / 1 skipped (= 364 - 3 deleted + 3 new). *Awaiting commit.*
+  364 passed / 1 skipped (= 364 - 3 deleted + 3 new). *Committed.*
+- [x] **R4, BatchNorm-live training and weight-only training removed:**
+  - `fit(a_bits=None)` now refuses before any work, and `train --no-freeze-bn` and
+    `--a-bits fp` are gone;
+  - `analyze_wonly.py` is deleted;
+  - BN behaves exactly as under the old default;
+  - the gradient-accumulation tests keep a quantized 8/8 cell with pinned ranges and the
+    original exactness, and now also check that both sides are really quantized (a fix
+    after review, mutation-checked).
+
+  3/3 reviewers OK. 359 passed / 1 skipped. *Awaiting commit.*
 
 ## In progress
 
-- Nothing is running. R3 is done and awaits the user's commit.
+- Nothing is running. R4 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
 ### Step 3, remaining removals (one commit each)
 - [x] R3: `ptq_naive`, per-tensor weights, the `dynamic` activation policy (done 2026-10-22)
-- [ ] R4: BN-live training and the weight-only mode, plus the temporary `analyze_wonly.py`
+- [x] R4: BN-live training and the weight-only mode, plus the temporary `analyze_wonly.py` (done 2026-10-27)
 - [ ] R5: keyless teacher cache
 - [ ] R6: RankMe statistics
 - [ ] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (`fold_bn --bn-stats published` stays)
@@ -321,3 +330,4 @@ commit summary handed over.
 | 2026-10-21 | `METHOD.md` draft 2; official Pillar-0 preprocessing found (A7); data layout and checksums; keep/drop list approved; snapshot committed; R1 committed; R2 committed; this roadmap created |
 | 2026-10-21 | Record files reviewed (cold start, fact check, consistency) and fixed; unit procedure gains a baseline copy (step 0) and a "done" rule; R3-R9 specs re-verified against the code. Not yet committed. |
 | 2026-10-22 | Records committed (`27e8a13`); R3 done (3/3 reviewers; added a per-channel weight test and a start-up `--schemes` check); awaiting commit |
+| 2026-10-27 | R3 committed; R4 done (3/3 reviewers; quantization-engaged check added to the accumulation test); awaiting commit |

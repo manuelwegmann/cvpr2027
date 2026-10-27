@@ -44,10 +44,6 @@ RESOURCES: Dict[str, Dict[str, str]] = {
     "plot_ft": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
     # CPU only: reads a handful of holdout_scores.npz and bootstraps. Seconds.
     "analyze_ft": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    # Same shape of work as "analyze" — a weight-only grid is a different axis, not
-    # a bigger one — but the stage name is the RESOURCES key, so it needs its own
-    # entry or --submit dies on KeyError.
-    "analyze_wonly": {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
     # GPU: the qit-protocol arm trains 5 folds x --seeds heads per cell, which is
     # ~50s each on CPU and seconds on a GPU. The features themselves are tiny.
     "analyze_cls": {"gres": "gpu:1", "mem": "32G", "cpus-per-task": "16",

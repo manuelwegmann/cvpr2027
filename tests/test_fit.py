@@ -129,7 +129,7 @@ class _FixedSampler:
     """Sampler stub pinning one (w, a) config, so accumulation can be compared against a
     real batch without the per-micro-batch config draw making the two runs differ."""
 
-    def __init__(self, cfg=(8, None)):
+    def __init__(self, cfg=(8, 8)):
         self.cfg = cfg
 
     def sample(self):
@@ -140,7 +140,7 @@ def _accum_step(n, batch_size, accum_steps):
     """Run one _train_epoch over `n` samples and return the resulting parameters."""
     from torch.utils.data import DataLoader
 
-    from rsqr.fit import _Aligned, _make_collate, _train_epoch
+    from rsqr.fit import _Aligned, _init_observers, _make_collate, _quant_ctx, _train_epoch
     from rsqr.ptq import attach_observers
 
     torch.manual_seed(0)
@@ -149,12 +149,33 @@ def _accum_step(n, batch_size, accum_steps):
     opt = torch.optim.SGD(model.parameters(), lr=0.1)
     # Teacher targets: an arbitrary but fixed [n, 8] matrix, matched by cache position.
     cache = torch.randn(n, 8, generator=torch.Generator().manual_seed(1))
-    loader = DataLoader(_Aligned(data, list(range(n)), list(range(n))),
-                        batch_size=batch_size, shuffle=False, num_workers=0,
-                        collate_fn=_make_collate(None))
-    _train_epoch(model, loader, opt, _FixedSampler(), cache,
-                 torch.device("cpu"), use_amp=False, freeze_bn=False,
-                 observers=attach_observers(model), accum_steps=accum_steps)
+
+    def loader(bs):
+        return DataLoader(_Aligned(data, list(range(n)), list(range(n))),
+                          batch_size=bs, shuffle=False, num_workers=0,
+                          collate_fn=_make_collate(None))
+
+    # Ranges seeded on the same single batch in both runs, then pinned by momentum 1.0:
+    # the training forward still observes every micro-batch, but the EMA cannot move.
+    observers = attach_observers(model, momentum=1.0)
+    _init_observers(model, loader(n), observers, torch.device("cpu"), use_amp=False,
+                    n_batches=1)
+    seeded = {k: o.state() for k, o in observers.items()}
+    assert all(o.ready for o in observers.values())
+    # The training cell must quantize both sides, or the equivalence below would hold
+    # trivially: dropping either half has to change the output.
+    x = next(iter(loader(n)))[0]
+    with torch.no_grad():
+        def forward(w, a):
+            with _quant_ctx(model, w, a, observers, update_observers=False):
+                return model(x)
+        both, w_only, a_only = forward(8, 8), forward(8, None), forward(None, 8)
+    assert not torch.equal(both, w_only), "activations were not quantized"
+    assert not torch.equal(both, a_only), "weights were not quantized"
+    _train_epoch(model, loader(batch_size), opt, _FixedSampler(), cache,
+                 torch.device("cpu"), use_amp=False,
+                 observers=observers, accum_steps=accum_steps)
+    assert {k: o.state() for k, o in observers.items()} == seeded
     return [p.detach().clone() for p in model.parameters()]
 
 
@@ -162,8 +183,9 @@ def test_accumulated_update_matches_the_equivalent_real_batch():
     """8 micro-batches of 1 accumulated must move the weights exactly as one batch of 8.
 
     This is the property the 1/window scaling exists to hold: without it the accumulated
-    gradient is 8x too large. Weight-only quantization keeps the forward batch-independent,
-    so any difference is the accumulation arithmetic and nothing else.
+    gradient is 8x too large. The cell is quantized on both sides, but with the activation
+    ranges pinned the forward is elementwise in the batch, so any difference is the
+    accumulation arithmetic and nothing else.
     """
     accumulated = _accum_step(n=8, batch_size=1, accum_steps=8)
     real_batch = _accum_step(n=8, batch_size=8, accum_steps=1)
@@ -194,8 +216,7 @@ def test_accum_steps_divides_the_optimizer_steps_per_epoch():
                             collate_fn=_make_collate(None))
         _train_epoch(model, loader, _Counting(model.parameters(), lr=0.1), _FixedSampler(),
                      torch.randn(n, 8), torch.device("cpu"), use_amp=False,
-                     freeze_bn=False, observers=attach_observers(model),
-                     accum_steps=accum)
+                     observers=attach_observers(model), accum_steps=accum)
         assert _Counting.n_steps == expected, (n, accum, _Counting.n_steps)
 
 
@@ -207,14 +228,20 @@ def test_accum_steps_is_recorded_and_validated(tmp_path):
         _fit(tmp_path, accum_steps=0)
 
 
-# ── BatchNorm mode, and the guards that catch a scale runaway ──────────────────
+def test_weight_only_training_is_refused_before_any_work(tmp_path):
+    with pytest.raises(ValueError, match="a_bits"):
+        _fit(tmp_path / "out", a_bits=None)
+    assert not (tmp_path / "out").exists()
+
+
+# ── frozen BatchNorm, and the guards that catch a scale runaway ────────────────
 #
 # Frozen BatchNorm is what killed Merlin (job 9345): with the buffers held constant the
 # network's function stops being invariant to the scale of every preceding conv weight,
 # and because the cosine loss is itself scale-invariant, the overall-gain direction becomes
 # a flat direction of the objective. Measured on the real backbone: x4.8e13 activation
 # growth and an overflowed feature norm inside 150 optimizer steps, with the loss still
-# reading 0.02 throughout. These tests pin the knob and the two guards that now catch it.
+# reading 0.02 throughout. These tests pin the freezing and the two guards that catch it.
 
 def _bn_model(seed=0):
     torch.manual_seed(seed)
@@ -237,22 +264,20 @@ def _bn_modes(model):
             if isinstance(m, nn.modules.batchnorm._BatchNorm)]
 
 
-def test_batchnorm_is_frozen_by_default(tmp_path):
-    """The locked default. Every backbone before Merlin trained under it."""
+def test_batchnorm_is_frozen(tmp_path):
     s = fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
             device=torch.device("cpu"), output_dir=str(tmp_path))
     assert _bn_modes(s) == [False]
     r = _results(tmp_path)
-    assert r["freeze_bn"] is True and r["bn_is_frozen"] is True and r["n_bn"] == 1
+    assert r["n_bn"] == 1
 
 
-@pytest.mark.parametrize("freeze,expected", [(True, {False}), (False, {True})])
-def test_batchnorm_mode_during_training_follows_the_knob(tmp_path, freeze, expected):
+def test_batchnorm_stays_frozen_during_training_forwards(tmp_path):
     """The mode that matters is the one during a *training* forward.
 
     Not the mode of the returned module: `_validate_epoch` ends with `student.eval()`, so
-    fit() always hands back an eval-mode model regardless of the knob. Observed with a
-    hook instead, and only on forwards that ran under grad -- validation is `no_grad`.
+    fit() always hands back an eval-mode model. Observed with a hook instead, and only on
+    forwards that ran under grad -- validation is `no_grad`.
     """
     model = _bn_model()
     seen = set()
@@ -266,37 +291,26 @@ def test_batchnorm_mode_during_training_follows_the_knob(tmp_path, freeze, expec
             m.register_forward_pre_hook(hook)
 
     fit(model, _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
-        device=torch.device("cpu"), output_dir=str(tmp_path), freeze_bn=freeze)
-    assert seen == expected, f"BatchNorm training-mode during fit was {seen}"
-    r = _results(tmp_path)
-    assert r["freeze_bn"] is freeze and r["bn_is_frozen"] is freeze
+        device=torch.device("cpu"), output_dir=str(tmp_path))
+    assert seen == {False}, f"BatchNorm training-mode during fit was {seen}"
 
 
-def test_running_stats_move_only_when_batchnorm_is_live(tmp_path):
-    """The property that does the anchoring: live BN normalises by *batch* statistics.
-
-    Frozen BN must leave the buffers exactly as they started -- that is the whole point of
-    freezing, and a regression here would silently reintroduce the drift the fold exists to
-    prevent.
+def test_frozen_batchnorm_leaves_the_running_stats_untouched(tmp_path):
+    """Frozen BN must leave the buffers exactly as they started -- that is the whole point
+    of freezing, and a regression here would silently reintroduce the drift the fold exists
+    to prevent.
     """
     before = _bn_model().state_dict()["1.running_mean"].clone()
     frozen = fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2,
-                 batch_size=8, device=torch.device("cpu"),
-                 output_dir=str(tmp_path / "a"), freeze_bn=True)
-    live = fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2,
-               batch_size=8, device=torch.device("cpu"),
-               output_dir=str(tmp_path / "b"), freeze_bn=False)
+                 batch_size=8, device=torch.device("cpu"), output_dir=str(tmp_path))
     assert torch.equal(frozen.state_dict()["1.running_mean"].cpu(), before)
-    assert not torch.allclose(live.state_dict()["1.running_mean"].cpu(), before)
 
 
-def test_a_model_without_batchnorm_is_unaffected_by_the_knob(tmp_path):
-    """A folded T* has no BatchNorm, so the request is moot -- but it must not be reported
-    as having trained with BN live."""
+def test_a_model_without_batchnorm_reports_none(tmp_path):
+    """A folded T* has no BatchNorm; freezing is then a no-op."""
     fit(_model(), _Feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
-        device=torch.device("cpu"), output_dir=str(tmp_path), freeze_bn=False)
-    r = _results(tmp_path)
-    assert r["n_bn"] == 0 and r["bn_is_frozen"] is False
+        device=torch.device("cpu"), output_dir=str(tmp_path))
+    assert _results(tmp_path)["n_bn"] == 0
 
 
 def test_non_finite_loss_aborts_instead_of_burning_the_budget(tmp_path):
@@ -344,67 +358,8 @@ def test_observer_drift_abort_fires_on_a_runaway(tmp_path, monkeypatch):
 def test_guards_do_not_fire_on_a_healthy_run(tmp_path):
     """The thresholds must not be near normal training, or they are worse than useless."""
     fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=4, batch_size=8,
-        device=torch.device("cpu"), output_dir=str(tmp_path), freeze_bn=False)
+        device=torch.device("cpu"), output_dir=str(tmp_path))
     assert (tmp_path / "results.json").exists()
-
-
-@pytest.mark.parametrize("freeze", [True, False])
-def test_validation_is_told_the_batchnorm_state(tmp_path, monkeypatch, freeze):
-    """With BN live, val must not switch to running statistics behind the observers.
-
-    Measured on Merlin, eval-mode activations sit a median 11.3x above train-mode ones
-    (p90 19.5x, 152/155 layers over 2x), so validating in eval mode would quantize one
-    function against the other's ranges. Val picks checkpoint_best.pt.
-
-    The wiring is what is asserted. A forward hook cannot test this: `fit` deepcopies the
-    caller's model into teacher and student, deepcopy carries hooks across, and the
-    eval-mode teacher's caching pass then shows up in the same record as the student's.
-    """
-    import sys
-    F = sys.modules["rsqr.fit"]
-    seen = []
-    real = F._bn_batch_stats
-
-    def spy(student, bn_is_frozen):
-        seen.append(bn_is_frozen)
-        return real(student, bn_is_frozen)
-
-    monkeypatch.setattr(F, "_bn_batch_stats", spy)
-    fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
-        device=torch.device("cpu"), output_dir=str(tmp_path), freeze_bn=freeze)
-    # Seeding, epoch-0 validation and each epoch's validation all pass through it, and
-    # every one must be told the same, correct BatchNorm state.
-    assert len(seen) >= 3 and set(seen) == {freeze}, f"saw bn_is_frozen={seen}"
-
-
-def test_validation_does_not_leak_into_the_running_buffers(tmp_path):
-    """Train-mode BatchNorm updates its buffers even under no_grad, so validating in
-    train mode without momentum=0 would fold the val split into the student's own
-    statistics."""
-    import sys
-    F = sys.modules["rsqr.fit"]
-
-    model = _bn_model()
-    bn = [m for m in model.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)][0]
-    bn.running_mean.fill_(3.0)
-    before = bn.running_mean.clone()
-    with F._bn_batch_stats(model, bn_is_frozen=False):
-        assert bn.training and bn.momentum == 0.0
-        model(torch.randn(8, 16))
-    assert torch.equal(bn.running_mean, before), "validation moved the running buffers"
-    assert bn.momentum == 0.1, "momentum was not restored"
-
-
-def test_frozen_batchnorm_validation_is_unchanged(tmp_path):
-    """The default path must be untouched: BN stays in eval mode throughout."""
-    import sys
-    F = sys.modules["rsqr.fit"]
-
-    model = _bn_model()
-    bn = [m for m in model.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)][0]
-    bn.eval()
-    with F._bn_batch_stats(model, bn_is_frozen=True):
-        assert not bn.training
 
 
 # ── epoch 0, full-precision fidelity, per-epoch results ───────────────────────
@@ -448,14 +403,13 @@ def test_results_json_is_written_after_every_epoch(tmp_path, monkeypatch):
 
 
 def test_nothing_before_training_moves_the_batchnorm_buffers(tmp_path):
-    """Seeding, epoch-0 validation and the FP readout all run before step 0. On a BN-live
-    run, any of them leaving momentum at its default would move the running statistics,
-    and the student would no longer start as a copy of the teacher."""
+    """Seeding, epoch-0 validation and the FP readout all run before step 0. Any of them
+    putting BatchNorm in train mode would move the running statistics, and the student
+    would no longer start as a copy of the teacher."""
     model = _bn_model()
     before = {k: v.clone() for k, v in model.state_dict().items() if "running" in k}
     student = fit(model, _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=0,
-                  batch_size=8, device=torch.device("cpu"), output_dir=str(tmp_path),
-                  freeze_bn=False)
+                  batch_size=8, device=torch.device("cpu"), output_dir=str(tmp_path))
     after = student.state_dict()
     for k, v in before.items():
         assert torch.equal(after[k].cpu(), v), f"{k} moved before any training step"

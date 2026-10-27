@@ -16,7 +16,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rsqr_eval import _analysis, analyze, analyze_wonly
+from rsqr_eval import _analysis, analyze
 from rsqr_eval.labels import PROTOCOL_8, PROTOCOL_15, resolve_conditions
 
 CONDS = ["atelectasis", "pleural_effusion"]
@@ -63,50 +63,46 @@ def test_named_sets_resolve_and_overrides_still_parse():
 
 # ── merging feature files ──────────────────────────────────────────────────
 
-WONLY = ["fp", "w8afp", "w4afp", "w2afp"]
+GRID = ["fp", "w8a8", "w4a4", "w2a4"]
 
 
 def test_two_files_merge_with_the_teacher_kept_once(tmp_path):
-    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY})
-    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY})
+    a = _write_features(tmp_path / "a.npz", {"teacher": GRID, "s_a": GRID})
+    b = _write_features(tmp_path / "b.npz", {"teacher": GRID, "s_b": GRID})
     merged = _analysis.load_features([str(a), str(b)], "teacher")
     cells = [c.split("|")[0] for c in merged["cells"]]
-    assert cells.count("teacher") == len(WONLY)
+    assert cells.count("teacher") == len(GRID)
     assert set(cells) == {"teacher", "s_a", "s_b"}
 
 
 def test_merge_refuses_when_the_teachers_disagree(tmp_path):
     """The whole point of the merge is that both files describe ONE teacher."""
-    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY})
-    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY},
+    a = _write_features(tmp_path / "a.npz", {"teacher": GRID, "s_a": GRID})
+    b = _write_features(tmp_path / "b.npz", {"teacher": GRID, "s_b": GRID},
                         shift=1e-4)
     with pytest.raises(SystemExit, match="differs between"):
         _analysis.load_features([str(a), str(b)], "teacher")
 
 
 def test_merge_refuses_when_the_scans_disagree(tmp_path):
-    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY}, n=120)
-    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY}, n=60)
+    a = _write_features(tmp_path / "a.npz", {"teacher": GRID, "s_a": GRID}, n=120)
+    b = _write_features(tmp_path / "b.npz", {"teacher": GRID, "s_b": GRID}, n=60)
     with pytest.raises(SystemExit, match="do not describe the same scans"):
         _analysis.load_features([str(a), str(b)], "teacher")
 
 
 # ── config coverage: the silent-collapse regression ────────────────────────
 
-def test_each_entry_point_covers_its_own_grid():
-    assert set(WONLY) <= set(analyze_wonly.CONFIG_ORDER)
-    assert {"fp", "w4a4", "w2a4"} <= set(analyze.CONFIG_ORDER)
-    # The bug: weight-only configs are absent from the w+a order, and the order is also the
-    # column filter, so routing them through `analyze` kept a lone `fp` column and exited 0.
-    assert not set(WONLY) - {"fp"} & set(analyze.CONFIG_ORDER)
-
-
 def test_an_unknown_config_aborts_instead_of_being_dropped(tmp_path):
-    """A config the entry point does not order must be a hard error, not a missing column."""
+    """A config the entry point does not order must be a hard error, not a missing column.
+
+    The order is also the column filter, so a weight-only config routed through `analyze`
+    once kept a lone `fp` column and exited 0."""
+    assert "w4afp" not in analyze.CONFIG_ORDER
     f = _write_features(tmp_path / "f.npz",
-                        {"teacher": ["fp", "w4a4"], "s": ["fp", "w4a4"]})
+                        {"teacher": ["fp", "w4afp"], "s": ["fp", "w4afp"]})
     out = subprocess.run(
-        [sys.executable, "-m", "rsqr_eval.analyze_wonly", "--features", str(f),
+        [sys.executable, "-m", "rsqr_eval.analyze", "--features", str(f),
          "--out", str(tmp_path / "rep"), "--conditions", ",".join(CONDS),
          "--figure-conditions", CONDS[0], "--repeats", "1", "--folds", "3",
          "--n-jobs", "1"],
@@ -188,24 +184,24 @@ def test_fidelity_survives_a_missing_agreement_file(tmp_path):
 
 # ── end to end ─────────────────────────────────────────────────────────────
 
-def test_weight_only_run_produces_all_three_figures(tmp_path):
-    a = _write_features(tmp_path / "a.npz", {"teacher": WONLY, "s_a": WONLY})
-    b = _write_features(tmp_path / "b.npz", {"teacher": WONLY, "s_b": WONLY})
+def test_a_merged_run_produces_all_three_figures(tmp_path):
+    a = _write_features(tmp_path / "a.npz", {"teacher": GRID, "s_a": GRID})
+    b = _write_features(tmp_path / "b.npz", {"teacher": GRID, "s_b": GRID})
     _agreement(tmp_path / "agreement.csv",
                [dict(model=m, config=c, scheme="fp" if c == "fp" else "ptq_best",
                      cos_centred_teacher_fp=1.0 if m == "teacher" else 0.9)
-                for m in ("teacher", "s_a", "s_b") for c in WONLY])
+                for m in ("teacher", "s_a", "s_b") for c in GRID])
 
     ap = argparse.ArgumentParser()
-    _analysis.add_common_args(ap, endpoint="w2afp")
+    _analysis.add_common_args(ap, endpoint="w4a4")
     args = ap.parse_args([
         "--features", str(a), "--features", str(b),
         "--agreement", str(tmp_path / "agreement.csv"),
         "--out", str(tmp_path / "rep"), "--conditions", ",".join(CONDS),
         "--figure-conditions", CONDS[0], "--repeats", "1", "--folds", "3",
         "--n-jobs", "1", "--stats"])
-    _analysis.run(args, stage="analyze_wonly", config_order=analyze_wonly.CONFIG_ORDER,
-                  label="weight-only", caption_ptq="test")
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER,
+                  label="t", caption_ptq="test")
 
     for f in ("fig1_auroc.png", "fig2_did.png", "fig3_fidelity.png",
               "summary_by_cell.csv", "summary.txt"):
@@ -219,7 +215,7 @@ def test_weight_only_run_produces_all_three_figures(tmp_path):
     assert not tidy[["model", "config"]].duplicated().any()
     assert tidy.groupby("model").did.apply(lambda s: s.notna().any()).any()
     summary = (tmp_path / "rep" / "summary.txt").read_text()
-    assert "difference-in-differences at w2afp" in summary
+    assert "difference-in-differences at w4a4" in summary
 
 
 def _stats_run(tmp_path, *extra):

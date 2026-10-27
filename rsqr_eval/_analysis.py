@@ -1,11 +1,10 @@
 """Shared machinery behind the analysis entry points.
 
-There is one entry point per job type — benchmarking (`analyze_cls`), weight+activation
-quantization (`analyze`), and weight-only quantization (`analyze_wonly`) — because their
-config grids, orderings, endpoints and captions genuinely differ, and a single script
-branching on all of that is how the weight-only configs came to be silently dropped from a
-table in the first place. What does NOT differ lives here, so the entry points stay thin
-and cannot drift apart.
+There is one entry point per job type — benchmarking (`analyze_cls`) and weight+activation
+quantization (`analyze`) — because their config grids, orderings, endpoints and captions
+genuinely differ, and a single script branching on all of that is how the weight-only
+configs came to be silently dropped from a table in the first place. What does NOT differ
+lives here, so the entry points stay thin and cannot drift apart.
 """
 
 import argparse
@@ -94,7 +93,7 @@ def load_features(paths: Sequence[str], teacher: str,
                   expect: str = "holdout") -> Dict[str, np.ndarray]:
     """Load one or more feature files into a single payload, teacher kept once.
 
-    A weight-only comparison is spread over two extract jobs — one per student — each of
+    A comparison can be spread over several extract jobs — one per student — each of
     which re-extracted the teacher. Merging them is only sound if those teacher cells agree,
     so this ASSERTS it rather than trusting a check made once by hand. The cells are
     produced by the same deterministic forward on the same scans, so exact equality is the

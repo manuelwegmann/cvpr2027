@@ -14,7 +14,7 @@ import os
 import random
 import sys
 from collections import deque
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,26 +101,21 @@ class BitWidthSampler:
     `configs` returns all pairs in fixed order — used to drive deterministic validation.
     """
 
-    def __init__(self, w_bits_range: Tuple[int, int],
-                 a_bits_range: Optional[Tuple[int, int]]):
-        # a_bits_range=None is the weight-only grid: every cell pairs a weight bit-width
-        # with full-precision activations, which `quantized_forward` already spells None.
-        a_values = ([None] if a_bits_range is None
-                    else list(range(a_bits_range[0], a_bits_range[1] + 1)))
-        self._all: List[Tuple[int, Optional[int]]] = list(product(
+    def __init__(self, w_bits_range: Tuple[int, int], a_bits_range: Tuple[int, int]):
+        self._all: List[Tuple[int, int]] = list(product(
             range(w_bits_range[0], w_bits_range[1] + 1),
-            a_values,
+            range(a_bits_range[0], a_bits_range[1] + 1),
         ))
-        self._pool: List[Tuple[int, Optional[int]]] = []
+        self._pool: List[Tuple[int, int]] = []
 
-    def sample(self) -> Tuple[int, Optional[int]]:
+    def sample(self) -> Tuple[int, int]:
         if not self._pool:
             self._pool = self._all.copy()
             random.shuffle(self._pool)
         return self._pool.pop()
 
     @property
-    def configs(self) -> List[Tuple[int, Optional[int]]]:
+    def configs(self) -> List[Tuple[int, int]]:
         return list(self._all)
 
 
@@ -202,11 +197,6 @@ def _quant_ctx(student, w_bits, a_bits, observers, update_observers,
     Activation ranges come from the EMA-percentile observers, which is what the
     evaluation-time static quantizer will also see.
     """
-    # A weight-only cell has no activation range to learn or apply. Observing anyway would
-    # cost a percentile reduction per tensor and drag attention through the patched SDPA
-    # wrapper, for a forward whose activations stay in full precision either way.
-    if a_bits is None:
-        update_observers = False
     spec = QuantSpec(w_bits=w_bits, a_bits=a_bits, w_policy="minmax",
                      a_policy="percentile")
     return _static_quantized_forward([student], spec, calibration=None,
@@ -217,39 +207,33 @@ def _quant_ctx(student, w_bits, a_bits, observers, update_observers,
 
 @torch.no_grad()
 def _init_observers(student, loader, observers, device, use_amp, n_batches,
-                    exempt=(), exempt_bits=8, freeze_bn=True):
+                    exempt=(), exempt_bits=8):
     """Seed the EMA observers before training, so epoch 1 does not quantize against an
     arbitrary initial range. Observed at full precision — the ranges describe the
     activations themselves, not any particular bit-width.
-
-    Seeded under the BatchNorm mode training will actually use (see `_bn_batch_stats`).
-    That context also holds momentum at 0: this used to leave it at 0.1, so on a BN-live
-    run the seeding batches moved the running statistics before step 0 and the student no
-    longer started as an exact copy of the teacher.
     """
     student.eval()
-    with _bn_batch_stats(student, freeze_bn):
-        for i, (x, _pos) in enumerate(loader):
-            if i >= n_batches:
-                break
-            x = x.to(device)
-            spec = QuantSpec(w_bits=None, a_bits=None)
-            ctx = _static_quantized_forward([student], spec, calibration=None,
-                                            observers=observers, update_observers=True,
-                                            exempt=exempt, exempt_bits=exempt_bits)
-            if use_amp:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
-                    student(x)
-            else:
-                with ctx:
-                    student(x)
+    for i, (x, _pos) in enumerate(loader):
+        if i >= n_batches:
+            break
+        x = x.to(device)
+        spec = QuantSpec(w_bits=None, a_bits=None)
+        ctx = _static_quantized_forward([student], spec, calibration=None,
+                                        observers=observers, update_observers=True,
+                                        exempt=exempt, exempt_bits=exempt_bits)
+        if use_amp:
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
+                student(x)
+        else:
+            with ctx:
+                student(x)
     ready = sum(1 for o in observers.values() if o.ready)
     print(f"[rsqr] observers seeded on {min(n_batches, i + 1)} batches "
           f"({ready}/{len(observers)} layers)")
 
 
 def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
-                 device, use_amp, freeze_bn, observers, exempt=(), exempt_bits=8,
+                 device, use_amp, observers, exempt=(), exempt_bits=8,
                  accum_steps=1, on_step=None):
     """One epoch. `accum_steps` micro-batches are accumulated into each optimizer step.
 
@@ -269,8 +253,7 @@ def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
     It is the attachment point for the private `_probe` hook of `fit`.
     """
     student.train()
-    if freeze_bn:
-        _freeze_bn(student)
+    _freeze_bn(student)
     n_batches = len(loader)
     total, n = 0.0, 0
     optimizer.zero_grad()
@@ -303,40 +286,9 @@ def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
     return total / max(n, 1)
 
 
-@contextmanager
-def _bn_batch_stats(student, bn_is_frozen):
-    """On a BN-live run, normalise by batch statistics without touching the running buffers.
-
-    Used wherever a no_grad pass must see the function *training* sees: observer seeding
-    (so the ranges describe the network being trained) and validation (so it quantizes
-    against those same ranges -- in eval mode the two diverge, which is what distorted
-    checkpoint selection on Merlin). momentum=0 because train-mode BatchNorm updates its
-    buffers even under no_grad, which would silently fold seeding or validation batches
-    into the student's statistics. A no-op when BatchNorm is frozen or absent.
-
-    This is self-consistency with training, not with deployment: eval-mode BN is what
-    `extract` measures, and `_fp_fidelity` reports that side.
-    """
-    if bn_is_frozen:
-        yield
-        return
-    saved = []
-    for m in student.modules():
-        if isinstance(m, nn.modules.batchnorm._BatchNorm):
-            saved.append((m, m.training, m.momentum))
-            m.train()
-            m.momentum = 0.0
-    try:
-        yield
-    finally:
-        for m, was_training, momentum in saved:
-            m.train(was_training)
-            m.momentum = momentum
-
-
 @torch.no_grad()
 def _validate_epoch(student, loader, configs, teacher_cache, device, use_amp, observers,
-                    exempt=(), exempt_bits=8, bn_is_frozen=True):
+                    exempt=(), exempt_bits=8):
     """Deterministic val: batch i is evaluated at configs[i % len(configs)], giving
     every bit-width equal representation and a stable, reproducible val loss.
 
@@ -345,22 +297,21 @@ def _validate_epoch(student, loader, configs, teacher_cache, device, use_amp, ob
     """
     student.eval()
     total, n = 0.0, 0
-    with _bn_batch_stats(student, bn_is_frozen):
-        for i, (x, pos) in enumerate(loader):
-            x = x.to(device)
-            z_teacher = teacher_cache[pos].to(device)
-            w_bits, a_bits = configs[i % len(configs)]
-            ctx = _quant_ctx(student, w_bits, a_bits, observers, update_observers=False,
-                             exempt=exempt, exempt_bits=exempt_bits)
-            if use_amp:
-                with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
-                    z = student(x)
-                total += _cosine_loss(z.float(), z_teacher).item()
-            else:
-                with ctx:
-                    z = student(x)
-                total += _cosine_loss(z, z_teacher).item()
-            n += 1
+    for i, (x, pos) in enumerate(loader):
+        x = x.to(device)
+        z_teacher = teacher_cache[pos].to(device)
+        w_bits, a_bits = configs[i % len(configs)]
+        ctx = _quant_ctx(student, w_bits, a_bits, observers, update_observers=False,
+                         exempt=exempt, exempt_bits=exempt_bits)
+        if use_amp:
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
+                z = student(x)
+            total += _cosine_loss(z.float(), z_teacher).item()
+        else:
+            with ctx:
+                z = student(x)
+            total += _cosine_loss(z, z_teacher).item()
+        n += 1
     return total / max(n, 1)
 
 
@@ -370,8 +321,8 @@ def _fp_fidelity(student, loader, teacher_cache, device, use_amp):
 
     The validation grid holds only quantized cells, so without this nothing during training
     shows how the student's own function drifts from the teacher. Eval mode, i.e. the
-    function `extract` measures; for frozen or absent BatchNorm that is the training
-    function too. Centred cosine is the one to read on features with a dominant shared
+    function `extract` measures, which with BatchNorm frozen is the training function
+    too. Centred cosine is the one to read on features with a dominant shared
     mean direction (Merlin's distinct scans sit at raw cosine 0.99), where raw cosine stays
     high for a student whose geometry has gone.
     """
@@ -393,7 +344,7 @@ def _fp_fidelity(student, loader, teacher_cache, device, use_amp):
 
 def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cache,
                    batch_size, collate, device, use_amp, observers, exempt, exempt_bits,
-                   bn_is_frozen, total_steps):
+                   total_steps):
     """What the private `_probe` hook of `fit` gets to see (see `fit`'s docstring).
 
     The val inputs are staged on `device` once, by indexing the dataset directly: a
@@ -420,23 +371,21 @@ def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cac
             student.eval()
             zs = []
             try:
-                with _bn_batch_stats(student, bn_is_frozen):
-                    ctx = (nullcontext() if w_bits is None and a_bits is None else
-                           _quant_ctx(student, w_bits, a_bits, observers,
-                                      update_observers=False,
-                                      exempt=exempt, exempt_bits=exempt_bits))
-                    with ctx:
-                        for x in inputs:
-                            if use_amp:
-                                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                                    z = student(x)
-                            else:
+                ctx = (nullcontext() if w_bits is None and a_bits is None else
+                       _quant_ctx(student, w_bits, a_bits, observers,
+                                  update_observers=False,
+                                  exempt=exempt, exempt_bits=exempt_bits))
+                with ctx:
+                    for x in inputs:
+                        if use_amp:
+                            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
                                 z = student(x)
-                            zs.append(z.float().cpu())
+                        else:
+                            z = student(x)
+                        zs.append(z.float().cpu())
             finally:
                 student.train(was_training)
-                if bn_is_frozen:
-                    _freeze_bn(student)
+                _freeze_bn(student)
             return torch.cat(zs)
         return forward
 
@@ -541,7 +490,7 @@ def fit(
     dataset: Dataset,
     *,
     w_bits: Tuple[int, int] = (2, 8),
-    a_bits: Optional[Tuple[int, int]] = (4, 8),
+    a_bits: Tuple[int, int] = (4, 8),
     epochs: int = 15,
     lr: float = 1e-4,
     batch_size: int = 16,
@@ -552,7 +501,6 @@ def fit(
     output_dir: Optional[str] = None,
     device: Optional[torch.device] = None,
     early_stopping: bool = True,
-    freeze_bn: bool = True,
     teacher_cache_path: Optional[str] = None,
     teacher_cache_key: Optional[str] = None,
     seed: int = _SEED,
@@ -567,8 +515,7 @@ def fit(
                     untouched — RSQR trains a deepcopy.
         dataset:    torch Dataset; dataset[i][0] is fed to the model (rest ignored).
         w_bits:     inclusive (min, max) weight bit-width range to sample over.
-        a_bits:     inclusive (min, max) activation bit-width range to sample over, or
-                    None for a weight-only run (activations stay in full precision).
+        a_bits:     inclusive (min, max) activation bit-width range to sample over.
         epochs:     max epochs (early stopping may halt sooner).
         lr:         Adam learning rate.
         batch_size: batch size for RSQR's internal loaders.
@@ -593,27 +540,6 @@ def fit(
                     regardless of when training stops, so an early stop selects a
                     checkpoint at a non-annealed LR, and two runs that stop at different
                     epochs are not directly comparable.
-        freeze_bn:  put every BatchNorm in eval mode for training (the default, and what
-                    every backbone before Merlin used). Set False to train with BatchNorm
-                    live, i.e. normalising by *batch* statistics.
-
-                    This is not a stylistic knob. Train-mode BatchNorm divides each channel
-                    by its own batch std, which makes the network's function exactly
-                    invariant to the scale of every preceding conv weight. Freeze it and
-                    that invariance is gone: the buffers become constants, and because the
-                    cosine loss is itself scale-invariant, the overall-gain direction
-                    becomes a flat direction of the objective that Adam walks freely. On a
-                    shallow CNN this leaks slowly (STL-10 ResNet18, 20 layers, observer
-                    drift x0.85-x3.8 over 50 epochs). On Merlin -- 155 layers, no other
-                    normalisation -- it compounds to overflow: measured x4.8e13 activation
-                    growth and a non-finite feature norm within 150 optimizer steps, while
-                    the loss still read 0.02 because it cannot see scale. `../qit` hit the
-                    same wall and made freezing opt-in for exactly this reason (its
-                    `--freeze_bn` help: "empirically causes divergence on Merlin").
-
-                    Live BatchNorm means the running statistics drift during training, so
-                    the student's own final buffers -- not the teacher's -- are part of what
-                    it learned and must be what is folded for evaluation.
         teacher_cache_path:
                     optional .pt path for the cached teacher features. Written if absent,
                     loaded if present. The cache depends on the teacher, the samples, and
@@ -649,6 +575,9 @@ def fit(
     """
     if accum_steps < 1:
         raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
+    if a_bits is None:
+        raise ValueError("a_bits must be an inclusive (min, max) activation bit-width "
+                         "range; weight-only training is not supported")
     if device is None:
         if torch.cuda.is_available():
             device = torch.device("cuda")
@@ -668,18 +597,7 @@ def fit(
         p.requires_grad_(False)
     student = copy.deepcopy(model).to(device)
 
-    # `freeze_bn` is what the caller asked for; `bn_is_frozen` is what actually happened.
-    # They differ on a model with no BatchNorm at all (a folded T*), where the request is
-    # moot -- worth keeping distinct so results.json does not report a BN-free checkpoint
-    # as having trained with "BatchNorm live".
-    n_bn = sum(1 for m in student.modules()
-               if isinstance(m, nn.modules.batchnorm._BatchNorm))
-    n_frozen = _freeze_bn(student) if freeze_bn else 0
-    bn_is_frozen = n_frozen > 0
-    if n_bn and not bn_is_frozen:
-        print(f"[rsqr] BatchNorm LIVE on {n_bn} layers (freeze_bn=False): batch statistics "
-              f"anchor the activation scale, and the running buffers will drift — fold the "
-              f"student's OWN final buffers for evaluation, never the teacher's.")
+    n_bn = _freeze_bn(student)
 
     # ── seeding: data order reproducible, bit-width draw not ────────────────
     # `random` is left alone on purpose -- see the `seed` docstring.
@@ -737,10 +655,9 @@ def fit(
         _Aligned(dataset, subset_idx, val_pos), batch_size=batch_size, shuffle=False,
         num_workers=_NUM_WORKERS, pin_memory=pin, collate_fn=collate)
 
-    print(f"[rsqr] device={device.type} amp={use_amp} bn_frozen={n_frozen} "
+    print(f"[rsqr] device={device.type} amp={use_amp} bn_frozen={n_bn} "
           f"| n_train={len(train_pos)} n_val={len(val_pos)} "
-          f"| w_bits={tuple(w_bits)} "
-          f"a_bits={'fp (weight-only)' if a_bits is None else tuple(a_bits)} "
+          f"| w_bits={tuple(w_bits)} a_bits={tuple(a_bits)} "
           f"feat_dim={teacher_cache.shape[1]}")
     print(f"[rsqr] early_stopping={early_stopping}")
     if accum_steps > 1:
@@ -751,21 +668,18 @@ def fit(
 
     # One observer per quantizable layer. An activation *range* does not depend on the
     # bit-width, so a single set serves every config the sampler will draw.
-    obs_seed = None
     observers = attach_observers(student)
-    if a_bits is not None:
-        # Seeded from the train loader: it is what the model actually trains on, and it
-        # is the larger of the two, so more of the network is exercised before epoch 1.
-        _init_observers(student, train_loader, observers, device, use_amp,
-                        _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits,
-                        freeze_bn=bn_is_frozen)
-        obs_seed = _observer_summary(observers)
+    # Seeded from the train loader: it is what the model actually trains on, and it is the
+    # larger of the two, so more of the network is exercised before epoch 1.
+    _init_observers(student, train_loader, observers, device, use_amp,
+                    _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits)
+    obs_seed = _observer_summary(observers)
 
     # ── optimizer / scheduler / sampler ─────────────────────────────────────
     optimizer = torch.optim.Adam(student.parameters(), lr=lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max(epochs, 1), eta_min=0)
-    sampler = BitWidthSampler(tuple(w_bits), None if a_bits is None else tuple(a_bits))
+    sampler = BitWidthSampler(tuple(w_bits), tuple(a_bits))
     configs = sampler.configs
 
     # ── training with moving-average early stopping ─────────────────────────
@@ -776,31 +690,28 @@ def fit(
     best_epoch = -1
     no_improve = 0
     loss_curve = []
-    meta = {"w_bits": list(w_bits), "a_bits": None if a_bits is None else list(a_bits), "epochs": epochs, "lr": lr,
+    meta = {"w_bits": list(w_bits), "a_bits": list(a_bits), "epochs": epochs, "lr": lr,
             "batch_size": batch_size, "accum_steps": accum_steps,
             "n_train": len(train_pos), "n_val": len(val_pos),
-            "early_stopping": early_stopping,
-            "freeze_bn": freeze_bn, "bn_is_frozen": bn_is_frozen, "n_bn": n_bn,
+            "early_stopping": early_stopping, "n_bn": n_bn,
             "seed": seed, "teacher_cache_key": cache_key,
             "provenance": provenance(config={
                 "w_bits": list(w_bits),
-                "a_bits": None if a_bits is None else list(a_bits),
+                "a_bits": list(a_bits),
                 "epochs": epochs, "lr": lr,
                 "batch_size": batch_size, "accum_steps": accum_steps,
                 "n_train": n_train, "val_frac": val_frac,
-                "early_stopping": early_stopping,
-                "freeze_bn": freeze_bn},
+                "early_stopping": early_stopping},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
     observer_curve = []
 
     # ── epoch 0: the student before any update ──────────────────────────────
-    # A baseline the curve otherwise lacks, and a plumbing check: with BatchNorm frozen or
-    # absent the student is an exact copy of the teacher, so val_fp_cos_centred must read
-    # 1.0 here. Record-only — kept out of the early-stopping window.
+    # A baseline the curve otherwise lacks, and a plumbing check: the student is an exact
+    # copy of the teacher, so val_fp_cos_centred must read 1.0 here. Record-only — kept out
+    # of the early-stopping window.
     val0 = _validate_epoch(student, val_loader, configs, teacher_cache, device, use_amp,
-                           observers, exempt=exempt, exempt_bits=exempt_bits,
-                           bn_is_frozen=bn_is_frozen)
+                           observers, exempt=exempt, exempt_bits=exempt_bits)
     fid0 = _fp_fidelity(student, val_loader, teacher_cache, device, use_amp)
     loss_curve.append({"epoch": 0, "train_loss": None, "val_loss": val0, **fid0})
     if obs_seed is not None:
@@ -816,8 +727,7 @@ def fit(
         total_steps = epochs * -(-len(train_loader) // accum_steps)
         probe_steps = set(_probe.setup(_probe_context(
             student, dataset, subset_idx, train_pos, val_pos, teacher_cache, batch_size,
-            collate, device, use_amp, observers, exempt, exempt_bits, bn_is_frozen,
-            total_steps)))
+            collate, device, use_amp, observers, exempt, exempt_bits, total_steps)))
         probed = {0}
         _probe(0)
 
@@ -829,13 +739,12 @@ def fit(
 
     for epoch in range(1, epochs + 1):
         train_loss = _train_epoch(student, train_loader, optimizer, sampler,
-                                  teacher_cache, device, use_amp, bn_is_frozen, observers,
+                                  teacher_cache, device, use_amp, observers,
                                   exempt=exempt, exempt_bits=exempt_bits,
                                   accum_steps=accum_steps, on_step=on_step)
         val_loss = _validate_epoch(student, val_loader, configs,
                                    teacher_cache, device, use_amp, observers,
-                                   exempt=exempt, exempt_bits=exempt_bits,
-                                   bn_is_frozen=bn_is_frozen)
+                                   exempt=exempt, exempt_bits=exempt_bits)
         scheduler.step()
         snap = _observer_summary(observers)
         if snap is not None:
@@ -882,8 +791,9 @@ def fit(
                     f"{_OBS_DRIFT_ABORT}x abort threshold. The loss cannot see this: a "
                     f"uniform per-layer gain leaves feature *direction* untouched. On a "
                     f"network with no normalisation this compounds with depth until it "
-                    f"overflows. If this backbone has BatchNorm, freeze_bn=True is the "
-                    f"likely cause — see the freeze_bn docstring.")
+                    f"overflows. If this backbone has BatchNorm, its frozen statistics are "
+                    f"the likely cause: frozen, they no longer anchor the scale of the "
+                    f"weights before them.")
             if grown > _OBS_DRIFT_WARN:
                 print(f"[rsqr] WARNING activation ranges {grown:.3g}x their seeded value "
                       f"— the loss cannot see this. Watch for a runaway.")

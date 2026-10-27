@@ -54,11 +54,7 @@ def main():
     ap.add_argument("--split", required=True, help="ptq_split.json")
     ap.add_argument("--out", required=True)
     ap.add_argument("--w-bits", type=int, nargs=2, default=[4, 8], metavar=("MIN", "MAX"))
-    ap.add_argument("--a-bits", nargs="+", default=["4", "8"], metavar="MIN MAX | fp",
-                    help="activation bit range, or 'fp' for a weight-only run. 'fp' is "
-                         "the same full-precision-activation cell the eval stage spells "
-                         "w<bits>afp, so the student trains under the scope it is scored "
-                         "under.")
+    ap.add_argument("--a-bits", type=int, nargs=2, default=[4, 8], metavar=("MIN", "MAX"))
     ap.add_argument("--epochs", type=int, default=20)
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--batch-size", type=int, default=1)
@@ -69,12 +65,6 @@ def main():
                          "averages over the bit grid rather than following one cell. It "
                          "also divides optimizer steps per epoch by this factor, so raise "
                          "--lr (or --epochs) alongside it.")
-    ap.add_argument("--no-freeze-bn", dest="freeze_bn", action="store_false",
-                    help="Train with BatchNorm live (batch statistics) instead of frozen. "
-                         "Required on Merlin: frozen BatchNorm removes the only anchor on "
-                         "activation scale in a 155-layer CNN, and the scale-invariant "
-                         "cosine loss cannot see the resulting runaway (measured: x4.8e13 "
-                         "in 150 steps, then overflow). No effect on LayerNorm backbones.")
     ap.add_argument("--early-stopping", action="store_true",
                     help="off by default: a fixed budget lets the cosine LR schedule "
                          "complete and keeps students comparable")
@@ -115,22 +105,12 @@ def main():
     if _slurm.handle(args, "train"):
         return
 
-    if [t.lower() for t in args.a_bits] in (["fp"], ["none"]):
-        args.a_bits = None
-    elif len(args.a_bits) == 2:
-        args.a_bits = [int(t) for t in args.a_bits]
-    else:
-        ap.error("--a-bits takes two integers or 'fp'")
-
     probe = None
     if args.decomp:
         from rsqr_eval import decomp
         cells = args.decomp_cells or list(decomp.DEFAULT_CELLS)
-        bits = [decomp.parse_cell(c) for c in cells]
-        # A weight-only run never seeds activation observers, so a cell with activation
-        # bits would silently run its activations in FP and be mislabelled.
-        if args.a_bits is None and any(a is not None for _, a in bits):
-            ap.error("--decomp-cells with activation bits on a weight-only (--a-bits fp) run")
+        for c in cells:                  # a malformed cell fails here, before the load
+            decomp.parse_cell(c)
         os.makedirs(args.out, exist_ok=True)
 
     backbone = models.load(args.model)
@@ -161,8 +141,7 @@ def main():
 
     print(f"[train] model={args.model} | fitting on {len(idx)} scans "
           f"(calib {len(split['calib_names'])} + dev {len(split['dev_names'])} excluded)")
-    a_desc = "fp (weight-only)" if args.a_bits is None else tuple(args.a_bits)
-    print(f"[train] w_bits={tuple(args.w_bits)} a_bits={a_desc} "
+    print(f"[train] w_bits={tuple(args.w_bits)} a_bits={tuple(args.a_bits)} "
           f"epochs={args.epochs} "
           f"eff_batch={args.batch_size * args.accum_steps}")
 
@@ -186,12 +165,11 @@ def main():
     rsqr.fit(
         model, Subset(dataset, idx),
         w_bits=tuple(args.w_bits),
-        a_bits=None if args.a_bits is None else tuple(args.a_bits),
+        a_bits=tuple(args.a_bits),
         epochs=args.epochs, lr=args.lr, batch_size=args.batch_size,
         accum_steps=args.accum_steps,
         n_train=-1, output_dir=args.out,
         early_stopping=args.early_stopping,
-        freeze_bn=args.freeze_bn,
         teacher_cache_path=args.teacher_cache,
         teacher_cache_key=cache_key,
         seed=args.seed,
