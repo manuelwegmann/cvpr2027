@@ -90,6 +90,71 @@ def test_population_and_per_batch_variance_agree():
         assert abs(ratio - 1.0) < 0.05, (name, ratio)
 
 
+def _bn_inputs(m, x):
+    """Each BatchNorm's input on `x` in one forward, i.e. the exact population moments."""
+    acts = {}
+    hs = [bn.register_forward_pre_hook(lambda _m, i, n=n: acts.__setitem__(n, i[0].detach()))
+          for n, bn in (("bn1", m.bn1), ("bn2", m.bn2), ("bn3", m.bn3))]
+    with torch.no_grad():
+        m(x)
+    for h in hs:
+        h.remove()
+    return {n: (a.mean(dim=(0, 2, 3, 4)), a.var(dim=(0, 2, 3, 4), unbiased=False))
+            for n, a in acts.items()}
+
+
+@pytest.mark.parametrize("bs", [1, 4, 16])
+def test_collect_bn_stats_is_the_population_moments_at_any_batch_size(bs):
+    """What T* folds. At batch size 1 a per-batch variance average never sees the spread of
+    the channel means across scans; accumulating raw moments does, so every batch size must
+    give the moments of all scans pooled."""
+    m, x = _model(), _data(n=16)
+    want = _bn_inputs(m, x)
+    got = collect_bn_stats(m, [(x[i:i + bs],) for i in range(0, 16, bs)])
+    for n in want:
+        assert torch.allclose(got[n][0], want[n][0], rtol=1e-4, atol=1e-5), n
+        assert torch.allclose(got[n][1], want[n][1], rtol=1e-4, atol=1e-5), n
+
+
+def test_collect_bn_stats_leaves_buffers_and_modes_alone():
+    """Collecting on a model left in train mode must not let the BatchNorms update their own
+    running statistics (the pretrained values G0 measures against), and must hand each
+    module back in the mode it arrived in."""
+    m, x = _model(), _data(n=8)
+    m.train()
+    m.bn2.eval()
+    before = {n: (b.running_mean.clone(), b.running_var.clone(), b.num_batches_tracked.clone())
+              for n, b in (("bn1", m.bn1), ("bn2", m.bn2), ("bn3", m.bn3))}
+    collect_bn_stats(m, [(x,)])
+    for n, b in (("bn1", m.bn1), ("bn2", m.bn2), ("bn3", m.bn3)):
+        assert torch.equal(b.running_mean, before[n][0]), n
+        assert torch.equal(b.running_var, before[n][1]), n
+        assert torch.equal(b.num_batches_tracked, before[n][2]), n
+    assert m.bn1.training and not m.bn2.training and m.bn3.training
+
+
+def test_collect_bn_stats_reduces_every_axis_but_channels_on_2d_input():
+    """The fixtures above are 3D; the STL-10 ResNet18 is 2D."""
+    torch.manual_seed(0)
+    m = nn.Sequential(nn.Conv2d(3, 5, 3), nn.BatchNorm2d(5)).eval()
+    x = torch.randn(6, 3, 8, 8) * 2 + 1
+    mean, var = collect_bn_stats(m, [(x[:3],), (x[3:],)])["1"]
+    a = m[0](x).detach()
+    assert torch.allclose(mean, a.mean(dim=(0, 2, 3)), atol=1e-5)
+    assert torch.allclose(var, a.var(dim=(0, 2, 3), unbiased=False), atol=1e-4)
+
+
+def test_collect_bn_stats_stops_after_n_batches():
+    m, x = _model(), _data(n=16)
+    batches = [(x[i:i + 4],) for i in range(0, 16, 4)]
+    capped = collect_bn_stats(m, batches, n_batches=2)
+    first_two = collect_bn_stats(m, batches[:2])
+    every = collect_bn_stats(m, batches)
+    for n in first_two:
+        assert torch.equal(capped[n][1], first_two[n][1]), n
+        assert not torch.allclose(capped[n][1], every[n][1]), n
+
+
 def test_g0_fires_where_g2_passes():
     """The Merlin failure in miniature, in the gates' own terms.
 

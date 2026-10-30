@@ -1109,7 +1109,7 @@ def select_policy(model: nn.Module, loader, calib: Calibration,
 
 
 # ---------------------------------------------------------------------------
-# BatchNorm recalibration (evaluation time)
+# BatchNorm statistics (full precision; used by fold_bn to build T*)
 # ---------------------------------------------------------------------------
 
 def bn_modules(model: nn.Module) -> Dict[str, nn.Module]:
@@ -1118,15 +1118,12 @@ def bn_modules(model: nn.Module) -> Dict[str, nn.Module]:
 
 
 @torch.no_grad()
-def collect_bn_stats(model: nn.Module, loader, spec: Optional["QuantSpec"] = None,
-                     calibration: Optional["Calibration"] = None,
-                     device=None, n_batches: int = -1) -> Dict[str, Tuple]:
-    """Re-estimate BatchNorm running statistics on `loader`, under `spec` if given.
+def collect_bn_stats(model: nn.Module, loader, device=None,
+                     n_batches: int = -1) -> Dict[str, Tuple]:
+    """Re-estimate BatchNorm running statistics on `loader`, in full precision.
 
-    Quantizing the conv that feeds a BatchNorm shifts that conv's output mean and variance,
-    and frozen running statistics cannot absorb the shift. Real PTQ practice recalibrates
-    (or folds) BN for exactly this reason, so omitting it would leave the baseline weaker
-    than an honest one — the failure this project already made once with the PTQ scheme.
+    `fold_bn` uses this to recalibrate a model's BatchNorms on the calibration scans before
+    folding them into the preceding convolutions (the Pillar-0 teacher T*).
 
     Statistics are accumulated as per-channel sum / sum-of-squares / count over the whole
     calibration set, NOT by running the layers in train mode. That matters at batch size 1:
@@ -1170,7 +1167,6 @@ def collect_bn_stats(model: nn.Module, loader, spec: Optional["QuantSpec"] = Non
     for name, mod in bns.items():
         handles.append(mod.register_forward_pre_hook(make(name)))
 
-    quantized = spec is not None and (spec.w_bits is not None or spec.a_bits is not None)
     try:
         for i, batch in enumerate(loader):
             if n_batches > 0 and i >= n_batches:
@@ -1178,11 +1174,7 @@ def collect_bn_stats(model: nn.Module, loader, spec: Optional["QuantSpec"] = Non
             x = batch[0] if isinstance(batch, (list, tuple)) else batch
             if device is not None:
                 x = x.to(device)
-            if quantized:
-                with quantized_forward([model], spec, calibration):
-                    model(x)
-            else:
-                model(x)
+            model(x)
     finally:
         for h in handles:
             h.remove()
@@ -1195,33 +1187,6 @@ def collect_bn_stats(model: nn.Module, loader, spec: Optional["QuantSpec"] = Non
         var = (ss / c - mean * mean).clamp(min=0.0)
         out[name] = (mean.cpu(), var.cpu())
     return out
-
-
-@contextmanager
-def bn_stats(model: nn.Module, stats: Optional[Dict[str, Tuple]]):
-    """Temporarily install recalibrated BatchNorm statistics, restoring on exit.
-
-    A context manager rather than an in-place edit so one model can be evaluated under many
-    per-config statistics without the previous config leaking into the next.
-    """
-    if not stats:
-        yield
-        return
-    saved = {}
-    mods = dict(model.named_modules())
-    for name, (mean, var) in stats.items():
-        m = mods.get(name)
-        if m is None or m.running_mean is None:
-            continue
-        saved[name] = (m.running_mean.clone(), m.running_var.clone())
-        m.running_mean.copy_(mean.to(m.running_mean.device))
-        m.running_var.copy_(var.to(m.running_var.device))
-    try:
-        yield
-    finally:
-        for name, (mean, var) in saved.items():
-            mods[name].running_mean.copy_(mean)
-            mods[name].running_var.copy_(var)
 
 
 def attach_observers(model: nn.Module, momentum: float = 0.99,

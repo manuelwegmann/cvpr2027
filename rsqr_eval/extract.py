@@ -39,9 +39,8 @@ from torch.utils.data import DataLoader, Subset
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr._provenance import provenance                                    # noqa: E402
-from rsqr.ptq import (Calibration, QuantSpec, bn_modules, bn_stats,       # noqa: E402
-                      calibrate_many, collect_bn_stats, parse_bits,
-                      quantized_forward, select_policy,
+from rsqr.ptq import (Calibration, QuantSpec, calibrate_many,             # noqa: E402
+                      parse_bits, quantized_forward, select_policy,
                       set_attention_prob_quantizer)
 from rsqr_eval import _slurm, labels as labels_mod, models   # noqa: E402
 from rsqr_eval.splits import (CALIB_SEED, assert_checkpoint_split,  # noqa: E402
@@ -291,12 +290,6 @@ def main():
                          "the holdout instead of cross-validated inside it. Calibration "
                          "and PTQ policy selection always read calib/dev regardless of "
                          "this flag -- it changes only which scans E3 extracts.")
-    ap.add_argument("--recalibrate-bn", action="store_true",
-                    help="re-estimate BatchNorm running statistics on the calibration "
-                         "scans, per (model, config, scheme). Quantizing the conv feeding "
-                         "a BN shifts its output distribution and frozen stats cannot "
-                         "absorb it, so without this the PTQ baseline is weaker than an "
-                         "honest one. No-op for backbones with no BatchNorm (CT-CLIP).")
     ap.add_argument("--skip-selection", action="store_true",
                     help="reuse an existing ptq_selected.json instead of re-searching")
     ap.add_argument("--stop-after-selection", action="store_true",
@@ -503,47 +496,6 @@ def main():
             return QuantSpec(**selected_blob["selected"][f"{mname}::{tag}"]["spec"])
         raise ValueError(scheme)
 
-    # ── BN recalibration (evaluation time only) ───────────────────────────
-    # Applied to teacher and students alike, and to FP as well as quantized cells: if FP
-    # kept stale statistics while quantized cells got fresh ones, part of any "quantization
-    # is harmless" result would really be the BN refresh, which sits directly under the
-    # endpoint. Students trained with frozen pretrained stats meet recalibrated ones here,
-    # a mismatch that runs against them and so cannot manufacture a positive result.
-    bnstats = {}
-    if args.recalibrate_bn:
-        n_bn = {n: len(bn_modules(net)) for n, net in nets.items()}
-        if not any(n_bn.values()):
-            print(f"[extract] --recalibrate-bn requested but no BatchNorm in "
-                  f"{list(nets)} — nothing to do")
-        else:
-            print(f"[extract] recalibrating BatchNorm on "
-                  f"{len(ptq_split['calib_names'])} calib scans "
-                  f"({', '.join(f'{n}:{c}' for n, c in n_bn.items())} layers)")
-            # One loader, iterated once per spec. Building a fresh DataLoader inside the
-            # loop would spawn 6 workers per (model, config) and leave their teardown to
-            # the GC, with a 2.5GB volume in flight in each.
-            bn_loader, _ = make_loader(ptq_split["calib_names"])
-            for mname, model in nets.items():
-                if not n_bn[mname]:
-                    continue
-                for tag, w, a in configs:
-                    for sch in (["fp"] if w is None and a is None else schemes):
-                        spec = (None if w is None and a is None
-                                else spec_for(mname, tag, w, a, sch))
-                        bnstats[(mname, tag, sch)] = collect_bn_stats(
-                            model, bn_loader, spec, calibs[mname], device=device)
-                    print(f"[extract]   {mname:10s} {tag:6s} done")
-            # Persist what was applied. The pretrained statistics stay untouched in the
-            # checkpoint; these are the shadowing values, saved so a run can be audited or
-            # compared against a no-recalibration run without recomputing them.
-            flat = {f"{m}|{t}|{s_}|{ln}|{k}": v.numpy()
-                    for (m, t, s_), d in bnstats.items()
-                    for ln, mv in d.items()
-                    for k, v in (("mean", mv[0]), ("var", mv[1]))}
-            np.savez_compressed(os.path.join(args.out, "bn_stats.npz"), **flat)
-            print(f"[extract] wrote {args.out}/bn_stats.npz "
-                  f"({len(bnstats)} cells x {n_bn[list(nets)[0]]} layers)")
-
     from rsqr.fit import _pbar
     acc = {key: [] for _, _, _, key in cells}
     # Weight clipping ranges are identical on every batch, and the context below is entered
@@ -557,19 +509,17 @@ def main():
             for mname, model in nets.items():
                 for tag, w, a in configs:
                     if w is None and a is None:
-                        with bn_stats(model, bnstats.get((mname, tag, "fp"))):
-                            acc[f"feat_{mname}__{tag}"].append(model(x).float().cpu())
+                        acc[f"feat_{mname}__{tag}"].append(model(x).float().cpu())
                         continue
                     for sch in schemes:
                         key = f"feat_{mname}__{tag}__{sch}"
-                        with bn_stats(model, bnstats.get((mname, tag, sch))):
-                            with quantized_forward([model],
-                                                   spec_for(mname, tag, w, a, sch),
-                                                   calibs[mname],
-                                                   weight_range_cache=wcache,
-                                                   exempt=exempt,
-                                                   exempt_bits=exempt_bits):
-                                f = model(x)
+                        with quantized_forward([model],
+                                               spec_for(mname, tag, w, a, sch),
+                                               calibs[mname],
+                                               weight_range_cache=wcache,
+                                               exempt=exempt,
+                                               exempt_bits=exempt_bits):
+                            f = model(x)
                         acc[key].append(f.float().cpu())
 
     # A backbone that owns its labels (image-classification datasets: the class index is

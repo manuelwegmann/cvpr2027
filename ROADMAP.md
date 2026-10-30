@@ -1,7 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-27: R3-R5 committed (checked in git log); R6 done, awaiting the user's commit; next is R7.**
+move. It is updated after every unit of work. **Last updated: 2026-10-27: R6 committed; R7 done, awaiting the user's commit; next is R8.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -29,8 +29,8 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Next unit: R7** (spec below, under "How a unit is done"). The user commits after each unit.
-3. **Current test baseline: 359 passed, 1 skipped, 0 failed** (after R2). The skip is
+2. **Next unit: R8** (spec below, under "How a unit is done"). The user commits after each unit.
+3. **Current test baseline: 365 passed, 1 skipped, 0 failed** (after R7). The skip is
    `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
    rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -96,12 +96,26 @@ Where the details live:
     function; each catches its planted bug. The table now calls `effective_rank()`
     directly.
 
-  3/3 reviewers OK. 359 passed / 1 skipped (= 359 - 3 deleted + 3 new). *Awaiting
+  3/3 reviewers OK. 359 passed / 1 skipped (= 359 - 3 deleted + 3 new). *Committed.*
+- [x] **R7, evaluation-time BatchNorm recalibration removed:**
+  - `extract --recalibrate-bn` (per-config BN statistics swapped in at extraction, never
+    used by any archive run), the `ptq.bn_stats` swap helper, and the quantized path of
+    `ptq.collect_bn_stats`;
+  - kept: recalibrate-then-fold in `fold_bn` (how T\* is built), `--bn-stats published`
+    (pending C6/A7), gate G3 and its stale help text (open question 11);
+  - fixes after review: `collect_bn_stats` is now the only thing T\* rests on, and its
+    main promise was untested (a per-batch-average estimator, a shifted mean, a 2D input,
+    an ignored `n_batches` and a collection pass that overwrote the pretrained buffers all
+    passed). 6 new tests pin the population moments at batch sizes 1/4/16, buffers and
+    modes left alone, the 2D case and the cap; every planted bug is caught. Stale section
+    header in `ptq.py` renamed.
+
+  3/3 reviewers OK. 365 passed / 1 skipped (= 359 + 6 new, none deleted). *Awaiting
   commit.*
 
 ## In progress
 
-- Nothing is running. R6 is done and awaits the user's commit.
+- Nothing is running. R7 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -110,7 +124,7 @@ Where the details live:
 - [x] R4: BN-live training and the weight-only mode, plus the temporary `analyze_wonly.py` (done 2026-10-27)
 - [x] R5: keyless teacher cache (done 2026-10-27)
 - [x] R6: RankMe statistics (done 2026-10-27)
-- [ ] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (`fold_bn --bn-stats published` stays)
+- [x] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (done 2026-10-27; `fold_bn --bn-stats published` stays)
 - [ ] R8: the `protocol8` condition list
 - [ ] R9: the temporary `embed.py`, `embed_cls.py`, `probe_rank.py`, with their tests trimmed
 - Deferred on purpose:
@@ -354,3 +368,4 @@ commit summary handed over.
 | 2026-10-27 | R3 committed; R4 done (3/3 reviewers; quantization-engaged check added to the accumulation test); awaiting commit |
 | 2026-10-27 | R4 committed; R5 done (3/3 reviewers; key now written before the cache; docstring); awaiting commit |
 | 2026-10-27 | R3 (`d8018c6`), R4 (`93b1cb2`), R5 (`afcec22`) confirmed in git log; R6 done (3/3 reviewers; effective_rank now pinned by formula, centring and table-value tests); awaiting commit |
+| 2026-10-27 | R6 committed; R7 done (3/3 reviewers; `collect_bn_stats` now pinned by 6 tests); awaiting commit |
