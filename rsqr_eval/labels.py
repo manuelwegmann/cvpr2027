@@ -57,10 +57,10 @@ def counts(labels: np.ndarray, condition_names: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# ── frozen condition lists (PROTOCOL.md §4) ────────────────────────────────
+# ── frozen condition list (PROTOCOL.md §4) ────────────────────────────────
 #
-# Inclusion is by label count only. Neither list may be re-derived from AUROC measured on
-# the test scans — that is the whole point of freezing them, and re-selecting per backbone
+# Inclusion is by label count only. The list may not be re-derived from AUROC measured on
+# the test scans — that is the whole point of freezing it, and re-selecting per backbone
 # would quietly reintroduce the selection bias the protocol was written to exclude.
 #
 # PRIMARY: n_pos >= 50 and n_neg >= 50 after masking -1, on the 2500-scan holdout. Carries
@@ -74,21 +74,7 @@ PROTOCOL_15 = [
     "renal_hypodensities",
 ]
 
-# SECONDARY, DESCRIPTIVE: the above with teacher FP AUROC > 0.60, a value measured in prior
-# CT-CLIP runs and frozen by name. It does NOT carry inference — selection is on teacher FP
-# AUROC, which is also the teacher's own baseline in the difference-in-differences, so the
-# estimate is biased upward. Reported because the effect is sharper there and because it
-# continues the earlier analyses.
-#
-# Note these names were frozen from CT-CLIP's teacher. Applying them unchanged to another
-# backbone keeps the two comparable and avoids a fresh selection, but it is NOT a claim that
-# these are the conditions the other backbone happens to have signal on.
-PROTOCOL_8 = [
-    "anasarca", "pleural_effusion", "atelectasis", "hiatal_hernia", "ascites",
-    "renal_cyst", "pancreatic_atrophy", "cardiomegaly",
-]
-
-CONDITION_SETS = {"protocol15": PROTOCOL_15, "protocol8": PROTOCOL_8}
+CONDITION_SETS = {"protocol15": PROTOCOL_15}
 
 
 def resolve_conditions(spec: str) -> List[str]:

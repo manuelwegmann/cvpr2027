@@ -1,7 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-27: R6 committed; R7 done, awaiting the user's commit; next is R8.**
+move. It is updated after every unit of work. **Last updated: 2026-10-30: R7 committed; R8 done, awaiting the user's commit; next is R9.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -29,8 +29,8 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Next unit: R8** (spec below, under "How a unit is done"). The user commits after each unit.
-3. **Current test baseline: 365 passed, 1 skipped, 0 failed** (after R7). The skip is
+2. **Next unit: R9** (spec below, under "How a unit is done"). The user commits after each unit.
+3. **Current test baseline: 367 passed, 1 skipped, 0 failed** (after R8). The skip is
    `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
    rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -110,12 +110,24 @@ Where the details live:
     modes left alone, the 2D case and the cap; every planted bug is caught. Stale section
     header in `ptq.py` renamed.
 
-  3/3 reviewers OK. 365 passed / 1 skipped (= 359 + 6 new, none deleted). *Awaiting
-  commit.*
+  3/3 reviewers OK. 365 passed / 1 skipped (= 359 + 6 new, none deleted). *Committed.*
+- [x] **R8, the `protocol8` condition list removed:**
+  - `PROTOCOL_8` and its `CONDITION_SETS` entry are gone from `labels.py`;
+    `--figure-conditions` now defaults to `protocol15`, so by default figure 1 and its
+    "all 15" companion show the same conditions (whether to drop the duplicate is open
+    question 9); the figure-1 table is labelled "figure conditions";
+  - a command still passing `protocol8` fails before any probing (`--conditions`: unknown
+    condition; `--figure-conditions`: "disjoint");
+  - fixes after review: help text, docstring wrap, `auc8`/`sd8` renamed, and a test that
+    a retired `protocol8` exits before probing. The retargeted "no endpoint on the figure
+    subset" guard was shown to fail on a planted mutant.
+
+  3/3 reviewers OK. 367 passed / 1 skipped (= 365 + 2 new; the PROTOCOL_8 subset test was
+  converted, none deleted). *Awaiting commit.*
 
 ## In progress
 
-- Nothing is running. R7 is done and awaits the user's commit.
+- Nothing is running. R8 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -125,7 +137,7 @@ Where the details live:
 - [x] R5: keyless teacher cache (done 2026-10-27)
 - [x] R6: RankMe statistics (done 2026-10-27)
 - [x] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (done 2026-10-27; `fold_bn --bn-stats published` stays)
-- [ ] R8: the `protocol8` condition list
+- [x] R8: the `protocol8` condition list (done 2026-10-30)
 - [ ] R9: the temporary `embed.py`, `embed_cls.py`, `probe_rank.py`, with their tests trimmed
 - Deferred on purpose:
   - log2 attention probabilities are removed together with the linear-P training build (step 4);
@@ -369,3 +381,4 @@ commit summary handed over.
 | 2026-10-27 | R4 committed; R5 done (3/3 reviewers; key now written before the cache; docstring); awaiting commit |
 | 2026-10-27 | R3 (`d8018c6`), R4 (`93b1cb2`), R5 (`afcec22`) confirmed in git log; R6 done (3/3 reviewers; effective_rank now pinned by formula, centring and table-value tests); awaiting commit |
 | 2026-10-27 | R6 committed; R7 done (3/3 reviewers; `collect_bn_stats` now pinned by 6 tests); awaiting commit |
+| 2026-10-30 | R7 committed; R8 done (3/3 reviewers; retired-name exit test added); awaiting commit |

@@ -15,8 +15,8 @@ configs came to be dropped from a table without a word. Everything they share li
 list of PROTOCOL.md §4, chosen by label count alone. Selection on teacher FP AUROC measured
 on these same scans would make the teacher's baseline and the selection criterion the same
 number, biasing every teacher-vs-student difference upward; `--conditions auto` still does
-it, for diagnostics, and says so. Figure 1 is additionally drawn over the 8-condition
-descriptive subset, with the full 15 alongside as the unbiased reference.
+it, for diagnostics, and says so. `--figure-conditions` can draw figure 1 over a subset
+as well, with the full 15 alongside as the unbiased reference; by default it is the same 15.
 
 Three figures, the same three every job type produces:
 

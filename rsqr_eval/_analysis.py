@@ -262,9 +262,10 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
                  out, agreement_csvs, caption_ptq, label, curves=None):
     """The three figures and the tables behind them. Returns the printable lines.
 
-    Figure 1 is drawn over `figure_conditions` (the descriptive subset) and again over the
+    Figure 1 is drawn over `figure_conditions` (`--figure-conditions`) and again over the
     full `chosen` list, because the second is free from the same probe results and is the
-    unbiased reference the protocol asks to print alongside the selected cut.
+    unbiased reference the protocol asks to print alongside any narrower cut. By default
+    the two lists are the same.
     """
     from rsqr_eval import figures
 
@@ -279,15 +280,15 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
         print(lines[-1])
 
     # ── figure 1: AUROC ────────────────────────────────────────────────
-    auc8 = auc_pivot(df, order, figure_conditions, model_order)
-    emit(f"mean AUROC over {len(figure_conditions)} descriptive conditions ({scheme})",
-         auc8.round(4))
-    sd8 = sd_pivot(curves["figure"], order, model_order) if curves else None
+    auc_fig = auc_pivot(df, order, figure_conditions, model_order)
+    emit(f"mean AUROC over {len(figure_conditions)} figure conditions ({scheme})",
+         auc_fig.round(4))
+    sd_fig = sd_pivot(curves["figure"], order, model_order) if curves else None
     figures.series_lines(
-        auc8, title=f"Probe AUROC under quantization — {label}",
+        auc_fig, title=f"Probe AUROC under quantization — {label}",
         ylabel=f"mean AUROC over {n_cond(len(figure_conditions))}",
         path=os.path.join(out, "fig1_auroc.png"), colors=colors, teacher=teacher,
-        hline=0.5, hline_label="chance", yerr=sd8, caption=caption_ptq + " " + _SD_NOTE)
+        hline=0.5, hline_label="chance", yerr=sd_fig, caption=caption_ptq + " " + _SD_NOTE)
 
     auc_all = auc_pivot(df, order, chosen, model_order)
     emit(f"mean AUROC over all {len(chosen)} primary conditions ({scheme}) "
@@ -339,7 +340,7 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
     # carried one table. Any of the old matrices is a single .pivot() from here, and the
     # long form is what pandas/seaborn want anyway. NaN is meaningful and not padding:
     # DiD is undefined for the teacher and at fp, and drop is undefined at fp.
-    parts = {"auc": auc8, "auc_primary": auc_all, "auc_sd": sd8,
+    parts = {"auc": auc_fig, "auc_primary": auc_all, "auc_sd": sd_fig,
              "drop_from_own_fp": drop, "did": did,
              "fidelity_cos": fid if not fid.empty else None}
     tidy = None
@@ -471,14 +472,16 @@ def add_common_args(ap, *, endpoint, conditions="protocol15"):
                          "the primary estimator). fp and --endpoint-config are always "
                          "included; a config absent from the grid is ignored.")
     ap.add_argument("--conditions", default=conditions,
-                    help="'protocol15' / 'protocol8' (PROTOCOL.md §4), a comma-separated "
+                    help="'protocol15' (PROTOCOL.md §4), a comma-separated "
                          "override, or 'auto' to re-select on teacher FP AUROC. 'auto' "
                          "selects on the same scans the comparison is made on and so biases "
                          "teacher-vs-student upward — the protocol forbids it for the "
                          "primary endpoint, and it exists here for diagnostics only.")
-    ap.add_argument("--figure-conditions", default="protocol8",
-                    help="subset figure 1 is drawn over; the full --conditions set is "
-                         "always drawn alongside as the unbiased reference")
+    ap.add_argument("--figure-conditions", default="protocol15",
+                    help="subset figure 1 is drawn over, intersected with --conditions "
+                         "(default protocol15, i.e. the full default list); the full "
+                         "--conditions set is always drawn alongside as the unbiased "
+                         "reference")
     ap.add_argument("--agreement", action="append", default=None,
                     help="agreement.csv for the fidelity figure. Repeatable. Defaults to "
                          "the one beside each --features file.")
@@ -614,7 +617,7 @@ def stats_section(df, prim, chosen, fig_conditions, args) -> str:
     by inner CV, so it never sees the scores it is judged on) and on the swept `auc`
     (C chosen on the reported scores; descriptive and optimistic). The CI resamples
     conditions, not scans. `fig_conditions` is accepted for the caller's signature and
-    not used: the CT-CLIP-derived descriptive subset is not part of the protocol.
+    not used: a figure subset is not part of the protocol.
     """
     lines = []
     configs = [args.endpoint_config] + sorted(

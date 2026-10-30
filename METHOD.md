@@ -578,7 +578,7 @@ choice (2026-10-20).
 | Keyless teacher cache (legacy seed-42 contract) | C7. |
 | BatchNorm-live training (`rsqr.fit(freeze_bn=False)`, `train --no-freeze-bn`) | Merlin-only remedy; BN is frozen (STL-10) or folded (Pillar-0 T\*) in the new scope. Added 2026-10-21. |
 | Weight-only training mode (`a_bits=None`, `train --a-bits fp`) | Served only the self-distillation control, which E9 leaves out. Added 2026-10-21. |
-| `protocol8` condition subset (still a default in `--figure-conditions`) | Retired in the archive protocol; A5 replaces the frozen lists. |
+| `protocol8` condition subset (was the `--figure-conditions` default; removed in R8, the default is now `protocol15`) | Retired in the archive protocol; A5 replaces the frozen lists. |
 | Frozen-basis transfer (`embed.py`, `embed_cls.py`) and t-SNE, PCA filter, probe diagnostics | Not in the paper's analysis set. |
 | Merlin, CT-CLIP, nnFoundation CNN/ViT adapters and their probes/benchmarks | A1. |
 

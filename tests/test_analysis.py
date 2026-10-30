@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr_eval import _analysis, analyze
-from rsqr_eval.labels import PROTOCOL_8, PROTOCOL_15, resolve_conditions
+from rsqr_eval.labels import PROTOCOL_15, resolve_conditions
 
 CONDS = ["atelectasis", "pleural_effusion"]
 
@@ -48,17 +48,37 @@ def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0):
     return path
 
 
-# ── frozen condition lists ─────────────────────────────────────────────────
+# ── frozen condition list ──────────────────────────────────────────────────
 
-def test_descriptive_list_is_a_subset_of_the_primary_list():
-    assert set(PROTOCOL_8) <= set(PROTOCOL_15)
-    assert len(PROTOCOL_15) == 15 and len(PROTOCOL_8) == 8
+def test_the_primary_list_has_fifteen_distinct_conditions():
+    assert len(PROTOCOL_15) == len(set(PROTOCOL_15)) == 15
 
 
-def test_named_sets_resolve_and_overrides_still_parse():
+def test_named_set_resolves_and_overrides_still_parse():
     assert resolve_conditions("protocol15") == PROTOCOL_15
-    assert resolve_conditions("protocol8") == PROTOCOL_8
     assert resolve_conditions("a, b ,c") == ["a", "b", "c"]
+
+
+def test_figure_one_defaults_to_the_full_condition_list():
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", "f.npz", "--out", "o"])
+    assert args.conditions == args.figure_conditions == "protocol15"
+
+
+def test_a_retired_figure_set_name_exits_before_probing(tmp_path):
+    """An old command still passing `protocol8` must stop, not quietly draw figure 1 over
+    a different set: the name now parses as one unknown condition, which matches nothing."""
+    f = _write_features(tmp_path / "f.npz", {"teacher": GRID, "s": GRID})
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", ",".join(CONDS), "--figure-conditions", "protocol8",
+                          "--repeats", "1", "--folds", "3", "--n-jobs", "1"])
+    with pytest.raises(SystemExit, match="disjoint"):
+        _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER,
+                      label="t", caption_ptq="test")
+    assert not (tmp_path / "rep" / "probe_results.csv").exists()
 
 
 # ── merging feature files ──────────────────────────────────────────────────
@@ -247,9 +267,9 @@ def test_nested_auc_covers_the_protocol_endpoint_configs_by_default(tmp_path):
     for cfg in ("w4a4", "w2a4"):
         assert f"difference-in-differences at {cfg}, ptq_best, nested C, PRIMARY" in summary
         assert f"difference-in-differences at {cfg}, ptq_best, swept C, descriptive" in summary
-    # the CT-CLIP-derived descriptive subset no longer gets an endpoint
+    # the figure-1 subset (--figure-conditions) never gets an endpoint
     assert not [l for l in summary.splitlines()
-                if "difference-in-differences" in l and "descriptive conditions" in l]
+                if "difference-in-differences" in l and "figure conditions" in l]
 
 
 def test_nested_dids_are_computed_from_the_nested_column(tmp_path):
