@@ -1,10 +1,10 @@
 """Marginal distributions of individual feature dimensions, teacher against student.
 
 Every other figure in this pipeline reduces a cell to a geometry statistic -- `agreement.csv`
-(cosine/CKA/var_kept), `spectrum.py` (rho per principal component), `embed.py` (frozen-basis
-AUROC), `tsne.py` (a 2-D map). None of them ever shows the raw quantity: what the numbers in
-one coordinate of the final embedding actually look like, and how quantization moves them.
-That is all this stage does.
+(cosine/CKA/var_kept), `spectrum.py` (rho per principal component), `probe_rank_grid.py`
+(probes on the top-k teacher-FP components). None of them ever shows the raw quantity:
+what the numbers in one coordinate of the final embedding actually look like, and how
+quantization moves them. That is all this stage does.
 
 It is **descriptive and exploratory** -- not in `PROTOCOL.md`, no endpoint, no label. It
 answers "what does the damage look like", not "is it significant".

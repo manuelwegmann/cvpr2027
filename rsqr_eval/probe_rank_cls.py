@@ -4,12 +4,12 @@
         --features runs/stl10/vit_b16_lowbit/grid/features.npz \
         --out runs/stl10/vit_b16_lowbit/report/probe_rank --submit
 
-**EXPLORATORY, not in `PROTOCOL.md`.** The multiclass sibling of `probe_rank` /
-`probe_rank_grid`, and a separate entry point for the same reason `analyze_cls` is separate
-from `analyze`: the CT stages score rare, imbalanced, partly-unlabelled findings one at a
-time by AUROC behind a count rule, and STL-10 is ten mutually exclusive classes, exactly
-balanced and fully labelled, reported as top-1 accuracy. Forcing one through the other's
-machinery answers a question nobody asked.
+**EXPLORATORY, not in `PROTOCOL.md`.** The multiclass sibling of `probe_rank_grid`, and a
+separate entry point for the same reason `analyze_cls` is separate from `analyze`: the CT
+stages score rare, imbalanced, partly-unlabelled findings one at a time by AUROC behind a
+count rule, and STL-10 is ten mutually exclusive classes, exactly balanced and fully
+labelled, reported as top-1 accuracy. Forcing one through the other's machinery answers a
+question nobody asked.
 
 Four things genuinely differ, and each changes a number:
 

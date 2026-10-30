@@ -9,8 +9,7 @@
 #
 #   spectrum          rho_k in the teacher-FP PC basis           report/spectrum/
 #   probe_rank_grid   probes on the top-k teacher-FP PCs, every   report/probe_rank_grid/
-#                     config -- its teacher/fp cell IS probe_rank (tested), so probe_rank
-#                     is not run separately
+#                     config -- its teacher/fp cell is the teacher-alone sweep (tested)
 #   marginals         density panels per config + the summary     report/marginals/
 #                     table seeds_report averages
 #

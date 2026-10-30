@@ -2,8 +2,9 @@
 
 Three properties decide whether the two-line figures mean anything, and each is planted:
 
-  * the teacher-FP cell must reproduce `probe_rank` exactly, which is what makes the two
-    stages one analysis rather than two that happen to agree;
+  * the teacher-FP cell must be exactly the single-representation sweep (`probe_curve` on
+    the teacher's own standardized basis), which is what lets its numbers be quoted as the
+    teacher's curve rather than as one more cell;
   * the REFERENCE cell must meet its own anchor at k=D -- and cells carrying different
     per-dimension spreads must not be expected to, because rotation invariance survives the
     rotation but not two different scalings;
@@ -15,8 +16,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from rsqr_eval import figures, probe_rank, probing
-from rsqr_eval._probe_rank import PCA, RAW, endpoint_gap, standardize
+from rsqr_eval import figures, probing, spectrum
+from rsqr_eval._probe_rank import (PCA, RAW, cumulative_variance, endpoint_gap, probe_curve,
+                                   standardize)
 from rsqr_eval.probe_rank_grid import (BY, claim, denominator, draw_pair,
                                        floor_series, select_cells, summarize,
                                        sweep_grid, usable_conditions)
@@ -56,20 +58,26 @@ def two_model_payload(seed=0):
 
 # ── the two stages are one analysis ────────────────────────────────────────
 
-def test_teacher_fp_cell_reproduces_the_single_cell_stage():
-    """`probe_rank_grid`'s teacher/fp rows must equal `probe_rank`'s, exactly.
+def test_teacher_fp_cell_reproduces_the_single_cell_sweep():
+    """`probe_rank_grid`'s teacher/fp rows must equal the single-representation sweep.
 
-    Both build the basis from the teacher's own standardized matrix, so this is an identity
-    rather than an approximation -- and it is what lets a number from one stage be quoted
-    beside a number from the other.
+    That sweep is `probe_curve` on the teacher's own standardized basis, with the analyze
+    stage's fold seed. The grid builds its fixed map from the same matrix, so this is an
+    identity rather than an approximation.
     """
     d, y = two_model_payload()
-    names, conds, ks = ["planted"], ["planted"], [5, 40]
-    kw = dict(folds=5, repeats=1, seed=0, n_jobs=1)
-
+    ks = [5, 40]
     cells = [dict(model="teacher", config="fp", scheme="fp", key="feat_teacher__fp")]
-    grid, _ = sweep_grid(d, cells, conds, ks, teacher="teacher", **kw)
-    single, _ = probe_rank.sweep(d["feat_teacher__fp"], d["labels"], names, conds, ks, **kw)
+    grid, _ = sweep_grid(d, cells, ["planted"], ks, teacher="teacher",
+                         folds=5, repeats=1, seed=0, n_jobs=1)
+
+    X = d["feat_teacher__fp"]
+    B = standardize(X)
+    Vt, eigenvalues = spectrum.reference_basis(B)
+    folds = probing.folds_for(y, 5, 1, 0 + 1000 * 0)
+    single = pd.DataFrame(probe_curve(spectrum.project(B, Vt), X, y, folds, ks,
+                                      cumulative_variance(eigenvalues),
+                                      {"condition": "planted"}, 1))
 
     g = grid.sort_values(["probe", "k"]).auc.to_numpy()
     s = single.sort_values(["probe", "k"]).auc.to_numpy()
@@ -130,7 +138,6 @@ def test_the_anchor_and_the_projection_are_different_estimators_off_the_referenc
 def test_a_cell_is_projected_through_the_teachers_map_not_its_own():
     """The whole point: one basis for every cell. A student's projection must use the
     teacher's spreads and components, so it does NOT equal its own PCA."""
-    from rsqr_eval import spectrum
     d, y = two_model_payload()
     T, S = d["feat_teacher__fp"], d["feat_s1__w4a4__ptq_best"]
 
@@ -191,6 +198,24 @@ def test_retention_uses_the_teacher_fp_denominator_for_every_model():
 def test_denominator_is_the_teacher_fp_anchor_row():
     ref = denominator(_grid_frame(), "teacher")
     assert ref["a"] == pytest.approx(0.80)
+
+
+def test_retention_anchors_on_the_raw_probe_not_the_teachers_largest_k():
+    """Anchoring on the teacher's k=D projection would let a pathological endpoint define
+    100%. With a deliberately worse teacher/fp k=D row present, the denominator must still
+    be the unprojected probe, and making that row worse still must not move retention."""
+    df = pd.concat([_grid_frame(), pd.DataFrame([dict(
+        condition="a", model="teacher", config="fp", probe=PCA, k=40, auc=0.60,
+        cum_var=1.0, best_C=1.0)])], ignore_index=True)
+    assert denominator(df, "teacher")["a"] == pytest.approx(0.80)
+
+    before = summarize(df, "teacher").set_index(["model", "config", "k"]).ret_mean
+    worse = df.copy()
+    worse.loc[(worse.config == "fp") & (worse.probe == PCA), "auc"] = 0.52
+    after = summarize(worse, "teacher").set_index(["model", "config", "k"]).ret_mean
+    key = ("s1", "w4a4", 10)
+    assert before[key] == pytest.approx((0.75 - 0.5) / (0.80 - 0.5))
+    assert after[key] == pytest.approx(before[key])
 
 
 def test_denominator_refuses_when_the_reference_is_absent():
@@ -334,7 +359,7 @@ def test_endpoint_tolerance_still_fires_on_the_reference_cell():
 
 
 def test_unscoped_diagnostics_are_unchanged_for_the_single_cell_stage():
-    """`probe_rank` passes no `check`, so its behaviour must be exactly as before."""
+    """With no `check`, the note covers every cell, exactly as before scoping existed."""
     from rsqr_eval._probe_rank import diagnostics_note
     df = _gap_frame(ref_gap=0.20, other_gap=0.002)
     note = diagnostics_note(df, BY)

@@ -65,25 +65,15 @@ RESOURCES: Dict[str, Dict[str, str]] = {
     # dataloader still holds 2.49GB volumes, so train-sized memory.
     "fold_bn": {"gres": "gpu:a100:1", "mem": "128G", "cpus-per-task": "6",
                 "time": "06:00:00", "exclude": NO_BF16},
-    # CPU only, reads features.npz. The cost is the cross-fitted probe basis: one fit per
-    # (condition, fold) on the reference cell, which parallelizes inside sklearn.
-    "embed": {"mem": "48G", "cpus-per-task": "16", "time": "06:00:00"},
     # CPU only, reads features.npz. One Barnes-Hut t-SNE per cell, single-threaded and ~8s
     # at 2500 scans, so a full grid is minutes; this exists so --submit works, not because
     # the job needs a node.
     "tsne": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
     # CPU only: one full SVD of the reference cell plus per-cell projections. Cheap.
     "spectrum": {"mem": "48G", "cpus-per-task": "8", "time": "02:00:00"},
-    # CPU only, the multiclass sibling of "embed". No t-SNE, so no single-threaded tail;
-    # the cost is the C-search on the reference cell, which is one multinomial fit per
-    # (C, inner fold) and parallelizes inside sklearn.
-    "embed_cls": {"mem": "48G", "cpus-per-task": "16", "time": "06:00:00"},
     # CPU only, reads features.npz. One SVD of the teacher-FP cell, then one probe per
-    # (condition, rank) -- the analyze stage's estimator over a k grid instead of a cell
-    # grid, so it wants analyze-shaped cores rather than analyze-shaped walltime.
-    "probe_rank": {"mem": "32G", "cpus-per-task": "32", "time": "04:00:00"},
-    # The same work over a grid of cells read through one fixed basis: ~18 cells against
-    # probe_rank's 1, so ~18x the probes (2160 vs 120) and correspondingly more walltime.
+    # (cell, condition, rank) -- the analyze stage's estimator over a k grid: ~18 cells,
+    # so ~18x the probes of the teacher alone (2160 vs 120) and the walltime to match.
     # Memory is a few float64 copies of one [N, D] cell at a time, not the whole grid.
     "probe_rank_grid": {"mem": "48G", "cpus-per-task": "32", "time": "08:00:00"},
     # The multiclass sibling. Far heavier per fit than the CT stages despite fewer cells:

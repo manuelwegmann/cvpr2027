@@ -4,10 +4,10 @@
         --features runs/pillar0_paper/grid_all/features.npz \
         --out runs/pillar0_paper/grid_all/report/probe_rank_grid --submit
 
-**EXPLORATORY, not in `PROTOCOL.md`.** The companion to `probe_rank`, which established on
-the teacher alone that k=10 components recover 94.8% of the full-feature probe on 29.1% of
-the variance. That is what licenses reading a small leading subspace at all; this stage
-reads every quantized cell through exactly that subspace.
+**EXPLORATORY, not in `PROTOCOL.md`.** On the teacher alone (its teacher/fp cell, run on the
+pilot) k=10 components recover 94.8% of the full-feature probe on 29.1% of the variance.
+That is what licenses reading a small leading subspace at all; this stage reads every
+quantized cell through exactly that subspace.
 
 **One basis for every cell: the teacher's full-precision top-k.** The whole transform --
 divide by the teacher-FP per-dimension spreads, then project onto the teacher-FP components
@@ -15,12 +15,11 @@ divide by the teacher-FP per-dimension spreads, then project onto the teacher-FP
 the teacher and for a student and the two are commensurable. It is also the basis
 `spectrum.py`'s rho@k is defined in, so this arm and the geometry arm finally speak about the
 same space. Because there is one basis there is exactly one variance curve, and each figure
-is `probe_rank`'s figure with a second probe line added.
+is the teacher's curve with a second probe line added.
 
 **What this measures, which the project does not otherwise have:**
 
   `analyze.py`      refit probe, full space   -> does the information exist ANYWHERE?
-  `embed.py`        frozen probe direction    -> are the COORDINATES unchanged?
   here              fixed basis, refit probe  -> is the information still in this SUBSPACE?
 
 Note it is insensitive to rotation *within* the top-k subspace: a cell that scrambles its
@@ -48,8 +47,9 @@ description of how far each cell's own coordinates have drifted from the teacher
 than as a fault. To restore a grid-wide check, give every cell a second anchor probed through
 the SAME fixed scaling -- ~12% more compute, and then the identity is exact everywhere.
 
-`teacher/fp` is always included. It supplies the retention denominator, and its rows must
-reproduce `probe_rank.csv` exactly -- a free cross-check between the two stages.
+`teacher/fp` is always included. It supplies the retention denominator, and its rows are
+exactly the single-representation sweep (`_probe_rank.probe_curve` on the teacher's own
+standardized basis; tested).
 
 **Per student, never pooled.** CLAUDE.md records that `s_lr3e-5` is the best of the five on
 rho@10 and that `s_lr3e-6` disagrees with the ranking at 2 bits, so a pooled number lets one
@@ -92,8 +92,8 @@ def select_cells(payload, models: Sequence[str], configs: Sequence[str], scheme:
                  teacher: str, floor_models: Sequence[str] = ()) -> List[Dict]:
     """The cells to probe, in the order the extract stage was given its --ckpt flags.
 
-    `teacher/fp` is forced in: it is the retention denominator and the cross-check against
-    `probe_rank`. Full-precision cells carry scheme `fp`, so they are matched on config
+    `teacher/fp` is forced in: it is the retention denominator and the single-representation
+    reference. Full-precision cells carry scheme `fp`, so they are matched on config
     rather than on `--scheme`.
     """
     forced = [teacher, *floor_models]
@@ -297,7 +297,7 @@ def _draw(s, teacher, student, config, path, caption, *, col, left, right, title
 
 
 def draw_pair(s, teacher, student, config, out, head, note, floor=None):
-    """Both figures for one (config, student), the same axes `probe_rank` uses.
+    """Both figures for one (config, student), on `_probe_rank.twin_axes`.
 
     `floor` is the retention denominator's lower end, averaged over conditions -- the
     untrained control's unprojected probe, or `None` for chance. It does two things, and
@@ -380,7 +380,7 @@ def main(argv=None):
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
     ap.add_argument("--seed", type=int, default=0,
-                    help="must match probe_rank and the analyze stage")
+                    help="must match the analyze stage")
     ap.add_argument("--n-jobs", type=int, default=0, help="0 = the allocated cores")
     ap.add_argument("--figures-only", action="store_true")
     _slurm.add_argument(ap)

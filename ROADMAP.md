@@ -1,7 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-30: R7 committed; R8 done, awaiting the user's commit; next is R9.**
+move. It is updated after every unit of work. **Last updated: 2026-10-30: R8 committed; R9 done, awaiting the user's commit. Step 3 (removals) is complete.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -29,8 +29,11 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Next unit: R9** (spec below, under "How a unit is done"). The user commits after each unit.
-3. **Current test baseline: 367 passed, 1 skipped, 0 failed** (after R8). The skip is
+2. **Step 3 is complete once R9 is committed.** Next, in order: the flaky-test fix (a small
+   unit, see `PORTING.md` leftovers), then step 4 (the METHOD changes, below). Settle each
+   open question in `METHOD.md` before the step-4 unit that needs it. The user commits
+   after each unit.
+3. **Current test baseline: 351 passed, 1 skipped, 0 failed** (after R9). The skip is
    `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
    rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -123,11 +126,27 @@ Where the details live:
     subset" guard was shown to fail on a planted mutant.
 
   3/3 reviewers OK. 367 passed / 1 skipped (= 365 + 2 new; the PROTOCOL_8 subset test was
-  converted, none deleted). *Awaiting commit.*
+  converted, none deleted). *Committed.*
+- [x] **R9, the temporary `embed.py`, `embed_cls.py`, `probe_rank.py` deleted:**
+  - with their `_slurm.py` entries and the now-dead `figures.transfer_panels`; docstrings
+    that described them reworded (`probe_rank_grid`, `_probe_rank`, `probe_rank_cls`,
+    `figures`, `marginals`, `examples/pillar0_seeds_report.sh`);
+  - kept: `_probe_rank` (shared), `probe_rank_grid`, `probe_rank_cls`, `spectrum`;
+  - tests: `test_frozen_transfer.py` keeps only its 3 `spectrum.summarize` (rho@10) tests;
+    the `embed --controls` test is gone; `test_probe_rank.py` now tests only the shared
+    helpers, with the estimator, fold-seed and planted-rank tests moved onto
+    `probe_curve`/`sweep_grid` and the axis tests onto `twin_axes`; the grid's
+    "teacher/fp = single-cell sweep" test is re-expressed against `probe_curve`;
+  - fix after review: a planted "anchor on the teacher's largest k" denominator passed every
+    grid test (the guard lived only in the deleted single-cell file), so a grid test now
+    pins the anchor to the unprojected probe and catches it.
+
+  3/3 reviewers OK. 351 passed / 1 skipped (= 367 - 17 deleted + 1 new). *Awaiting
+  commit.*
 
 ## In progress
 
-- Nothing is running. R8 is done and awaits the user's commit.
+- Nothing is running. R9 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -138,7 +157,7 @@ Where the details live:
 - [x] R6: RankMe statistics (done 2026-10-27)
 - [x] R7: `extract --recalibrate-bn` and `ptq.bn_stats` (done 2026-10-27; `fold_bn --bn-stats published` stays)
 - [x] R8: the `protocol8` condition list (done 2026-10-30)
-- [ ] R9: the temporary `embed.py`, `embed_cls.py`, `probe_rank.py`, with their tests trimmed
+- [x] R9: the temporary `embed.py`, `embed_cls.py`, `probe_rank.py`, with their tests trimmed (done 2026-10-30)
 - Deferred on purpose:
   - log2 attention probabilities are removed together with the linear-P training build (step 4);
   - `ctclip.py` is removed together with the own Merlin index (step 5).
@@ -382,3 +401,4 @@ commit summary handed over.
 | 2026-10-27 | R3 (`d8018c6`), R4 (`93b1cb2`), R5 (`afcec22`) confirmed in git log; R6 done (3/3 reviewers; effective_rank now pinned by formula, centring and table-value tests); awaiting commit |
 | 2026-10-27 | R6 committed; R7 done (3/3 reviewers; `collect_bn_stats` now pinned by 6 tests); awaiting commit |
 | 2026-10-30 | R7 committed; R8 done (3/3 reviewers; retired-name exit test added); awaiting commit |
+| 2026-10-30 | R8 committed; R9 done (3/3 reviewers; grid retention-anchor test added); step 3 complete; awaiting commit |

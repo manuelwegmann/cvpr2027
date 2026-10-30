@@ -1,13 +1,14 @@
 """Shared machinery behind the rank-probe entry points.
 
-There is one entry point per question -- `probe_rank` for a single representation,
-`probe_rank_grid` for a grid of cells read through one fixed basis -- because their loops
-genuinely differ in which cells get visited, and this repo's history says that is exactly
-when a single script branching on everything starts dropping columns from tables without a
-word (`_analysis.py` exists for the same reason). What does NOT differ lives here.
+There is one entry point per kind of label -- `probe_rank_grid` for the CT conditions
+(AUROC), `probe_rank_cls` for balanced multiclass benchmarks (top-1) -- because their loops
+genuinely differ, and this repo's history says that is exactly when a single script
+branching on everything starts dropping columns from tables without a word (`_analysis.py`
+exists for the same reason). What does NOT differ lives here.
 
 The two findings the whole analysis rests on are enforced by `probe_curve`, which is the one
-place either estimator is chosen:
+place the CT grid chooses either estimator (`probe_rank_cls` makes the same choice in its
+own accuracy job):
 
   * **projections go through `probing.unscaled`.** `probing.pipeline` standardizes its input,
     which on PCA coordinates whitens them -- a component holding 1e-6 of the leading
@@ -114,9 +115,9 @@ def probe_curve(P, X, y, fold_sets, ks: Sequence[int], cum_var: np.ndarray,
 
     `P` is already projected and already masked -- each k is a column slice, so the SVD and
     the matmul are paid once by the caller rather than once per k. `X` is the same rows
-    unprojected, for the anchor. `tag` is merged into every row, so the single-cell caller
-    passes `{"condition": c}` and the grid caller adds `model`/`config` without this
-    function changing.
+    unprojected, for the anchor. `tag` is merged into every row: the grid caller passes
+    `condition`/`model`/`config`/`scheme`, and a single representation needs only
+    `{"condition": c}`, without this function changing.
     """
     jobs = [delayed(_cell)(P[:, :k], y, fold_sets, probing.unscaled,
                            dict(tag, probe=PCA, k=int(k), n_dims=int(k),

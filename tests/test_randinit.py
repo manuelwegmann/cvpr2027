@@ -17,7 +17,7 @@ import torch.nn as nn
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rsqr_eval import embed, merge_features
+from rsqr_eval import merge_features
 from rsqr_eval.extract import parse_random, randomize
 
 
@@ -174,39 +174,3 @@ def test_merge_refuses_a_duplicate_cell_unless_told_to_overwrite(tmp_path):
         merge_features.merge([str(a), str(b)])
     out = merge_features.merge([str(a), str(b)], allow_overwrite=True)
     assert np.array_equal(out["feat_teacher__fp"], np.load(b)["feat_teacher__fp"])
-
-
-# ── embed --controls ───────────────────────────────────────────────────────
-
-def _labelled_features(path, n=200, d=12, seed=0):
-    """One condition with real, learnable structure in the teacher-FP cell."""
-    rng = np.random.default_rng(seed)
-    y = np.array([1, 0] * (n // 2))
-    X = rng.normal(size=(n, d)) + y[:, None] * 1.5
-    payload = {"names": np.array([f"scan{i}" for i in range(n)]),
-               "labels": y.astype(np.float32)[:, None],
-               "label_names": np.array(["cond"]),
-               "feat_teacher__fp": X.astype(np.float32),
-               "cells": np.array(["teacher|fp|fp|feat_teacher__fp"]),
-               "models": np.array(["teacher"]), "configs": np.array(["fp"]),
-               "schemes": np.array([])}
-    np.savez_compressed(path, **payload)
-    return path
-
-
-def test_controls_land_where_their_construction_says_they_must(tmp_path):
-    """The floors are only useful if they behave as constructed, so assert that rather
-    than trusting the labels: a rotation is lossless (refit intact, frozen at chance) and
-    a shuffle carries nothing (both at chance)."""
-    import pandas as pd
-    feats = _labelled_features(tmp_path / "f.npz")
-    out = tmp_path / "embed"
-    embed.main(["--features", str(feats), "--out", str(out),
-                "--conditions", "cond", "--controls", "all", "--min-per-class", "10"])
-    df = pd.read_csv(out / "frozen_basis_auc.csv").set_index("model")
-
-    assert df.loc["teacher", "auc_frozen"] > 0.8
-    # A rotation destroys the shared basis and nothing else.
-    assert df.loc["ctrl_rotation", "auc_frozen"] < 0.65
-    for name in ("ctrl_gaussian", "ctrl_shuffle"):
-        assert 0.35 < df.loc[name, "auc_frozen"] < 0.65

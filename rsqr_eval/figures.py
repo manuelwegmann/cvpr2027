@@ -35,8 +35,8 @@ MARKERS = ["o", "s", "^", "D", "v", "P"]
 # Grouped by activation bits (fp > 8 > 6 > 4 > 3 > 2), then weight bits within each group,
 # which is how degradation actually orders on these towers. It is ONLY an ordering: callers
 # append anything unlisted rather than dropping it, so an unknown config is mis-placed but
-# never silently lost. `embed.py` and `spectrum.py` predate this and keep identical local
-# copies; new code should use this one.
+# never silently lost. `spectrum.py` predates this and keeps an identical local copy; new
+# code should use this one.
 CONFIG_ORDER = ["fp",
                 "w8afp", "w4afp", "w2afp",
                 "w8a8", "w4a8", "w2a8",
@@ -413,69 +413,4 @@ def scatter_panels_classes(coords, rows, cols, y, class_names, *, title, path,
     fig.suptitle(title, color=INK, fontsize=12, x=0.01, ha="left", y=1 - 0.15 / h)
     fig.tight_layout(rect=(0, 0, 1, 1 - (0.42 + legend_h) / h))
     fig.savefig(path, dpi=160, facecolor=SURFACE)
-    plt.close(fig)
-
-
-def transfer_panels(frozen, refit, sd, order, reference, ylabel, path,
-                    show_refit_line=True, show_err=True):
-    """Frozen beside refit, and the gap between them.
-
-    The gap is the actual measurement. `frozen` alone conflates two things -- a cell can
-    score badly because its class information is gone, or because the information is intact
-    and the geometry moved under it -- and only the comparison against a probe REFIT on the
-    same cell separates them. So the left panel carries both (solid = transferred, dashed =
-    refit) and the right panel carries `refit - frozen` on its own axis, which is where the
-    teacher-vs-student difference actually shows up: a model whose geometry survived
-    quantization has the two curves on top of each other and a flat gap near zero.
-
-    `show_refit_line` / `show_err` strip the dashed refit overlay and the fold-SD error bars
-    from the LEFT panel only, for slides where the frozen curves alone are the point. The
-    right panel is unaffected -- it *is* the gap, so it needs `refit` either way. Both
-    default to the full figure, so the pipeline's own output is unchanged.
-    """
-    models = list(frozen.index)
-    colors = assign_colors(models, reference)
-    x = np.arange(len(order))
-    fig, (axL, axR) = plt.subplots(1, 2, figsize=(13.0, 5.0))
-    fig.patch.set_facecolor(SURFACE)
-
-    for ax in (axL, axR):
-        ax.set_facecolor(SURFACE)
-        for sp in ("top", "right"):
-            ax.spines[sp].set_visible(False)
-        for sp in ("left", "bottom"):
-            ax.spines[sp].set_color(GRID)
-        ax.tick_params(colors=INK_MUTED, labelsize=8)
-        ax.grid(True, color=GRID, lw=0.6, alpha=0.7)
-        ax.set_xticks(x)
-        ax.set_xticklabels(order)
-        ax.set_xlim(-0.35, len(order) - 0.65)
-
-    for m in models:
-        c, is_t = colors[m], (m == reference)
-        e = sd.loc[m].to_numpy(float) if (show_err and m in sd.index) else None
-        axL.errorbar(x, frozen.loc[m].to_numpy(float), yerr=e, color=c, lw=2.0, ls="-",
-                     marker="o", markersize=4.5, markerfacecolor=SURFACE if is_t else c,
-                     elinewidth=1.0, capsize=3, label=m, zorder=3)
-        if refit is not None and m in refit.index:
-            if show_refit_line:
-                axL.plot(x, refit.loc[m].to_numpy(float), color=c, lw=1.2,
-                         ls=(0, (2, 2)), alpha=0.85, zorder=2)
-            axR.plot(x, (refit.loc[m] - frozen.loc[m]).to_numpy(float), color=c, lw=2.0,
-                     ls="-", marker="o", markersize=4.5,
-                     markerfacecolor=SURFACE if is_t else c, label=m, zorder=3)
-
-    axL.set_title("Probe transferred (solid) vs refit (dotted)" if show_refit_line
-                  else "Probe transferred from the reference basis", fontsize=11,
-                  color=INK)
-    axL.set_ylabel(ylabel, fontsize=9, color=INK_2)
-    leg = axL.legend(fontsize=8, loc="lower left", framealpha=1.0,
-                     facecolor=SURFACE, edgecolor="none")
-    leg.set_zorder(5)
-
-    axR.set_title("Refit - Transferred", fontsize=11, color=INK)
-    axR.set_ylabel(f"{ylabel} recovered by refitting", fontsize=9, color=INK_2)
-
-    fig.tight_layout()
-    fig.savefig(path, facecolor=SURFACE, bbox_inches="tight")
     plt.close(fig)

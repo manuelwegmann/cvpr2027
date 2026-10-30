@@ -1,15 +1,16 @@
-"""The rank sweep: does the curve mean what the module claims it means.
+"""The shared rank-sweep machinery (`_probe_rank`): does the curve mean what it claims.
 
-Four properties carry the whole reading of the figures, and each is cheap to plant:
+Three properties carry the whole reading of the figures, and each is cheap to plant:
 
   * the k=D endpoint must reproduce an unrotated probe, which is what stops the far end of
     the curve being an artifact of the estimator rather than a statement about rank;
-  * retention must be anchored on a probe of the unprojected features, so a pathological
-    endpoint cannot define 100%;
   * the two estimators must not be swapped -- projections unscaled, anchor through the
-    published pipeline;
-  * the retention figure's two axes must carry one identical scale, so the gap between the
-    curves is arithmetic rather than authored.
+    published pipeline, on the unprojected features;
+  * the twin axes are pinned to their full ranges, so the gap between the curves is not
+    an authored quantity.
+
+What retention is measured against is the grid stage's business and is tested there
+(`tests/test_probe_rank_grid.py`).
 
 The first failed in development. Standardizing PC coordinates whitens them, and the sweep
 read 0.543 at k=1152 against 0.800 unrotated on real Pillar-0 features -- a clean-looking
@@ -20,10 +21,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from rsqr_eval import figures, probing, spectrum
-from rsqr_eval.probe_rank import (PCA, RAW, anchor_auc, claim, cumulative_variance,
-                                  draw_auroc, draw_retention, endpoint_gap, parse_ks,
-                                  pin_rate, standardize, summary, sweep)
+from rsqr_eval import probing, spectrum
+from rsqr_eval._probe_rank import (AUROC_LEFT, AUROC_RIGHT, PCA, RAW, cumulative_variance,
+                                   parse_ks, pin_rate, probe_curve, standardize, twin_axes)
+from rsqr_eval.probe_rank_grid import sweep_grid
 
 
 def planted(n=600, d=60, rank=3, noise=0.4, seed=0):
@@ -42,9 +43,13 @@ def planted(n=600, d=60, rank=3, noise=0.4, seed=0):
     return latent @ Q.T, y
 
 
-def one_condition(X, y, name="planted"):
-    """`(labels matrix, names)` for a single fully-labelled condition."""
-    return y.astype(np.float32).reshape(-1, 1), [name]
+def teacher_only(X, labels, names):
+    """A features payload holding one teacher/fp cell, as `sweep_grid` reads it."""
+    return {"labels": labels, "label_names": np.array(names),
+            "feat_teacher__fp": X}
+
+
+TEACHER_FP = [dict(model="teacher", config="fp", scheme="fp", key="feat_teacher__fp")]
 
 
 # ── the endpoint identity ──────────────────────────────────────────────────
@@ -83,14 +88,6 @@ def test_whitening_the_tail_is_what_breaks_the_endpoint():
     assert unscaled["auc"] > whitened["auc"] + 0.20
 
 
-def test_endpoint_gap_is_small_through_the_module():
-    """The runtime correctness check, end to end through `sweep`."""
-    X, y = planted(n=400, d=40)
-    labels, names = one_condition(X, y)
-    df, _ = sweep(X, labels, names, names, [5, 40], folds=5, repeats=1, seed=0, n_jobs=1)
-    assert endpoint_gap(df) < 0.01
-
-
 # ── the two estimators, and that they are not swapped ──────────────────────
 
 def test_projections_are_unscaled_and_the_anchor_is_not():
@@ -99,20 +96,20 @@ def test_projections_are_unscaled_and_the_anchor_is_not():
     rng = np.random.default_rng(3)
     X, y = planted(n=400, d=40)
     X = X * rng.uniform(0.01, 100.0, size=X.shape[1])       # wreck the per-dim scales
-    labels, names = one_condition(X, y)
     D = X.shape[1]
-
-    df, _ = sweep(X, labels, names, names, [D], folds=5, repeats=1, seed=0, n_jobs=1)
     folds = probing.folds_for(y, 5, 1, 0)
+    B = standardize(X)
+    Vt, eigenvalues = spectrum.reference_basis(B)
+    P = spectrum.project(B, Vt)
+
+    df = pd.DataFrame(probe_curve(P, X, y, folds, [D], cumulative_variance(eigenvalues),
+                                  {"condition": "planted"}, 1))
 
     want_raw, _ = probing.evaluate_cell(X, y, folds, estimator=probing.pipeline)
     got_raw = df[df.probe == RAW].auc.iloc[0]
     assert got_raw == pytest.approx(want_raw["auc"], abs=1e-12)
 
-    B = standardize(X)
-    Vt, _ = spectrum.reference_basis(B)
-    want_pca, _ = probing.evaluate_cell(spectrum.project(B, Vt), y, folds,
-                                        estimator=probing.unscaled)
+    want_pca, _ = probing.evaluate_cell(P, y, folds, estimator=probing.unscaled)
     got_pca = df[(df.probe == PCA) & (df.k == D)].auc.iloc[0]
     assert got_pca == pytest.approx(want_pca["auc"], abs=1e-12)
 
@@ -125,7 +122,8 @@ def test_fold_seeds_match_the_analyze_stage_scheme():
     labels = np.column_stack([1 - y, y]).astype(np.float32)
     names = ["other", "planted"]
 
-    df, _ = sweep(X, labels, names, ["planted"], [10], folds=5, repeats=1, seed=7, n_jobs=1)
+    df, _ = sweep_grid(teacher_only(X, labels, names), TEACHER_FP, ["planted"], [10],
+                       teacher="teacher", folds=5, repeats=1, seed=7, n_jobs=1)
     got = df[df.probe == PCA].auc.iloc[0]
 
     right = probing.folds_for(y, 5, 1, 7 + 1000 * 1)
@@ -146,75 +144,14 @@ def test_sweep_recovers_the_planted_rank():
     """AUROC must climb to the planted rank and saturate there, through the module."""
     rank = 3
     X, y = planted(rank=rank)
-    labels, names = one_condition(X, y)
+    labels, names = y.astype(np.float32).reshape(-1, 1), ["planted"]
     D = X.shape[1]
 
-    df, _ = sweep(X, labels, names, names, [1, rank, D],
-                  folds=5, repeats=1, seed=0, n_jobs=1)
+    df, _ = sweep_grid(teacher_only(X, labels, names), TEACHER_FP, names, [1, rank, D],
+                       teacher="teacher", folds=5, repeats=1, seed=0, n_jobs=1)
     auc = df[df.probe == PCA].set_index("k").auc
     assert auc[1] < auc[rank]
     assert auc[rank] >= 0.95 * auc[D]
-
-
-# ── retention, and what it is measured against ─────────────────────────────
-
-def _frame(rows):
-    return pd.DataFrame(rows)
-
-
-def test_retention_anchors_on_the_raw_probe_not_the_largest_k():
-    """Anchoring on k=D would let a pathological endpoint define 100%.
-
-    Here k=50 is deliberately worse than k=10. Retention at k=10 must be measured against
-    the anchor, so it exceeds 1.0 and does NOT move when the k=50 row is made worse still.
-    Both assertions fail if the denominator is the largest k.
-    """
-    rows = [
-        dict(condition="a", probe=PCA, k=10, auc=0.80, cum_var=0.3, best_C=1.0),
-        dict(condition="a", probe=PCA, k=50, auc=0.60, cum_var=0.9, best_C=1.0),
-        dict(condition="a", probe=RAW, k=50, auc=0.70, cum_var=np.nan, best_C=1.0),
-    ]
-    before = summary(_frame(rows))
-    assert before.ret_mean[10] == pytest.approx((0.80 - 0.5) / (0.70 - 0.5))
-    assert before.ret_mean[10] > 1.0
-
-    worse = [dict(r, auc=0.52) if r["probe"] == PCA and r["k"] == 50 else r for r in rows]
-    after = summary(_frame(worse))
-    assert after.ret_mean[10] == pytest.approx(before.ret_mean[10])
-
-
-def test_retention_is_measured_above_chance():
-    """A condition whose anchor sits at 0.60 must not be credited 83% for a probe at
-    chance; above chance it scores 0."""
-    rows = [
-        dict(condition="a", probe=PCA, k=10, auc=0.50, cum_var=0.3, best_C=1.0),
-        dict(condition="a", probe=RAW, k=10, auc=0.60, cum_var=np.nan, best_C=1.0),
-    ]
-    assert summary(_frame(rows)).ret_mean[10] == pytest.approx(0.0)
-
-
-def test_summary_averages_ratios_not_a_ratio_of_means():
-    """Conditions are weighted equally, which a ratio of the two condition-means is not."""
-    rows = [
-        dict(condition="a", probe=PCA, k=10, auc=0.90, cum_var=0.3, best_C=1.0),
-        dict(condition="a", probe=RAW, k=10, auc=0.90, cum_var=np.nan, best_C=1.0),
-        dict(condition="b", probe=PCA, k=10, auc=0.55, cum_var=0.3, best_C=1.0),
-        dict(condition="b", probe=RAW, k=10, auc=0.60, cum_var=np.nan, best_C=1.0),
-    ]
-    s = summary(_frame(rows))
-    assert s.ret_mean[10] == pytest.approx((1.0 + 0.5) / 2)          # mean of ratios
-    assert s.ret_mean[10] != pytest.approx((0.725 - 0.5) / (0.75 - 0.5))
-    assert s.ret_min[10] == pytest.approx(0.5)
-    assert s.ret_max[10] == pytest.approx(1.0)
-
-
-def test_anchor_auc_reads_the_raw_rows_only():
-    rows = [
-        dict(condition="a", probe=PCA, k=10, auc=0.99, cum_var=0.3, best_C=1.0),
-        dict(condition="a", probe=RAW, k=10, auc=0.70, cum_var=np.nan, best_C=1.0),
-        dict(condition="b", probe=RAW, k=10, auc=0.80, cum_var=np.nan, best_C=1.0),
-    ]
-    assert anchor_auc(_frame(rows)) == pytest.approx(0.75)
 
 
 # ── diagnostics ────────────────────────────────────────────────────────────
@@ -223,7 +160,8 @@ def test_pin_rate_sums_both_ends():
     """The recorded bug (CT-CLIP-era protocol §8): testing each endpoint separately against the
     threshold let a 22% pin rate print nothing."""
     lo, hi, mid = probing.C_GRID[0], probing.C_GRID[-1], 1.0
-    df = _frame([dict(best_C=c) for c in [lo, lo, hi, hi, mid, mid, mid, mid, mid, mid]])
+    picks = [lo, lo, hi, hi, mid, mid, mid, mid, mid, mid]
+    df = pd.DataFrame([dict(best_C=c) for c in picks])
     assert pin_rate(df) == pytest.approx(0.4)          # 0.2 + 0.2, not max(0.2, 0.2)
 
 
@@ -253,77 +191,29 @@ def test_cumulative_variance_is_a_normalised_running_sum():
     assert np.all(np.diff(cv) >= 0)
 
 
-# ── the figures ────────────────────────────────────────────────────────────
+# ── the twin axes ──────────────────────────────────────────────────────────
 
 @pytest.fixture
-def drawn(monkeypatch):
-    """Capture the figure instead of letting `_finish` save and close it."""
-    seen = {}
-
-    def fake_finish(fig, path, caption, h_pad=None):
-        seen["fig"], seen["caption"] = fig, caption
-
-    monkeypatch.setattr(figures, "_finish", fake_finish)
-    yield seen
-    if "fig" in seen:
-        import matplotlib.pyplot as plt
-        plt.close(seen["fig"])
+def twin():
+    """A twin panel on the AUROC ranges, closed afterwards."""
+    fig, ax, ax2, x = twin_axes("t", "y", [5, 10, 1152], left=AUROC_LEFT, right=AUROC_RIGHT)
+    yield fig, ax, ax2, x
+    import matplotlib.pyplot as plt
+    plt.close(fig)
 
 
-def _summary_frame(ret=(0.86, 0.95, 1.00), var=(0.22, 0.29, 1.00),
-                   auc=(0.758, 0.779, 0.799), ks=(5, 10, 1152)):
-    return pd.DataFrame({"cum_var": var, "auc_mean": auc, "ret_mean": ret,
-                         "ret_min": [r - 0.1 for r in ret],
-                         "ret_max": [r + 0.05 for r in ret]}, index=list(ks))
-
-
-def test_retention_figure_shares_one_scale_across_both_axes(drawn):
-    """The twin-cannot-lie invariant: identical limits mean the vertical gap between the
-    curves is the arithmetic difference between the two fractions and nothing else."""
-    draw_retention(_summary_frame(), "unused.png", "caption")
-    ax, ax2 = drawn["fig"].axes[0], drawn["fig"].axes[1]
-    assert ax.get_ylim() == ax2.get_ylim()
-    assert list(ax.get_yticks()) == list(ax2.get_yticks())
-
-
-def test_auroc_figure_limits_are_fixed_not_fitted(drawn):
-    """Both axes span their full attainable range, so the gap is not an authored quantity.
-    Non-vacuous: shifting and narrowing the series must not move the limits."""
-    draw_auroc(_summary_frame(), 0.7985, "unused.png", "caption")
-    ax, ax2 = drawn["fig"].axes[0], drawn["fig"].axes[1]
+def test_twin_axis_limits_are_fixed_not_fitted(twin):
+    """Both axes span their full attainable range before any data is drawn, so the gap
+    between the curves is not an authored quantity; and one grid serves both."""
+    _, ax, ax2, _ = twin
+    ax.plot([5, 10, 1152], [0.51, 0.52, 0.53])               # a narrow series
     assert ax.get_ylim() == pytest.approx((0.5, 1.0))
     assert ax2.get_ylim() == pytest.approx((0.0, 1.0))
-    # Shared gridlines: one grid, drawn from the left axis, serves both.
     assert len(ax.get_yticks()) == len(ax2.get_yticks())
 
-    import matplotlib.pyplot as plt
-    plt.close(drawn["fig"])
-    draw_auroc(_summary_frame(auc=(0.51, 0.52, 0.53)), 0.53, "unused.png", "caption")
-    assert drawn["fig"].axes[0].get_ylim() == pytest.approx((0.5, 1.0))
 
-
-def test_every_labelled_series_carries_a_marker(drawn):
-    """The house rule -- identity never rests on colour alone -- enforced mechanically."""
-    for draw in (draw_retention, lambda s, p, c: draw_auroc(s, 0.8, p, c)):
-        draw(_summary_frame(), "unused.png", "caption")
-        fig = drawn["fig"]
-        labelled = [ln for ax in fig.axes for ln in ax.lines
-                    if ln.get_label() and not ln.get_label().startswith("_")]
-        assert labelled
-        for ln in labelled:
-            assert ln.get_marker() not in (None, "None", "")
-        import matplotlib.pyplot as plt
-        plt.close(fig)
-
-
-def test_x_axis_is_log_with_ticks_at_the_actual_ks(drawn):
-    draw_retention(_summary_frame(), "unused.png", "caption")
-    ax = drawn["fig"].axes[0]
+def test_x_axis_is_log_with_ticks_at_the_actual_ks(twin):
+    _, ax, _, x = twin
     assert ax.get_xscale() == "log"
     assert list(ax.get_xticks()) == [5.0, 10.0, 1152.0]
-
-
-def test_claim_states_the_numbers_so_the_finding_is_not_the_picture():
-    s = _summary_frame(ret=(0.864, 0.948, 1.002), var=(0.217, 0.291, 1.0))
-    text = claim(s)
-    assert "94.8%" in text and "29.1%" in text
+    assert list(x) == [5.0, 10.0, 1152.0]

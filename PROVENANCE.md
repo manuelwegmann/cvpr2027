@@ -41,8 +41,8 @@ Files written new in this repo (not copies): CLAUDE.md, METHOD.md, PORTING.md, P
 | `rsqr_eval/analyze_wonly.py` | temporary; **deleted in R4** | `75c9129ef33dfa992cf3a5d55bade7738d9873928e4d374892b749eaaf62a0da` |
 | `rsqr_eval/audit_labels.py` | keep-trim | `5186cbd198043f7ecaa76b47e29a4fab57a510477a86acf209649062386d1f8a` |
 | `rsqr_eval/decomp.py` | keep-trim | `d94ea7e27b50b04fd46565a353fbd8a1c1b2399b5ab7cc574960d17fc6c7c6c2` |
-| `rsqr_eval/embed.py` | temporary | `b037a2168508691f6347d53b0332dfecc734c7a83accf254fed27b2976f46b1e` |
-| `rsqr_eval/embed_cls.py` | temporary | `b8d38d5c83243404b64071491d99acc4f9e7c9c8fee89ab293c19fe8558a0a04` |
+| `rsqr_eval/embed.py` | temporary; **deleted in R9** | `b037a2168508691f6347d53b0332dfecc734c7a83accf254fed27b2976f46b1e` |
+| `rsqr_eval/embed_cls.py` | temporary; **deleted in R9** | `b8d38d5c83243404b64071491d99acc4f9e7c9c8fee89ab293c19fe8558a0a04` |
 | `rsqr_eval/extract.py` | keep-trim | `ec63cc20e307673305c1e9d7634cd3e2a30e465571c34d67fa7f9b02f3ca0b01` |
 | `rsqr_eval/figures.py` | keep-trim | `afab2e12aeb19b0c185694511b7d2852cbdf36f8bfaf819397db06a7a65c15dd` |
 | `rsqr_eval/finetune.py` | keep-trim | `ff737e1d367e16286736083085d229b6bbf7de20965469a0e49b52ccb49ce9d7` |
@@ -61,7 +61,7 @@ Files written new in this repo (not copies): CLAUDE.md, METHOD.md, PORTING.md, P
 | `rsqr_eval/models/stl10_vit_b16.py` | keep-trim | `a7d5b75e509bc441e7e1aa0b7b567206cb97cd15c5564995a9c99e033ddf8e53` |
 | `rsqr_eval/plot_ft.py` | keep-trim | `1db65ae7eac1a9186c72af63569e04d63e853de24b846bcc79ad67c56089f2eb` |
 | `rsqr_eval/plot_ft_seeds.py` | keep-trim | `fff0e626f6125491189343820c732614eb7b22ecd70e6bd10530506c284f0a25` |
-| `rsqr_eval/probe_rank.py` | temporary | `0f0384a3b3fa5d170baf76250604c0f1ada3067c553f564a2353ddc2f3e5547f` |
+| `rsqr_eval/probe_rank.py` | temporary; **deleted in R9** | `0f0384a3b3fa5d170baf76250604c0f1ada3067c553f564a2353ddc2f3e5547f` |
 | `rsqr_eval/probe_rank_cls.py` | keep-trim | `b50dddaa46806bfb0bb3253d1c748351f7507ccc5cc814ebdbf3b337bfa13762` |
 | `rsqr_eval/probe_rank_grid.py` | keep-trim | `0512b6f105ac9cb276e3d709d5de858758e7e625eb3ead8b776eb2f7dbd0e7f9` |
 | `rsqr_eval/probing.py` | keep | `d5d63c1adeb7c1005928384757e0234b6c80ace01f92e532c2e2d303346e6113` |
