@@ -5,6 +5,7 @@ caller's model is genuinely left alone, that the teacher cache is safe to reuse,
 the artifacts carry what the analysis later reads out of them.
 """
 
+import importlib
 import json
 
 import pytest
@@ -35,10 +36,11 @@ def _model(seed=0):
 
 
 def _fit(tmp_path, **kw):
-    kw.setdefault("w_bits", (4, 8))
-    kw.setdefault("a_bits", (4, 8))
+    # A 4-cell grid and batch size 2: validation needs a batch per cell (C5).
+    kw.setdefault("w_bits", (4, 5))
+    kw.setdefault("a_bits", (4, 5))
     kw.setdefault("epochs", 2)
-    kw.setdefault("batch_size", 8)
+    kw.setdefault("batch_size", 2)
     kw.setdefault("device", torch.device("cpu"))
     kw.setdefault("output_dir", str(tmp_path))
     return fit(_model(), _Feats(), **kw)
@@ -59,8 +61,8 @@ def test_caller_model_is_left_untouched(tmp_path):
     """RSQR trains a deepcopy; mutating the caller's model would be a silent side effect."""
     model = _model()
     before = [p.detach().clone() for p in model.parameters()]
-    fit(model, _Feats(), epochs=2, batch_size=8, device=torch.device("cpu"),
-        output_dir=str(tmp_path))
+    fit(model, _Feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=2, batch_size=2,
+        device=torch.device("cpu"), output_dir=str(tmp_path))
     for p, b in zip(model.parameters(), before):
         assert torch.equal(p, b)
 
@@ -120,7 +122,7 @@ def test_mismatched_teacher_cache_raises_rather_than_training_on_wrong_targets(t
     cache = tmp_path / "teacher.pt"
     _fit(tmp_path, teacher_cache_path=str(cache), n_train=64)
     with pytest.raises(ValueError, match="teacher cache"):
-        _fit(tmp_path, teacher_cache_path=str(cache), n_train=32)
+        _fit(tmp_path, teacher_cache_path=str(cache), n_train=32, batch_size=1)
 
 
 # ── gradient accumulation ──────────────────────────────────────────────────────
@@ -254,7 +256,7 @@ def _bn_model(seed=0):
 
 
 def _bn_feats():
-    """80 samples -> 72 train / 8 val, both exact multiples of batch_size=8.
+    """80 samples -> 72 train / 8 val, both exact multiples of batch_size=2.
 
     BatchNorm1d raises on a trailing batch of one, which is a fixture artifact and not a
     backbone concern: Merlin's BatchNorm2d normalises 5D input, so a batch of one still
@@ -269,7 +271,7 @@ def _bn_modes(model):
 
 
 def test_batchnorm_is_frozen(tmp_path):
-    s = fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
+    s = fit(_bn_model(), _bn_feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=2, batch_size=2,
             device=torch.device("cpu"), output_dir=str(tmp_path))
     assert _bn_modes(s) == [False]
     r = _results(tmp_path)
@@ -294,7 +296,7 @@ def test_batchnorm_stays_frozen_during_training_forwards(tmp_path):
         if isinstance(m, nn.modules.batchnorm._BatchNorm):
             m.register_forward_pre_hook(hook)
 
-    fit(model, _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
+    fit(model, _bn_feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=2, batch_size=2,
         device=torch.device("cpu"), output_dir=str(tmp_path))
     assert seen == {False}, f"BatchNorm training-mode during fit was {seen}"
 
@@ -305,14 +307,14 @@ def test_frozen_batchnorm_leaves_the_running_stats_untouched(tmp_path):
     to prevent.
     """
     before = _bn_model().state_dict()["1.running_mean"].clone()
-    frozen = fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2,
-                 batch_size=8, device=torch.device("cpu"), output_dir=str(tmp_path))
+    frozen = fit(_bn_model(), _bn_feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=2,
+                 batch_size=2, device=torch.device("cpu"), output_dir=str(tmp_path))
     assert torch.equal(frozen.state_dict()["1.running_mean"].cpu(), before)
 
 
 def test_a_model_without_batchnorm_reports_none(tmp_path):
     """A folded T* has no BatchNorm; freezing is then a no-op."""
-    fit(_model(), _Feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=2, batch_size=8,
+    fit(_model(), _Feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=2, batch_size=2,
         device=torch.device("cpu"), output_dir=str(tmp_path))
     assert _results(tmp_path)["n_bn"] == 0
 
@@ -330,7 +332,7 @@ def test_non_finite_loss_aborts_instead_of_burning_the_budget(tmp_path):
             return self.net(x) * self.k
 
     with pytest.raises(RuntimeError, match="non-finite loss"):
-        fit(_Exploder(), _Feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=3, batch_size=8,
+        fit(_Exploder(), _Feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=3, batch_size=2,
             device=torch.device("cpu"), output_dir=str(tmp_path))
 
 
@@ -355,13 +357,13 @@ def test_observer_drift_abort_fires_on_a_runaway(tmp_path, monkeypatch):
 
     monkeypatch.setattr(F, "_OBS_INIT_BATCHES", 2)
     with pytest.raises(RuntimeError, match="activation ranges have grown"):
-        fit(_Grower(), _Feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=3, batch_size=8,
+        fit(_Grower(), _Feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=3, batch_size=2,
             device=torch.device("cpu"), output_dir=str(tmp_path))
 
 
 def test_guards_do_not_fire_on_a_healthy_run(tmp_path):
     """The thresholds must not be near normal training, or they are worse than useless."""
-    fit(_bn_model(), _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=4, batch_size=8,
+    fit(_bn_model(), _bn_feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=4, batch_size=2,
         device=torch.device("cpu"), output_dir=str(tmp_path))
     assert (tmp_path / "results.json").exists()
 
@@ -412,9 +414,207 @@ def test_nothing_before_training_moves_the_batchnorm_buffers(tmp_path):
     would no longer start as a copy of the teacher."""
     model = _bn_model()
     before = {k: v.clone() for k, v in model.state_dict().items() if "running" in k}
-    student = fit(model, _bn_feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=0,
-                  batch_size=8, device=torch.device("cpu"), output_dir=str(tmp_path))
+    student = fit(model, _bn_feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=0,
+                  batch_size=2, device=torch.device("cpu"), output_dir=str(tmp_path))
     after = student.state_dict()
     for k, v in before.items():
         assert torch.equal(after[k].cpu(), v), f"{k} moved before any training step"
     assert [r["epoch"] for r in _results(tmp_path)["loss_curve"]] == [0]
+
+
+# ── METHOD C1b, C4, C5, C7 and the probe's precision ──────────────────────────
+
+def test_the_bit_width_draw_is_iid_uniform():
+    """C1b: each micro-batch draws a cell uniformly, independently of earlier draws. The
+    archive's without-replacement rounds would hold every cell exactly once per round."""
+    import random
+    from collections import Counter
+
+    from rsqr.fit import BitWidthSampler
+    s = BitWidthSampler((4, 8), (4, 8))
+    state = random.getstate()
+    random.seed(0)
+    try:
+        draws = [s.sample() for _ in range(2500)]
+    finally:
+        random.setstate(state)
+    rounds = [draws[i:i + 25] for i in range(0, 2500, 25)]
+    assert any(len(set(r)) < 25 for r in rounds), "draws come in without-replacement rounds"
+    counts = Counter(draws)
+    assert set(counts) == set(s.configs)
+    assert all(abs(c - 100) < 40 for c in counts.values())    # ~4 binomial s.d.
+
+
+def test_selection_window_and_patience_are_parameters(tmp_path, monkeypatch):
+    """C5: the checkpoint is the middle epoch of the best `val_window`-epoch average, and
+    the run stops after `patience` full windows without a new best. The scripted
+    validation losses make the trajectory exact. With a 2-epoch window: averages over
+    epochs 1-2 0.45, 2-3 0.35 (best; the "middle" of an even window is its later epoch, 3),
+    3-4 0.375, 4-5 0.475 -> two misses, stop after epoch 5. The archive's hard-coded
+    3-epoch window would stop after epoch 6 with best average 0.383."""
+    fitmod = importlib.import_module("rsqr.fit")      # `rsqr.fit` is the function
+    losses = iter([0.9, 0.5, 0.4, 0.3, 0.45, 0.5, 0.6, 0.7, 0.8, 0.9])  # epoch 0 first
+    monkeypatch.setattr(fitmod, "_validate_epoch", lambda *a, **k: next(losses))
+    _fit(tmp_path, epochs=9, val_window=2, patience=2)
+    res = _results(tmp_path)
+    assert [e["epoch"] for e in res["loss_curve"]] == list(range(6))
+    assert res["best_epoch"] == 3 and res["best_avg_val"] == pytest.approx(0.35)
+    assert (res["val_window"], res["patience"]) == (2, 2)
+    cfg = res["provenance"]["config"]
+    assert (cfg["val_window"], cfg["patience"], cfg["early_stopping"]) == (2, 2, True)
+    ck = torch.load(tmp_path / "checkpoint_best.pt", weights_only=False)
+    assert ck["epoch"] == 3
+
+
+def test_the_checkpoint_carries_the_observers_of_the_selected_epoch(tmp_path, monkeypatch):
+    import numpy as np
+
+    fitmod = importlib.import_module("rsqr.fit")
+    losses = iter([0.9, 0.5, 0.4, 0.3, 0.4, 0.5, 0.6, 0.7])
+    monkeypatch.setattr(fitmod, "_validate_epoch", lambda *a, **k: next(losses))
+    _fit(tmp_path, epochs=6, val_window=3, patience=2, lr=1e-2)
+    res = _results(tmp_path)
+    obs = torch.load(tmp_path / "checkpoint_best.pt", weights_only=False)["observers"]
+    assert obs["percentile"] == 99.9 and obs["momentum"] == 0.99
+    his = [r["hi"] for r in obs["ranges"].values()]
+    curve = {e["epoch"]: e["hi_median"] for e in res["observer_curve"]}
+    assert float(np.median(his)) == pytest.approx(curve[3])
+    assert curve[3] != curve[6]                      # so the check above is not vacuous
+
+
+def test_too_few_validation_batches_for_the_grid_are_refused(tmp_path, monkeypatch):
+    """C5: validation evaluates batch i at cell i % n_cells, so fewer batches than cells
+    leaves cells unvalidated. Refused before the teacher pass, which costs an hour on CT."""
+    def no_teacher_pass(*a, **k):
+        raise AssertionError("the teacher pass ran before the check")
+    monkeypatch.setattr(importlib.import_module("rsqr.fit"), "_cache_teacher_features",
+                        no_teacher_pass)
+    with pytest.raises(ValueError, match="never be validated"):
+        _fit(tmp_path, w_bits=(4, 8), a_bits=(4, 8), batch_size=8)
+
+
+def test_the_validation_batch_rule_sits_exactly_at_one_batch_per_cell(tmp_path):
+    """64 samples -> 7 validation rows. At batch_size 2 that is 4 batches for the 4
+    cells (allowed); at batch_size 4 it is 2 batches (refused). Counting rows instead of
+    batches, or `<=`, would get one of the two wrong."""
+    _fit(tmp_path / "ok", epochs=1, batch_size=2)
+    with pytest.raises(ValueError, match="2 validation batches"):
+        _fit(tmp_path / "no", epochs=1, batch_size=4)
+
+
+def test_bad_window_or_patience_is_refused(tmp_path):
+    for kw in (dict(val_window=0), dict(patience=0)):
+        with pytest.raises(ValueError, match="val_window and patience"):
+            _fit(tmp_path, **kw)
+
+
+class _DropPath(nn.Module):
+    def __init__(self, p):
+        super().__init__()
+        self.drop_prob = p
+
+
+class DropPath(_DropPath):
+    """Named like timm's, which is what the check keys on."""
+
+
+class _FloatAttnDrop(nn.Module):
+    def __init__(self, p):
+        super().__init__()
+        self.attn_drop = p
+
+
+@pytest.mark.parametrize("layer,active", [
+    (nn.Dropout(0.1), True), (nn.Dropout(0.0), False), (nn.Dropout2d(0.2), True),
+    (DropPath(0.1), True), (DropPath(0.0), False),
+    (_FloatAttnDrop(0.1), True), (_FloatAttnDrop(0.0), False),
+    pytest.param("sd0.1", True, id="torchvision-StochasticDepth-0.1"),
+    pytest.param("sd0.0", False, id="torchvision-StochasticDepth-0.0")])
+def test_active_dropout_or_stochastic_depth_is_found(layer, active):
+    from rsqr.fit import _active_stochastic_layers
+    if isinstance(layer, str):
+        ops = pytest.importorskip("torchvision.ops")
+        layer = ops.StochasticDepth(float(layer[2:]), "row")
+    m = nn.Sequential(nn.Linear(16, 8), layer)
+    assert _active_stochastic_layers(m) == (["1"] if active else [])
+
+
+def test_fit_refuses_a_student_with_active_dropout(tmp_path):
+    """C4: train() mode against an eval-mode teacher cache would match a random function."""
+    model = nn.Sequential(nn.Linear(16, 32), nn.Dropout(0.1), nn.Linear(32, 8))
+    with pytest.raises(ValueError, match="stochastic-depth"):
+        fit(model, _Feats(), w_bits=(4, 5), a_bits=(4, 5), batch_size=2,
+            device=torch.device("cpu"), output_dir=str(tmp_path))
+
+
+def test_the_teacher_cache_key_includes_the_precision(tmp_path):
+    """C7: bf16 and fp32 teacher features differ, so a cache from one is not the target set
+    of a run in the other, and is refused like any other mismatch."""
+    from rsqr.fit import _key_path, _teacher_cache_key
+    k = dict(caller_key="t", seed=42, n_dataset=64, subset_idx=list(range(64)))
+    assert _teacher_cache_key(**k, precision="bf16") != _teacher_cache_key(**k, precision="fp32")
+
+    cache = tmp_path / "cache" / "teacher.pt"
+    _fit(tmp_path / "a", teacher_cache_path=str(cache))         # CPU: fp32
+    res = _results(tmp_path / "a")
+    assert res["teacher_cache_precision"] == "fp32"
+    stored0 = _key_path(cache).read_text().strip()
+    assert res["teacher_cache_key"] == stored0
+    stored = _key_path(cache).read_text().strip()
+    _key_path(cache).write_text(stored.replace(stored, "0" * len(stored)) + "\n")
+    with pytest.raises(ValueError, match="written for key"):
+        _fit(tmp_path / "b", teacher_cache_path=str(cache))
+
+
+def test_the_drift_summary_leaves_out_the_attention_probabilities():
+    from types import SimpleNamespace
+
+    from rsqr.fit import _observer_summary
+    obs = {"a": SimpleNamespace(ready=True, lo=-1.0, hi=4.0),
+           "b": SimpleNamespace(ready=True, lo=-2.0, hi=6.0),
+           "sdpa#0[h1q2k2d4]::p": SimpleNamespace(ready=True, lo=0.0, hi=0.9),
+           "sdpa#0[h1q2k2d4]::q": SimpleNamespace(ready=True, lo=-3.0, hi=8.0)}
+    s = _observer_summary(obs)
+    assert s["n_ready"] == 3 and s["hi_median"] == 6.0
+
+
+def test_the_probe_runs_in_fp32_even_when_training_uses_amp(monkeypatch):
+    """B8 / open question 7: the decomposition's values are a figure, so its forwards run
+    in fp32 whatever training runs in."""
+    from rsqr.fit import _Aligned, _make_collate, _probe_context
+
+    def no_autocast(*a, **k):
+        raise AssertionError("the probe entered autocast")
+    monkeypatch.setattr(torch.amp, "autocast", no_autocast)
+    model = _model().eval()
+    ds = _Feats(n=8)
+    ctx = _probe_context(model, ds, list(range(8)), [0, 1, 2, 3, 4, 5], [6, 7],
+                         torch.zeros(8, 8), 4, _make_collate(None), torch.device("cpu"),
+                         True, {}, (), 8, 10)
+    assert ctx.forward(None, None).dtype == torch.float32
+
+
+def test_the_no_window_path_also_saves_the_observers(tmp_path):
+    """Fewer epochs than the window: the final student is returned and saved, and its
+    checkpoint carries the observers like a selected one."""
+    _fit(tmp_path, epochs=1)
+    ck = torch.load(tmp_path / "checkpoint_best.pt", weights_only=False)
+    assert ck["observers"]["ranges"] and ck["observers"]["percentile"] == 99.9
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="bf16 autocast needs CUDA")
+def test_a_cuda_run_keys_its_teacher_cache_as_bf16(tmp_path):
+    _fit(tmp_path, device=torch.device("cuda"))
+    assert _results(tmp_path)["teacher_cache_precision"] == "bf16"
+
+
+def test_train_cli_defaults_follow_the_method():
+    """C5 early stopping on with window 3 / patience 10 until the budget sets them; F1 the
+    decomposition on the holdout. (The pass-through to rsqr.fit is the train.py
+    end-to-end test's job.)"""
+    from rsqr_eval.train import build_parser
+    args = build_parser().parse_args(["--model", "x", "--split", "s.json", "--out", "o"])
+    assert args.early_stopping is True and (args.val_window, args.patience) == (3, 10)
+    assert args.decomp_probe == "holdout"
+    assert build_parser().parse_args(["--model", "x", "--split", "s.json", "--out", "o",
+                                      "--no-early-stopping"]).early_stopping is False

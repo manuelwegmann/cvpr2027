@@ -8,6 +8,8 @@
 # replicate re-draws EVERYTHING the seed-0 pilot fixed once -- holdout, calib/dev, train
 # pool, T*'s BatchNorm statistics, the label-free 90/10 split and the batch order -- and
 # keeps the hyperparameters frozen at the pilot's (lr 3e-5, 20 epochs, bs 1, w,a in [4,8]).
+# One deliberate difference: early stopping is now on (METHOD C5; train.py's default, window
+# 3 and patience 10 until the budget is set), where the pilot ran the full budget.
 # The per-step bit-width draw is deliberately NOT seeded; see rsqr.fit's `seed` docstring.
 #
 # ── step 0 is yours, and it is deliberately not in here ─────────────────────

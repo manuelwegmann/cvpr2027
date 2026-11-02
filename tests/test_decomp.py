@@ -123,8 +123,8 @@ def _model():
 
 def _run(tmp_path, probe, accum_steps=1):
     random.seed(1234)          # the bit-width draw, so two runs can be compared bitwise
-    student = fit(_model(), _Feats(), w_bits=(4, 8), a_bits=(4, 8), epochs=3,
-                  batch_size=8, accum_steps=accum_steps, device=torch.device("cpu"),
+    student = fit(_model(), _Feats(), w_bits=(4, 5), a_bits=(4, 5), epochs=3,
+                  batch_size=2, accum_steps=accum_steps, device=torch.device("cpu"),
                   output_dir=str(tmp_path), early_stopping=False, _probe=probe)
     import json
     curve = json.loads((tmp_path / "results.json").read_text())["loss_curve"]
@@ -162,7 +162,7 @@ def test_probe_records_the_schedule_and_its_file_is_self_consistent(tmp_path):
     probe = decomp.Probe(tmp_path / "decomp.npz", ["fp", "w8a8", "w4a4"], 8)
     _run(tmp_path, probe)
     n_tr = int(0.9 * 96)
-    total = 3 * -(-n_tr // 8)
+    total = 3 * -(-n_tr // 2)                 # 3 epochs at batch_size=2
     d = decomp.load(tmp_path / "decomp.npz")
     assert list(d["steps"]) == decomp.log_schedule(total, 8)
     assert int(d["n_basis"]) == n_tr and int(d["n_probe"]) == 96 - n_tr

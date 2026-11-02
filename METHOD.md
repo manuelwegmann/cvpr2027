@@ -352,6 +352,7 @@ choice (2026-10-20).
     variance differs.
   - **Decided 2026-10-21: i.i.d. uniform.** Each training micro-batch draws one of the 25
     cells uniformly at random, independent of earlier draws. Still unseeded (C8).
+    *Built 2026-11-02 (step 4, unit 2).*
 - **C2.** Loss = 1 − cos(student features, teacher features), averaged over the batch
   (`rsqr/fit.py:73-74`). Adam (β 0.9/0.999, ε 1e-8). lr 3e-5 for Pillar-0 (A10), 1e-4 for
   STL-10. Batch size 1 (Pillar-0, memory) and 16 (STL-10).
@@ -377,6 +378,11 @@ choice (2026-10-20).
     BatchNorm, which is frozen.
   - *Decided 2026-10-21:* assert this at model build (no active Dropout/DropPath module), so a config
     or library change cannot switch it on silently.
+  - *Built 2026-11-02 (unit 2):* `rsqr.fit` refuses a student with an active torch dropout,
+    timm `DropPath`, torchvision `StochasticDepth`, or a float `attn_drop` > 0 (Pillar-0's
+    attention passes it to SDPA even in eval). Verified to find nothing on ResNet18,
+    ViT-B/16 and Pillar-0. Only `fit` checks; extract/finetune/fold_bn do not (the adapter
+    helper is a separate PORTING item).
 - **C5. Early stopping.**
   - *Agreed on* (2026-10-20); the archive's Pillar-0 replicates ran with it *off*
     (`rsqr_eval/train.py:79`, `--early-stopping` is opt-in).
@@ -388,6 +394,13 @@ choice (2026-10-20).
     are never validated.
   - Also: save the observers inside the checkpoint (today only `{epoch, student}` is saved),
     for provenance.
+  - *Built 2026-11-02 (unit 2):* on by default in `rsqr.fit` and `train.py`
+    (`--no-early-stopping` to disable); `val_window` / `patience` are parameters, archive
+    defaults 3 / 10 until the budget sets them; `fit` refuses to start (before the teacher
+    pass) when validation has fewer batches than bit-width cells; `checkpoint_best.pt`
+    carries the selected epoch's observer ranges. STL-10 at the archive split sizes and
+    batch 16 sits exactly at the limit (398 validation images = 25 batches for 25 cells);
+    larger calib/dev sets (A3) or batch > 16 would be refused.
 - **C6.** Pillar-0 has 8 BatchNorm layers, all in the patch-embedding stem.
   - T\* re-estimates their statistics on the calib scans and folds them into the convs
     (`rsqr_eval/fold_bn.py`), so training and evaluation see one fixed function.
@@ -402,6 +415,8 @@ choice (2026-10-20).
 - **C7.** The teacher's features are computed once and cached (`rsqr/fit.py:151-161`). The
   cache key covers checkpoint, scan order and seed but not precision (bf16 on CUDA,
   `rsqr/fit.py:462-473`). Add precision to the key. The keyless-cache fallback goes (G).
+  *Built 2026-11-02 (unit 2):* "bf16" under CUDA autocast, else "fp32"; recorded in
+  results.json as `teacher_cache_precision`.
 - **C8.** The replicate seed fixes the split, torch's global RNG and the training-batch
   order. The bit-width draw is deliberately *unseeded* (Python `random`), so a replicate
   varies the cell sequence as well. This is tested in the archive

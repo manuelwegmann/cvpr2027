@@ -29,12 +29,13 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Step 3 is complete.** Step 4: unit 1a (quantizer grids) handed over for commit; unit 1b (linear
-   P with training observers, log2 removal, B1b coverage guard) is done and awaits the
-   user's commit. Next: unit 2 (training). One decision is pending from 1b: the guard's
-   cost (PORTING.md, "Leftovers from 1b"). Settle each open question in `METHOD.md`
-   before the step-4 unit that needs it. The user commits after each unit.
-3. **Current test baseline: 402 passed, 1 skipped, 0 failed** (after unit 1b).
+2. **Step 3 is complete.** Step 4: units 1a and 1b committed; unit 2 (training) is done
+   and awaits the user's commit. Next: unit 3 (evaluation), which needs the deferred open
+   questions 1, 3, 6, 9, 10, 11 and 13. Pending decisions: the guard's cost (PORTING.md,
+   "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
+   ("Leftovers from unit 2"). The user commits after each unit.
+3. **Current test baseline: 423 passed, 2 skipped, 0 failed** (after unit 2; the second
+   skip is a CUDA-only test).
    The skip is in `tests/test_finetune.py` (needs the pilot's Pillar-0 split, not
    ported); it is rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -147,7 +148,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Unit 1b is done and awaits the user's commit.
+- Nothing is running. Unit 2 is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -173,7 +174,7 @@ Where the details live:
   meaning (done 2026-11-02).
 - [x] Quantizer 1b: B5/B11 linear P with training observers (+ log2 removal + refusing
   silently-unquantized sites), B1b coverage guard (done 2026-11-02).
-- [ ] Training: C1b i.i.d. sampling, C5 early stopping on with parameters and observers in
+- [x] Training (done 2026-11-02): C1b i.i.d. sampling, C5 early stopping on with parameters and observers in
   checkpoints, C7 precision in the cache key, C4 dropout/drop-path assert.
 - [ ] Evaluation: D5 second endpoint (quantized gap, "both required"), D3 new grid, D6
   floor in the chain, D7 raw basis and ratio of means, F2 STL-10 endpoints and a
@@ -408,3 +409,4 @@ commit summary handed over.
 | 2026-10-30 | R9 committed; flaky-test fix done (3/3 reviewers; cause was a 4th-decimal tie plus pandas 3 `read_csv` 1-ULP drift, not only the seed; `did_per_condition` sign test added); awaiting commit |
 | 2026-11-02 | Q4, Q7, Q8 decided (METHOD log). Step 4 unit 1a done (3/3 reviewers; `ActHistogram.mse` pre-clamp bug found by two reviewers and fixed; four pinning gaps closed); awaiting commit |
 | 2026-11-02 | Unit 1a handed over (commit not visible to Claude). Unit 1b done (3/3 reviewers; lazy attention observers in quantized passes, in-place GEMMs, nested guards fixed; 13 surviving mutants closed); guard cost flagged for the user; awaiting commit |
+| 2026-11-02 | Unit 1b committed. Unit 2 done (3/3 reviewers; validation check moved before the teacher pass; 10 surviving mutants closed); package-default grid and `_fp_fidelity` precision flagged for the user; awaiting commit |

@@ -46,10 +46,11 @@ def _model(seed=0):
 
 
 def _fit(tmp_path, **kw):
-    kw.setdefault("w_bits", (4, 8))
-    kw.setdefault("a_bits", (4, 8))
+    # A 4-cell grid and batch size 2: validation needs a batch per cell (C5).
+    kw.setdefault("w_bits", (4, 5))
+    kw.setdefault("a_bits", (4, 5))
     kw.setdefault("epochs", 2)
-    kw.setdefault("batch_size", 8)
+    kw.setdefault("batch_size", 2)
     kw.setdefault("device", torch.device("cpu"))
     kw.setdefault("output_dir", str(tmp_path))
     return fit(_model(), _Feats(), **kw)
@@ -327,7 +328,7 @@ def test_a_cache_from_another_replicate_is_refused_despite_matching_shape(tmp_pa
     caches apart. The key can."""
     cache = str(tmp_path / "teacher.pt")
     _fit(tmp_path / "a", teacher_cache_path=cache, teacher_cache_key="replicate-2")
-    with pytest.raises(ValueError, match="different teacher, scan set or seed"):
+    with pytest.raises(ValueError, match="different teacher, scan set, seed or precision"):
         _fit(tmp_path / "b", teacher_cache_path=cache, teacher_cache_key="replicate-3")
 
 

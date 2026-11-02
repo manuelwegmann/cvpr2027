@@ -47,7 +47,7 @@ def teacher_cache_key(model_name, ckpt, names):
     return h.hexdigest()
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True,
                     help=f"backbone module; available: {', '.join(models.available())}")
@@ -65,9 +65,15 @@ def main():
                          "averages over the bit grid rather than following one cell. It "
                          "also divides optimizer steps per epoch by this factor, so raise "
                          "--lr (or --epochs) alongside it.")
-    ap.add_argument("--early-stopping", action="store_true",
-                    help="off by default: a fixed budget lets the cosine LR schedule "
-                         "complete and keeps students comparable")
+    ap.add_argument("--early-stopping", action=argparse.BooleanOptionalAction, default=True,
+                    help="on by default (METHOD C5); --no-early-stopping runs the full "
+                         "--epochs budget. The checkpoint is the selected one either way.")
+    ap.add_argument("--val-window", type=int, default=3,
+                    help="epochs in the moving average of validation loss; the checkpoint "
+                         "is the middle epoch of the best window")
+    ap.add_argument("--patience", type=int, default=10,
+                    help="full windows without a new best before stopping. The earliest "
+                         "stop is epoch val-window + patience; set both with the budget.")
     ap.add_argument("--ckpt", default=None,
                     help="teacher checkpoint to distil FROM. Without it the PRETRAINED "
                          "backbone is used, which for Pillar-0 is not the teacher the "
@@ -87,20 +93,26 @@ def main():
     ap.add_argument("--decomp", action="store_true",
                     help="track the principal-component decomposition of the objective "
                          "during training (rsqr_eval.decomp): writes <out>/decomp.npz. "
-                         "Measurement only -- the training trajectory is unchanged.")
+                         "Measurement only -- the training trajectory is unchanged. The "
+                         "schedule spans --epochs; a run that stops early loses the later "
+                         "points (the last step reached is always measured).")
     ap.add_argument("--decomp-points", type=int, default=25,
                     help="log-spaced optimizer steps to measure at, incl. 0 and the last")
     ap.add_argument("--decomp-cells", nargs="+", default=None, metavar="CELL",
                     help="cells to measure, e.g. fp w8a8 w4a4 (default: fp + the extract "
                          "grid, fp w8a8 w6a6 w4a6 w4a4 w2a4)")
-    ap.add_argument("--decomp-probe", choices=["val", "holdout"], default="val",
-                    help="rows the decomposition's moments are taken on: the fit's "
-                         "label-free val rows (default, what the first ResNet18 run used) "
-                         "or the split's holdout_names, i.e. the images the extract grid "
-                         "is scored on. Training never sees either; the basis always comes "
-                         "from the train rows.")
+    ap.add_argument("--decomp-probe", choices=["val", "holdout"], default="holdout",
+                    help="rows the decomposition's moments are taken on: the split's "
+                         "holdout_names (default, METHOD F1: the images the extract grid "
+                         "is scored on) or the fit's label-free val rows (what the first "
+                         "ResNet18 run used). Training never sees either; the basis always "
+                         "comes from the train rows.")
     _slurm.add_argument(ap)
-    args = ap.parse_args()
+    return ap
+
+
+def main():
+    args = build_parser().parse_args()
 
     if _slurm.handle(args, "train"):
         return
@@ -170,6 +182,7 @@ def main():
         accum_steps=args.accum_steps,
         n_train=-1, output_dir=args.out,
         early_stopping=args.early_stopping,
+        val_window=args.val_window, patience=args.patience,
         teacher_cache_path=args.teacher_cache,
         teacher_cache_key=cache_key,
         seed=args.seed,

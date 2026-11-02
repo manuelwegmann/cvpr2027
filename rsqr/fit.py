@@ -32,8 +32,6 @@ from .ptq import quantized_forward as _static_quantized_forward
 
 # Hardcoded defaults (not part of the public surface — see README).
 _SEED = 42
-_VAL_WINDOW = 3       # epochs in the moving-average window for early stopping
-_PATIENCE = 10        # stop if the windowed avg val loss stalls this many epochs
 _NUM_WORKERS = 4
 _OBS_INIT_BATCHES = 32   # batches used to seed the observers before epoch 1
 # Activation-range drift relative to the FP-seeded value. A healthy run barely moves:
@@ -92,13 +90,41 @@ def _freeze_bn(model: nn.Module) -> int:
     return count
 
 
+def _active_stochastic_layers(model: nn.Module) -> List[str]:
+    """Modules that would make the student's train-mode forward random (METHOD C4).
+
+    RSQR trains in train() mode against an eval-mode teacher cache, so an active dropout
+    or stochastic-depth layer would change the function being matched, step by step.
+    None is active on any backbone in scope (Pillar-0's `drop_path_rate` never reaches its
+    blocks), and this keeps a config or library change from switching one on silently.
+    Covers torch dropout, timm `DropPath`, torchvision `StochasticDepth`, and a float
+    `attn_drop` handed to SDPA as `dropout_p` (Pillar-0's attention, which applies it even
+    in eval).
+    """
+    found = []
+    for name, m in model.named_modules():
+        if isinstance(m, nn.modules.dropout._DropoutNd):
+            if m.p > 0:
+                found.append(name)
+        elif type(m).__name__ in ("DropPath", "StochasticDepth"):
+            p = getattr(m, "drop_prob", getattr(m, "p", None))
+            if p is None or p > 0:
+                found.append(name)
+        elif isinstance(getattr(m, "attn_drop", None), float) and m.attn_drop > 0:
+            found.append(name)
+    return found
+
+
 # ── bit-width sampler ──────────────────────────────────────────────────────────
 
 class BitWidthSampler:
-    """Without-replacement sampler over the full (w_bits, a_bits) Cartesian grid.
+    """I.i.d. uniform sampler over the full (w_bits, a_bits) Cartesian grid (METHOD C1b).
 
-    Exhausts every pair before reshuffling, so each config is seen once per round.
-    `configs` returns all pairs in fixed order — used to drive deterministic validation.
+    Each draw is one cell chosen uniformly at random, independent of earlier draws, from
+    Python's unseeded `random` (C8). The archive drew without replacement (every cell once
+    per round of len(configs)); both have the same expected objective, only the variance
+    differs, and i.i.d. is the simpler one to state. `configs` returns all pairs in fixed
+    order — used to drive deterministic validation.
     """
 
     def __init__(self, w_bits_range: Tuple[int, int], a_bits_range: Tuple[int, int]):
@@ -106,13 +132,9 @@ class BitWidthSampler:
             range(w_bits_range[0], w_bits_range[1] + 1),
             range(a_bits_range[0], a_bits_range[1] + 1),
         ))
-        self._pool: List[Tuple[int, int]] = []
 
     def sample(self) -> Tuple[int, int]:
-        if not self._pool:
-            self._pool = self._all.copy()
-            random.shuffle(self._pool)
-        return self._pool.pop()
+        return random.choice(self._all)
 
     @property
     def configs(self) -> List[Tuple[int, int]]:
@@ -242,9 +264,7 @@ def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
     accum_steps=1 each update follows a single cell of that grid, so consecutive steps chase
     objectives that genuinely conflict (the w4a4 gradient against the w8a8 one) instead of
     their average. Accumulating over a fresh draw per micro-batch makes the applied gradient
-    an unbiased estimate of the expectation itself. With accum_steps equal to the grid size
-    the sampler's without-replacement cycle aligns with the window, so each update is exactly
-    one sweep of every config against a different sample.
+    an unbiased estimate of the expectation itself.
 
     The returned loss stays the plain mean over micro-batches, so it is comparable across
     accum_steps settings; only the scaling applied to `backward()` changes.
@@ -351,6 +371,12 @@ def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cac
     DataLoader would draw its base seed from torch's global RNG on every pass, and the
     probe must leave the training trajectory bit-for-bit unchanged. That also takes
     dataloading off the per-probe cost entirely.
+
+    The probe's forwards run in fp32 whatever training runs in (METHOD B8, open question
+    7): its values become a figure, and every reported number is computed in fp32. The
+    teacher cache it may compare against stays as cached (bf16 on CUDA); that is ~1e-4 in
+    ||psi - phi||^2 on unit features (6.7e-5 ResNet18, 1.4e-4 ViT-B/16, CPU bf16 as a proxy
+    on STL-10 in the unit-2 review), ~7x below the 1e-3 the probe's own checks allow.
     """
     def staged(ds):
         inputs, pos = [], []
@@ -377,12 +403,7 @@ def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cac
                                   exempt=exempt, exempt_bits=exempt_bits))
                 with ctx:
                     for x in inputs:
-                        if use_amp:
-                            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                                z = student(x)
-                        else:
-                            z = student(x)
-                        zs.append(z.float().cpu())
+                        zs.append(student(x).float().cpu())
             finally:
                 student.train(was_training)
                 _freeze_bn(student)
@@ -404,9 +425,16 @@ def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cac
 
 def _observer_summary(observers):
     """Compact snapshot of where the ranges currently sit, logged each epoch so drift is
-    auditable rather than assumed."""
-    los = [o.lo for o in observers.values() if o.ready]
-    his = [o.hi for o in observers.values() if o.ready]
+    auditable rather than assumed.
+
+    Attention-probability (`::p`) observers are left out: P lives in [0, 1] whatever the
+    network does, so it cannot drift, and counting it (~10% of Pillar-0's observers) only
+    dilutes the median the drift-abort guard reads. It also keeps the summary the same
+    set of observers the archive's runs logged.
+    """
+    obs = [o for k, o in observers.items() if o.ready and not k.endswith("::p")]
+    los = [o.lo for o in obs]
+    his = [o.hi for o in obs]
     if not los:
         return None
     return {"n_ready": len(los),
@@ -414,15 +442,25 @@ def _observer_summary(observers):
             "hi_max": float(np.max(his)), "lo_min": float(np.min(los))}
 
 
-def _write_artifacts(out, epoch, avg, state_dict, loss_curve, meta):
+def _observer_state(observers):
+    """Every observer's (lo, hi) plus their shared settings, for the checkpoint (C5)."""
+    any_obs = next(iter(observers.values()), None)
+    return {"ranges": {k: o.state() for k, o in observers.items()},
+            "momentum": getattr(any_obs, "momentum", None),
+            "percentile": getattr(any_obs, "percentile", None)}
+
+
+def _write_artifacts(out, epoch, avg, state_dict, loss_curve, meta, observer_state):
     """Persist the current best checkpoint + loss curve so far.
 
     Called every time a new best is found (not just at the end), so a walltime kill
     or node fault on a long run loses at most the epochs since the last improvement,
     never the whole run — state_dict is already CPU-resident, so this is a plain
-    torch.save, no extra device transfer.
+    torch.save, no extra device transfer. The observer ranges of the same epoch go in
+    with the weights (METHOD C5): provenance for the selected student.
     """
-    torch.save({"epoch": epoch, "student": state_dict}, out / "checkpoint_best.pt")
+    torch.save({"epoch": epoch, "student": state_dict, "observers": observer_state},
+               out / "checkpoint_best.pt")
     _write_results(out, epoch, avg, loss_curve, meta)
 
 
@@ -436,16 +474,21 @@ def _write_results(out, epoch, avg, loss_curve, meta):
 
 # ── public API ───────────────────────────────────────────────────────────────
 
-def _teacher_cache_key(caller_key, seed, n_dataset, subset_idx) -> str:
-    """Identity of a teacher cache: whose features, over which samples, in which order.
+def _teacher_cache_key(caller_key, seed, n_dataset, subset_idx, precision) -> str:
+    """Identity of a teacher cache: whose features, over which samples, in which order,
+    computed in which precision.
 
     `subset_idx` is a seeded permutation, so it carries the row order; the caller's key
     carries what `fit` cannot see (which teacher, which named scans). Positions alone are
     not enough: every replicate trains on a Subset of the same length, so their positions
-    coincide exactly while the scans behind them do not.
+    coincide exactly while the scans behind them do not. `precision` ("bf16" under CUDA
+    autocast, else "fp32") is part of it too (METHOD C7): the same teacher's features
+    differ by ~1e-3 between the two, so a cache written on one device type is not the
+    target set of a run on another.
     """
     h = hashlib.sha256()
-    h.update(f"{caller_key or ''}|seed={seed}|n={n_dataset}|".encode())
+    h.update(f"{caller_key or ''}|seed={seed}|n={n_dataset}|precision={precision}|"
+             .encode())
     h.update(np.asarray(subset_idx, dtype=np.int64).tobytes())
     return h.hexdigest()[:16]
 
@@ -461,7 +504,7 @@ def _write_teacher_cache_key(cache_file: Path, key: str) -> None:
 
 
 def _check_teacher_cache_key(cache_file: Path, key: str) -> None:
-    """Refuse a cache written for a different teacher, sample set or seed.
+    """Refuse a cache written for a different teacher, sample set, seed or precision.
 
     A cache without a key cannot be shown to match, so it is refused too: failing closed
     costs one recomputation, failing open costs a whole training run against the wrong
@@ -476,7 +519,8 @@ def _check_teacher_cache_key(cache_file: Path, key: str) -> None:
     if stored != key:
         raise ValueError(
             f"teacher cache at {cache_file} was written for key {stored} but this run is "
-            f"{key}: a different teacher, scan set or seed. Its rows are the wrong targets "
+            f"{key}: a different teacher, scan set, seed or precision (bf16 on CUDA vs "
+            f"fp32 elsewhere). Its rows are the wrong targets "
             f"for this run even though the shape matches — delete it or use a per-run path.")
 
 
@@ -496,6 +540,8 @@ def fit(
     output_dir: Optional[str] = None,
     device: Optional[torch.device] = None,
     early_stopping: bool = True,
+    val_window: int = 3,
+    patience: int = 10,
     teacher_cache_path: Optional[str] = None,
     teacher_cache_key: Optional[str] = None,
     seed: int = _SEED,
@@ -530,22 +576,29 @@ def fit(
         output_dir: if given, save best checkpoint + loss curve here; else write nothing.
         device:     defaults to CUDA if available, then Apple-Silicon MPS, else CPU.
         early_stopping:
-                    False runs the full `epochs` budget. Use it when the LR schedule
-                    matters: `CosineAnnealingLR(T_max=epochs)` anneals to zero at `epochs`
+                    on by default (METHOD C5). False runs the full `epochs` budget; the
+                    returned student is the selected checkpoint either way. Note that
+                    `CosineAnnealingLR(T_max=epochs)` anneals to zero at `epochs`
                     regardless of when training stops, so an early stop selects a
-                    checkpoint at a non-annealed LR, and two runs that stop at different
-                    epochs are not directly comparable.
+                    checkpoint at a non-annealed LR.
+        val_window: epochs in the moving average of validation loss. The selected
+                    checkpoint is the middle epoch of the best window.
+        patience:   stop after this many full windows without a new best. The earliest
+                    possible stop is epoch `val_window + patience` (13 with the defaults),
+                    so the values belong with the training budget.
         teacher_cache_path:
                     optional .pt path for the cached teacher features. Written if absent,
                     loaded if present — and only if its `<path>.key` sidecar exists and
                     matches this run; a cache without one is refused. The cache depends on
-                    the teacher, the samples, and `seed` (which fixes the row order), so
-                    runs sharing all three can reuse it — which also removes a source of
-                    run-to-run variation.
+                    the teacher, the samples, `seed` (which fixes the row order) and the
+                    precision it was computed in (bf16 on CUDA, else fp32), so runs sharing
+                    all four can reuse it — which also removes a source of run-to-run
+                    variation.
         teacher_cache_key:
                     caller's identity for the teacher and the samples (the harness hashes
                     the teacher checkpoint and the ordered scan names). Combined with
-                    `seed` and the subset order into a key stored beside the cache, and a
+                    `seed`, the subset order and the precision into a key stored beside
+                    the cache, and a
                     cache whose key differs is refused. Without it, two replicates with the
                     same number of training scans would share a cache by row count alone —
                     same shape, wrong teacher targets, nothing raised.
@@ -572,6 +625,9 @@ def fit(
     """
     if accum_steps < 1:
         raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
+    if val_window < 1 or patience < 1:
+        raise ValueError(f"val_window and patience must be >= 1, got {val_window}, "
+                         f"{patience}")
     if a_bits is None:
         raise ValueError("a_bits must be an inclusive (min, max) activation bit-width "
                          "range; weight-only training is not supported")
@@ -593,6 +649,12 @@ def fit(
     for p in teacher.parameters():
         p.requires_grad_(False)
     student = copy.deepcopy(model).to(device)
+    stochastic = _active_stochastic_layers(student)
+    if stochastic:
+        raise ValueError(
+            f"{len(stochastic)} active dropout / stochastic-depth layer(s), e.g. "
+            f"{stochastic[0]!r}: the student would match the teacher's features through a "
+            f"random function (METHOD C4). Build the model with them at 0.")
 
     n_bn = _freeze_bn(student)
 
@@ -610,6 +672,17 @@ def fit(
     perm = rng.permutation(n_subset)
     n_tr = int((1.0 - val_frac) * n_subset)
     train_pos, val_pos = perm[:n_tr], perm[n_tr:]
+    # Validation evaluates batch i at configs[i % len(configs)]; with fewer batches than
+    # cells some cells are never validated and the selection signal ignores them (C5).
+    # Checked before the teacher pass, which on a CT backbone costs an hour.
+    n_cells = (w_bits[1] - w_bits[0] + 1) * (a_bits[1] - a_bits[0] + 1)
+    n_val_batches = -(-len(val_pos) // batch_size)
+    if n_val_batches < n_cells:
+        raise ValueError(
+            f"{n_val_batches} validation batches ({len(val_pos)} samples at batch_size "
+            f"{batch_size}) for {n_cells} bit-width cells: some cells would never be "
+            f"validated. Lower batch_size, raise val_frac, or narrow the w_bits/a_bits "
+            f"ranges.")
 
     # ── cache teacher features once over the whole subset, in order ─────────
     cache_loader = DataLoader(
@@ -617,7 +690,9 @@ def fit(
         num_workers=_NUM_WORKERS, pin_memory=pin, collate_fn=_inputs_collate(collate_fn))
 
     cache_file = Path(teacher_cache_path) if teacher_cache_path else None
-    cache_key = _teacher_cache_key(teacher_cache_key, seed, len(dataset), subset_idx)
+    precision = "bf16" if use_amp else "fp32"
+    cache_key = _teacher_cache_key(teacher_cache_key, seed, len(dataset), subset_idx,
+                                   precision)
     if cache_file is not None and cache_file.exists():
         teacher_cache = torch.load(cache_file, map_location="cpu", weights_only=True)
         if teacher_cache.shape[0] != n_subset:
@@ -680,25 +755,30 @@ def fit(
     configs = sampler.configs
 
     # ── training with moving-average early stopping ─────────────────────────
-    val_history: deque = deque(maxlen=_VAL_WINDOW)
-    state_buffer: deque = deque(maxlen=_VAL_WINDOW)  # (epoch, cpu state_dict)
+    val_history: deque = deque(maxlen=val_window)
+    # (epoch, cpu state_dict, observer state): the observers of the selected epoch are
+    # saved with its weights.
+    state_buffer: deque = deque(maxlen=val_window)
     best_avg = float("inf")
-    best_state = None
+    best_state = best_obs = None
     best_epoch = -1
     no_improve = 0
     loss_curve = []
     meta = {"w_bits": list(w_bits), "a_bits": list(a_bits), "epochs": epochs, "lr": lr,
             "batch_size": batch_size, "accum_steps": accum_steps,
             "n_train": len(train_pos), "n_val": len(val_pos),
-            "early_stopping": early_stopping, "n_bn": n_bn,
+            "early_stopping": early_stopping, "val_window": val_window,
+            "patience": patience, "n_bn": n_bn,
             "seed": seed, "teacher_cache_key": cache_key,
+            "teacher_cache_precision": precision,
             "provenance": provenance(config={
                 "w_bits": list(w_bits),
                 "a_bits": list(a_bits),
                 "epochs": epochs, "lr": lr,
                 "batch_size": batch_size, "accum_steps": accum_steps,
                 "n_train": n_train, "val_frac": val_frac,
-                "early_stopping": early_stopping},
+                "early_stopping": early_stopping, "val_window": val_window,
+                "patience": patience},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
     observer_curve = []
@@ -749,16 +829,17 @@ def fit(
 
         val_history.append(val_loss)
         state_buffer.append(
-            (epoch, {k: v.detach().cpu().clone() for k, v in student.state_dict().items()}))
+            (epoch, {k: v.detach().cpu().clone() for k, v in student.state_dict().items()},
+             _observer_state(observers)))
         avg = sum(val_history) / len(val_history)
-        window_full = len(val_history) == _VAL_WINDOW
+        window_full = len(val_history) == val_window
         is_best = window_full and avg < best_avg
 
         if is_best:
             best_avg = avg
             no_improve = 0
             # Centered pick: the middle epoch of the improving window.
-            best_epoch, best_state = state_buffer[_VAL_WINDOW // 2]
+            best_epoch, best_state, best_obs = state_buffer[val_window // 2]
         elif window_full:
             no_improve += 1
 
@@ -804,13 +885,13 @@ def fit(
         if out is not None:
             if is_best:
                 _write_artifacts(out, best_epoch, best_avg, best_state, loss_curve,
-                                 {**meta, "observer_curve": observer_curve})
+                                 {**meta, "observer_curve": observer_curve}, best_obs)
             else:
                 _write_results(out, best_epoch, best_avg, loss_curve,
                                {**meta, "observer_curve": observer_curve})
 
-        if early_stopping and window_full and no_improve >= _PATIENCE:
-            print(f"[rsqr] early stop: windowed val loss stalled {_PATIENCE} epochs "
+        if early_stopping and window_full and no_improve >= patience:
+            print(f"[rsqr] early stop: windowed val loss stalled {patience} epochs "
                   f"(best avg={best_avg:.4f} @ epoch {best_epoch})")
             break
 
@@ -828,11 +909,12 @@ def fit(
             # rewritten here only so the final loss_curve on disk includes trailing
             # non-best epochs run after it.
             _write_artifacts(out, best_epoch, best_avg, best_state, loss_curve,
-                             {**meta, "observer_curve": observer_curve})
+                             {**meta, "observer_curve": observer_curve}, best_obs)
     else:
         print("[rsqr] no full early-stopping window completed; returning final student")
         if out is not None:
-            torch.save({"epoch": best_epoch, "student": student.state_dict()},
+            torch.save({"epoch": best_epoch, "student": student.state_dict(),
+                        "observers": _observer_state(observers)},
                        out / "checkpoint_best.pt")
             with open(out / "results.json", "w") as f:
                 json.dump({**meta, "observer_curve": observer_curve,

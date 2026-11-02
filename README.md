@@ -84,6 +84,8 @@ student = rsqr.fit(
 )
 
 # `student` now matches `model`'s features across the whole bit-width grid.
+# Validation needs one batch per (w, a) cell: the 35 cells above at batch_size=16 and
+# val_frac=0.1 need at least 5441 samples; `fit` refuses to start otherwise (see below).
 # `model` itself is untouched.
 ```
 
@@ -109,22 +111,26 @@ rsqr.fit(
     collate_fn=None,      # optional; only for datasets needing custom batching
     output_dir=None,      # if set, save best checkpoint + loss curve here
     device=None,          # defaults to CUDA, then Apple-Silicon MPS, else CPU
+    early_stopping=True,  # False runs the full `epochs` budget
+    val_window=3,         # epochs in the moving average of val loss
+    patience=10,          # windows without a new best before stopping
 ) -> nn.Module           # the trained student
 ```
 
 ### Exposed knobs (the "adjust very little")
-`w_bits`, `a_bits`, `epochs`, `lr`, `batch_size`, `n_train`, `val_frac`, `output_dir`.
+`w_bits`, `a_bits`, `epochs`, `lr`, `batch_size`, `n_train`, `val_frac`, `output_dir`,
+`early_stopping`, `val_window`, `patience`.
 
 ### Hardcoded (not exposed, by design)
 | Choice | Value | Why fixed |
 |---|---|---|
 | Loss | cosine feature-matching (`1 - cos(z_student_q, z_teacher)`) | validated best across vision/CT |
-| Bit sampling | without-replacement over the full `(w,a)` grid | guarantees every config is seen each round |
+| Bit sampling | i.i.d. uniform over the full `(w,a)` grid, one draw per micro-batch | same expected objective as any balanced scheme; the simplest to state |
 | Optimizer | Adam | |
 | LR schedule | cosine anneal to 0 over `epochs` | |
 | Weight granularity | per-tensor | |
 | Mixed precision | on when CUDA is available (bf16) | |
-| Early stopping | moving-avg val loss, patience-based | see below |
+| Checkpoint selection | middle epoch of the best `val_window`-epoch moving average of val loss | see below |
 
 The experimental levers from the research scripts (`fp_loss_weight`, `reg_weight`,
 `weight_only_epochs`, `weight_granularity`) are deliberately **not** in the surface —
@@ -168,9 +174,14 @@ partition of input samples used to get a trustworthy stopping signal.
   **Val** deterministically cycles through *every* `(w,a)` config in fixed order, so the
   val loss is stable and reproducible rather than jittering on random bit draws. This is
   what makes early stopping reliable.
-- Early stopping tracks a moving average of val loss and keeps the best checkpoint; it
-  halts when the average stops improving. You get "stops itself when it's done" instead
-  of guessing an epoch count.
+- The val set needs at least one batch per `(w,a)` config, or some configs would never
+  be validated; `fit` refuses to start otherwise.
+- Early stopping tracks a moving average of val loss over `val_window` epochs (default 3)
+  and keeps the middle epoch of the best window; it halts after `patience` (default 10)
+  windows without improvement. You get "stops itself when it's done" instead of guessing
+  an epoch count.
+- `fit` refuses a model with an active dropout or stochastic-depth layer: the student
+  would be matching the teacher through a random function.
 
 ---
 
@@ -189,7 +200,8 @@ anything.
 
 - Always returns the trained `student` in memory.
 - If `output_dir` is given, RSQR also writes the best checkpoint (`checkpoint_best.pt`)
-  and a small `results.json` with the loss curve. If not, it writes nothing.
+  and a small `results.json` with the loss curve. The checkpoint also holds the
+  observers' activation ranges of the selected epoch. If not, it writes nothing.
 
 ---
 
