@@ -434,7 +434,7 @@ def test_seeded_observers_track_the_specs_own_clip(spec_kw, pct):
     calib = calibrate(m, [(torch.randn(2, 6, 8),) for _ in range(3)], n_batches=-1)
     spec = QuantSpec(w_bits=4, a_bits=4, **spec_kw)
     obs, n_layer, n_attn = finetune.seeded_observers(m, spec, calib)
-    assert n_layer == 1 and n_attn == 3
+    assert n_layer == 1 and n_attn == 4                 # q, k, v, P
     assert {o.percentile for o in obs.values()} == {pct}
     for key, o in obs.items():
         assert (o.lo, o.hi) == calib.hists[key].range_for(spec)

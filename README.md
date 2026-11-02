@@ -146,9 +146,12 @@ they were toggles for investigation, not knobs you'd set casually.
 4. **Early-stop on a stable signal**, return the best student (see below).
 
 Fake quantization is applied by temporarily patching the `forward` of every
-`nn.Linear`, `nn.Conv2d`, and `nn.Conv3d` inside the student — so it covers CNNs,
-ViTs, and 3D-conv CT encoders without any per-architecture code. Norm layers are left
-in full precision (standard QAT practice).
+`nn.Linear`, `nn.Conv2d`, and `nn.Conv3d` inside the student, and the function
+`F.scaled_dot_product_attention` (q, k, v and the attention probabilities are quantized
+too). Norm layers, nonlinearities and residual adds are left in full precision (standard
+QAT practice). A matmul computed any other way — a direct `F.linear` call,
+`nn.MultiheadAttention`, a hand-written attention — is refused with an error at the first
+quantized forward rather than silently left in full precision.
 
 ---
 

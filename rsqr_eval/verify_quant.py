@@ -92,8 +92,8 @@ def main():
     # NOT via a forward pre-hook: `quantized_forward` replaces `layer.forward`, and the
     # input quantization happens INSIDE that replacement, so a pre-hook fires first and
     # sees the raw unquantized tensor. Wrapping the quantizer itself is the only place the
-    # post-quantization values exist, and it catches the attention q/k/v sites too, which
-    # belong to no module at all.
+    # post-quantization values exist, and it catches the attention q/k/v/P sites too,
+    # which belong to no module at all.
     acts = []
     real_qa = ptq._fake_quant_affine
 
@@ -160,7 +160,7 @@ def main():
     print(f"[verify]   never executed (no weight quantization call): {len(rows) - ran}")
     bybits = collections.Counter(r[1] for r in rows if r[1] is not None)
     print(f"[verify]   bit-widths actually applied: {dict(bybits)}")
-    n_attn = len([k for k in calib.hists if k.startswith("sdpa#")]) // 3
+    n_attn = len([k for k in calib.hists if k.startswith("sdpa#")]) // 4   # q, k, v, P
     print(f"[verify]   SDPA sites in calibration: {n_attn}")
     print(f"[verify] VERDICT: {'ALL OK' if not bad else f'{len(bad)} FAILING: {bad[:5]}'}")
 

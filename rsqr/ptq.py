@@ -33,7 +33,7 @@ Typical use:
 """
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from fnmatch import fnmatch
 from dataclasses import asdict, dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -42,11 +42,13 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils._python_dispatch import TorchDispatchMode
 
 # Layer types whose weights and input activations are quantized. LayerNorm stays in full
 # precision. Attention is NOT left in FP: `quantized_forward` also patches
-# F.scaled_dot_product_attention, quantizing q/k/v and the post-softmax probabilities (log2
-# grid by default, see `set_attention_prob_quantizer`). PROTOCOL.md §6.1 states the scope.
+# F.scaled_dot_product_attention, quantizing q/k/v and the post-softmax probabilities on the
+# same affine grid as every other activation. METHOD B1 states the scope; `_GemmGuard`
+# checks it on every quantized forward (B1b).
 QUANTIZABLE = (nn.Linear, nn.Conv2d, nn.Conv3d)
 
 _HIST_BINS = 2048
@@ -609,10 +611,13 @@ def _layer_forward(layer: nn.Module, wq: torch.Tensor):
 # 252 Linear layers -- leaving them FP means "W4A4" is not what a reader of the ViT
 # quantization literature (FQ-ViT, PTQ4ViT, RepQ-ViT) would understand by it.
 #
-# So SDPA is patched too: q, k and v are quantized from calibrated ranges like any other
-# activation, and the post-softmax probabilities are quantized on a log2 grid. After this,
-# every matmul in the model is quantized. What stays FP is normalizations, elementwise
-# nonlinearities, pooling and residual adds, which is what every comparable paper does.
+# So SDPA is patched too: q, k, v and the post-softmax probabilities P are quantized like
+# any other activation entering a matmul -- the affine grid of `_fake_quant_affine`, with a
+# range calibrated (evaluation) or observed (training) per site and part (METHOD B1, B5).
+# After this, every matmul in the model is quantized; `_GemmGuard` below checks that this is
+# so on every quantized forward (B1b). What stays FP is normalizations, elementwise
+# nonlinearities, the softmax input, pooling and residual adds, which is what every
+# comparable paper does.
 #
 # Sites are named by call ordinal *and* shape signature. The ordinal alone would silently
 # remap if the call order changed; the shape signature alone can collide when one module
@@ -620,7 +625,6 @@ def _layer_forward(layer: nn.Module, wq: torch.Tensor):
 # calibrated range, which raises rather than quietly quantizing with the wrong one.
 
 _SDPA_REAL = F.scaled_dot_product_attention
-
 
 class _SdpaCounter:
     """Per-forward call ordinal, reset by the wrapper on each top-level module."""
@@ -638,112 +642,27 @@ class _SdpaCounter:
         return key
 
 
-# Octaves of probability represented by the log grid. Attention that is uniform over Nkv
-# keys sits at p = 1/Nkv, which for this backbone's widest window (Nkv=192) is 2^-7.6, so 16
-# octaves reaches well past the useful mass at 2^-16 ~ 1.5e-5. Fixed rather than calibrated:
-# the span of a softmax output is a property of the function, not of the data.
-_PROB_LOG_OCTAVES = 16.0
+def _attn_probs(q, k, dropout_p=0.0, scale=None):
+    """P = softmax(q kᵀ · scale), the second matmul's left operand, made explicit.
 
-
-class _QuantProbsLog2STE(torch.autograd.Function):
-    """Fused log2 fake-quant for attention probabilities, with a straight-through gradient.
-
-    Written as one Function purely for **memory**, for the same reason and with the same
-    shape of failure as `_FakeQuantAffineSTE` above. Composed from autograd ops, the chain
-    `clamp -> log2 -> neg -> clamp -> div -> round -> mul -> exp2 -> sub -> add` allocates
-    eleven tensors the size of the attention matrix, and autograd keeps them until backward.
-    Pillar-0's widest attention site is [4096, 6, 64, 192] -- 0.562 GiB in bf16 -- and two
-    sites have that shape, so this cost ~11 GiB on top of a training step that already
-    peaked at 32.9 GiB. Every training run OOMed in the first epoch on a 40 GB card, while
-    evaluation was fine because it runs under `no_grad` and retains nothing.
-
-    The arithmetic is unchanged. After one allocation for the clamp, every step is in-place
-    on that buffer, which is bit-identical to the composed version for elementwise ops and
-    is verified as such in the tests. `p` itself is never touched in place: `p.clamp()`
-    returns a new tensor and the chain runs on that.
-
-    Backward saves nothing, because the estimator it replaces had no mask: `p + (out -
-    p).detach()` passes the gradient through unchanged everywhere, including where the
-    input was clipped. That is a deliberate carry-over, not an oversight -- switching to a
-    clipped mask (what `_FakeQuantAffineSTE` does) would change what the training run
-    computes, and the point of this rewrite is that it does not.
-    """
-
-    @staticmethod
-    def forward(ctx, p, n_bits):
-        step = _PROB_LOG_OCTAVES / (2 ** n_bits - 1)
-        out = p.clamp(min=1e-30)                       # the one allocation
-        out.log2_().neg_().clamp_(0.0, _PROB_LOG_OCTAVES)
-        out.div_(step).round_().mul_(-step).exp2_()
-        return out
-
-    @staticmethod
-    def backward(ctx, g):
-        return g, None
-
-
-def _quantize_probs_log2(p: torch.Tensor, n_bits: int) -> torch.Tensor:
-    """Fake-quantize post-softmax attention probabilities on a log grid.
-
-    Probabilities live in [0, 1] and are heavily skewed -- most near zero, a few near one --
-    so a *uniform* grid spends nearly all its levels on empty range. Quantizing -log2(p)
-    instead puts the levels where the mass is, following FQ-ViT. No calibration is needed:
-    the range of a softmax output is [0, 1] by construction, which is why these sites get
-    no histogram.
-
-    The levels are spread uniformly across `_PROB_LOG_OCTAVES` rather than landing on
-    integer octaves. FQ-ViT's `round(-log2(p))` is defined for 4 bits, where it happens to
-    span a sensible range -- but its resolution is one octave *whatever* the bit-width, so
-    adding bits only extends the range downward and never refines it. On a grid that spans
-    a2 to a8 that is wrong in a way that matters: it made a8 as lossy as a4 (0.246 vs 0.252
-    max relative error on a pure-attention model), and W8A8 is the near-lossless reference
-    the rest of the grid is read against.
-    """
-    return _QuantProbsLog2STE.apply(p, n_bits)
-
-
-def _attn_math(q, k, v, spec, dropout_p=0.0, scale=None):
-    """SDPA on the math path, with the probabilities quantized between the two matmuls.
-
-    Only reachable when the probabilities are being quantized; that requires seeing the
-    softmax output, which the fused kernel never exposes.
+    The fused kernel never exposes P, so quantizing it (and observing or calibrating its
+    range) needs the math path.
     """
     scale = (q.shape[-1] ** -0.5) if scale is None else scale
     attn = torch.softmax((q @ k.transpose(-2, -1)) * scale, dim=-1)
     if dropout_p:
         attn = F.dropout(attn, p=dropout_p, training=True)
-    return _quantize_probs_log2(attn, spec.a_bits) @ v
+    return attn
 
 
-# Which quantizer the post-softmax attention probabilities get. "log2" (`_quantize_probs_log2`)
-# is what every run up to 2026-10-14 used and stays the default, so nothing already queued or
-# finished changes. "linear" gives P the standard affine quantizer every other activation
-# gets, with its range calibrated like any other activation (a `site::p` histogram) and
-# clipped by the cell's own `a_policy`. Process-wide on purpose: it is set once, by
-# `extract --attn-probs`, before calibration, and must not differ between calibration and
-# evaluation. Read at context entry, so a forward never mixes the two.
-_PROB_QUANTIZERS = ("log2", "linear")
-_PROB_QUANTIZER = "log2"
+def _attn_math(q, k, v, p_range, n_bits, dropout_p=0.0, scale=None):
+    """SDPA on the math path, with P on the affine grid between the two matmuls.
 
-
-def set_attention_prob_quantizer(mode: str) -> None:
-    global _PROB_QUANTIZER
-    if mode not in _PROB_QUANTIZERS:
-        raise ValueError(f"attention prob quantizer must be one of {_PROB_QUANTIZERS}, "
-                         f"got {mode!r}")
-    _PROB_QUANTIZER = mode
-
-
-def attention_prob_quantizer() -> str:
-    return _PROB_QUANTIZER
-
-
-def _attn_math_linear(q, k, v, lo, hi, n_bits, dropout_p=0.0, scale=None):
-    """`_attn_math` with P on the standard affine grid [lo, hi] instead of the log2 one."""
-    scale = (q.shape[-1] ** -0.5) if scale is None else scale
-    attn = torch.softmax((q @ k.transpose(-2, -1)) * scale, dim=-1)
-    if dropout_p:
-        attn = F.dropout(attn, p=dropout_p, training=True)
+    `p_range(attn)` returns P's (lo, hi). It is a callable so a training forward can
+    observe the very P it is about to quantize before reading the range.
+    """
+    attn = _attn_probs(q, k, dropout_p=dropout_p, scale=scale)
+    lo, hi = p_range(attn)
     lo_t = torch.as_tensor(lo, dtype=attn.dtype, device=attn.device)
     hi_t = torch.as_tensor(hi, dtype=attn.dtype, device=attn.device)
     return _fake_quant_affine(attn, lo_t, hi_t, n_bits) @ v
@@ -754,17 +673,53 @@ def _quantized_attention(modules: Sequence[nn.Module], spec: QuantSpec,
                          calibration: Optional[Calibration],
                          observers: Optional[Dict] = None,
                          update_observers: bool = False):
-    """Patch `F.scaled_dot_product_attention` so both attention matmuls are quantized."""
-    seeding = observers is not None and update_observers
+    """Patch `F.scaled_dot_product_attention` so both attention matmuls are quantized.
+
+    Two modes. With `spec.a_bits` set, every part (q, k, v, P) of every site is quantized,
+    taking its range from `observers` (training: observed first when `update_observers`)
+    or else `calibration`, and a part with neither raises: a site is quantized wholly or
+    not at all, in training as in evaluation. With `spec.a_bits=None` and
+    `update_observers`, it is the FP observer-seeding pass: every part is observed and the
+    real kernel runs. Any other `a_bits=None` pass leaves attention alone.
+    """
+    seeding = spec.a_bits is None and observers is not None and update_observers
     if spec.a_bits is None and not seeding:
         yield                                # weight-only / fp cells leave attention alone
         return
 
     counter = _SdpaCounter()
-    linear_probs = _PROB_QUANTIZER == "linear" and spec.a_bits is not None and not seeding
-    if linear_probs and observers is not None:
-        raise NotImplementedError("linear attention-prob quantization takes its range from "
-                                  "calibration; there are no P observers (training path)")
+
+    def observer(key):
+        # Attention sites only exist once a forward has run, so `attach_observers` -- which
+        # enumerates named_modules() -- cannot have created them; the FP seeding pass does,
+        # here. Without that, training silently ran attention in FP while evaluation
+        # quantized it: precisely the train/eval mismatch this scope exists to remove. New
+        # observers inherit the parameters of the ones already attached. Only the seeding
+        # pass creates them: a quantized pass meeting an unseeded site raises like an
+        # unseeded layer, rather than seeding it from one quantized batch.
+        obs = observers.get(key)
+        if obs is None and seeding:
+            proto = next((o for o in observers.values()), None)
+            obs = observers[key] = (
+                EMAPercentileObserver(proto.momentum, proto.percentile)
+                if proto is not None else EMAPercentileObserver())
+        return obs
+
+    def range_of(site, part, t):
+        key = f"{site}::{part}"
+        if observers is not None:
+            obs = observer(key)
+            if obs is not None:
+                if update_observers:
+                    obs.observe(t)
+                if obs.ready:
+                    return obs.lo, obs.hi
+        if calibration is not None and key in calibration.hists:
+            return calibration.hists[key].range_for(spec)
+        raise RuntimeError(
+            f"attention site {site!r} part {part!r} ran with no activation range. The "
+            f"graph has changed since calibration, calibration did not exercise it, or "
+            f"its observer was never seeded. A quantized site never runs in FP.")
 
     def qsdpa(q, k, v, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None,
               **kw):
@@ -778,57 +733,24 @@ def _quantized_attention(modules: Sequence[nn.Module], spec: QuantSpec,
                 "convention differs between callers and guessing it is silent. Extend "
                 "_attn_math deliberately if a backbone needs it.")
         site = counter.site(q, k)
-        qs, n_ready = [], 0
-        for t, part in ((q, "q"), (k, "k"), (v, "v")):
-            key = f"{site}::{part}"
-            lo = hi = None
-            if observers is not None:
-                # Attention sites only exist once a forward has run, so `attach_observers`
-                # -- which enumerates named_modules() -- cannot have created them. Without
-                # this, training silently ran attention in FP while evaluation quantized
-                # it: precisely the train/eval mismatch this scope exists to remove. New
-                # observers inherit the parameters of the ones already attached.
-                obs = observers.get(key)
-                if obs is None and update_observers:
-                    proto = next((o for o in observers.values()), None)
-                    obs = observers[key] = (
-                        EMAPercentileObserver(proto.momentum, proto.percentile)
-                        if proto is not None else EMAPercentileObserver())
-                if obs is not None:
-                    if update_observers:
-                        obs.observe(t)
-                    if obs.ready:
-                        lo, hi = obs.lo, obs.hi
-            if lo is None and calibration is not None and key in calibration.hists:
-                lo, hi = calibration.hists[key].range_for(spec)
-            if spec.a_bits is None or lo is None:
-                qs.append(t)
-                continue
-            qs.append(_fake_quant_affine(
-                t, torch.as_tensor(lo, dtype=t.dtype, device=t.device),
-                torch.as_tensor(hi, dtype=t.dtype, device=t.device), spec.a_bits))
-            n_ready += 1
-
-        if n_ready < 3:
-            # A site is quantized wholly or not at all. Half-quantizing it -- q and k on a
-            # grid, v in full precision -- is a configuration nothing would ever deploy,
-            # and it would silently misreport what the cell measured. Two ways to get here
-            # are legitimate: the observer seeding pass, which is FP by design, and an
-            # a_bits=None cell. Anything else means calibration missed a live site.
-            if not seeding and spec.a_bits is not None:
-                raise RuntimeError(
-                    f"attention site {site!r} ran with no calibrated range. The graph has "
-                    f"changed since calibration, or calibration did not exercise it.")
+        if seeding:
+            # FP by design: observe all four parts, then run the real kernel. P is
+            # recomputed only to be observed, as calibration does.
+            for t, part in ((q, "q"), (k, "k"), (v, "v")):
+                observer(f"{site}::{part}").observe(t)
+            with torch.no_grad():
+                observer(f"{site}::p").observe(_attn_probs(q, k, scale=scale))
             return _SDPA_REAL(q, k, v, dropout_p=dropout_p, scale=scale)
-        if linear_probs:
-            key = f"{site}::p"
-            if calibration is None or key not in calibration.hists:
-                raise RuntimeError(f"attention site {site!r} has no calibrated P range; "
-                                   f"calibrate with the linear prob quantizer selected")
-            plo, phi = calibration.hists[key].range_for(spec)
-            return _attn_math_linear(qs[0], qs[1], qs[2], plo, phi, spec.a_bits,
-                                     dropout_p=dropout_p, scale=scale)
-        return _attn_math(qs[0], qs[1], qs[2], spec, dropout_p=dropout_p, scale=scale)
+
+        with _gemm_site():
+            qs = []
+            for t, part in ((q, "q"), (k, "k"), (v, "v")):
+                lo, hi = range_of(site, part, t)
+                qs.append(_fake_quant_affine(
+                    t, torch.as_tensor(lo, dtype=t.dtype, device=t.device),
+                    torch.as_tensor(hi, dtype=t.dtype, device=t.device), spec.a_bits))
+            return _attn_math(qs[0], qs[1], qs[2], lambda p: range_of(site, "p", p),
+                              spec.a_bits, dropout_p=dropout_p, scale=scale)
 
     # Reset the ordinal at the start of each top-level forward, so site keys are stable
     # across batches instead of counting monotonically forever.
@@ -850,26 +772,21 @@ def _quantized_attention(modules: Sequence[nn.Module], spec: QuantSpec,
 
 @contextmanager
 def _calibrate_attention(model: nn.Module, calib: Calibration):
-    """Record q/k/v histograms at every SDPA site, under the real fused kernel.
+    """Record q/k/v/P histograms at every SDPA site, under the real fused kernel.
 
-    Probabilities are deliberately not recorded: their range is [0, 1] by construction and
-    the log2 quantizer needs no data. So calibration never has to leave the fused path.
+    P is recomputed outside the kernel purely to be recorded, exactly as `_attn_math` will
+    compute it (no dropout: calibration runs in eval), so the model's own output still
+    comes from the fused path.
     """
     counter = _SdpaCounter()
-    record_p = _PROB_QUANTIZER == "linear"
 
     def spy(q, k, v, *a, **kw):
         site = counter.site(q, k)
         for t, part in ((q, "q"), (k, "k"), (v, "v")):
             calib.hists.setdefault(f"{site}::{part}", ActHistogram()).update(t)
-        if record_p:
-            # The linear quantizer needs P's range, which the fused kernel never exposes:
-            # recompute it exactly as `_attn_math_linear` will (no dropout: eval).
-            scale = kw.get("scale")
-            scale = (q.shape[-1] ** -0.5) if scale is None else scale
-            p = torch.softmax((q @ k.transpose(-2, -1)) * scale, dim=-1)
-            calib.hists.setdefault(f"{site}::p", ActHistogram()).update(p)
-            del p
+        p = _attn_probs(q, k, scale=kw.get("scale"))
+        calib.hists.setdefault(f"{site}::p", ActHistogram()).update(p)
+        del p
         return _SDPA_REAL(q, k, v, *a, **kw)
 
     orig = model.forward
@@ -887,6 +804,98 @@ def _calibrate_attention(model: nn.Module, calib: Calibration):
         model.forward = orig
 
 
+# ---------------------------------------------------------------------------
+# Coverage guard (METHOD B1b)
+# ---------------------------------------------------------------------------
+#
+# Quantization works by swapping the `forward` of each Linear/Conv module and the one
+# function `F.scaled_dot_product_attention`. Code that does the same math by another route
+# runs in FP *silently*: a direct `F.linear(x, self.weight)` call, a hand-written
+# `q @ kᵀ -> softmax -> @ v` (Pillar-0's fallback when a mask is passed or every SDP backend
+# flag is off; timm's when `fused_attn` is false), or another attention kernel. Nothing in
+# the patching can see such a route, so this watches below it: a dispatch mode records every
+# matmul-type aten op that executes inside a quantized model's forward and raises if one ran
+# outside a quantized site. Sites (a patched layer's forward, a patched attention call) mark
+# themselves with `_gemm_site`. Active whenever the activations are quantized; an a_bits=None
+# pass (fp, weight-only, observer seeding) runs its activations in FP by design and is not
+# guarded.
+
+_GEMM_OPS = frozenset({
+    "mm", "addmm", "bmm", "baddbmm", "addbmm", "matmul", "linear", "mv", "addmv", "dot",
+    "vdot", "addr", "einsum", "_int_mm", "_scaled_mm", "convolution", "conv1d", "conv2d", "conv3d",
+    "conv_transpose1d", "conv_transpose2d", "conv_transpose3d", "scaled_dot_product_attention",
+})
+
+
+def _is_gemm(func) -> bool:
+    # addmm_ is addmm, in place. A higher-order operator has no overloadpacket.
+    name = getattr(func, "overloadpacket", func).__name__.rstrip("_")
+    return name in _GEMM_OPS or name.startswith("_scaled_dot_product") or "convolution" in name
+
+
+class _GemmGuard(TorchDispatchMode):
+    """Raises on any matmul-type op that runs while no quantized site is executing."""
+
+    def __init__(self):
+        super().__init__()
+        self.depth = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if self.depth == 0 and _is_gemm(func):
+            shapes = [tuple(a.shape) for a in args if isinstance(a, torch.Tensor)]
+            raise RuntimeError(
+                f"{func} {shapes} ran outside every quantized site, i.e. in full precision "
+                f"inside a quantized forward. Something computes a Linear/Conv/attention by "
+                f"a route quantized_forward does not patch: a direct F.linear/F.conv call, "
+                f"a hand-written attention, or another attention kernel (METHOD B1b).")
+        return func(*args, **(kwargs or {}))
+
+
+_GUARDS: List[_GemmGuard] = []          # the active guards, innermost last
+
+
+@contextmanager
+def _gemm_site():
+    """Mark the code inside as a quantized site for the active coverage guard."""
+    g = _GUARDS[-1] if _GUARDS else None
+    if g is not None:
+        g.depth += 1
+    try:
+        yield
+    finally:
+        if g is not None:
+            g.depth -= 1
+
+
+@contextmanager
+def _guarded(modules: Sequence[nn.Module]):
+    """Run each top-level module's forward under a `_GemmGuard`.
+
+    Only the forward: the loss and backward run outside, where matmuls (gradients, the
+    cosine) are not model GEMMs. A forward that starts while a guard is already active (a
+    nested context, or a listed submodule of a listed module) runs under that guard: a
+    second mode would see the ops the first one re-dispatches, with its own depth at 0.
+    """
+    originals = [(m, m.forward) for m in modules]
+    for m, orig in originals:
+        def guarded_forward(*a, _orig=orig, **kw):
+            if _GUARDS:
+                return _orig(*a, **kw)
+            g = _GemmGuard()
+            _GUARDS.append(g)
+            try:
+                with g:
+                    return _orig(*a, **kw)
+            finally:
+                _GUARDS.pop()
+        m.forward = guarded_forward
+    try:
+        yield
+    finally:
+        for m, orig in originals:
+            m.forward = orig
+
+
 @contextmanager
 def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                       calibration: Optional[Calibration] = None,
@@ -899,9 +908,13 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
     """Patch every quantizable layer to run fake-quantized, then restore on exit.
 
     Activation ranges come from, in order of precedence: `observers` (training), then
-    `calibration` (static PTQ). A layer whose range is unavailable from the requested source
-    is left with FP activations rather than silently falling back to a different policy — a
-    silent fallback would mean the reported scheme is not the scheme that ran.
+    `calibration` (static PTQ). A layer or attention site that runs with no range from
+    either raises, in training as in evaluation: running it in FP, or falling back to a
+    different policy, would mean the reported scheme is not the scheme that ran. Layers
+    that never execute are harmless.
+
+    With `base_spec.a_bits` set, every matmul-type op inside the modules' forward must come
+    from a quantized site, or the forward raises (`_GemmGuard`, METHOD B1b).
 
     Weights are re-quantized on every forward from their current values, so this is correct
     during training when the weights are still moving.
@@ -973,7 +986,7 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                             # pre-clamping would make its straight-through mask all-true
                             # and leak gradient to saturated activations.
                             xq = _fake_quant_affine(x, lo_t, hi_t, sp.a_bits)
-                        elif not (observers is not None and update_observers):
+                        else:
                             # Reached only if this layer actually runs. Registration alone
                             # is not enough to demand a range: models routinely contain
                             # layers that never execute on a given forward path (CT-CLIP's
@@ -981,11 +994,15 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                             # than at patch time keeps unused layers harmless while still
                             # refusing to silently run a *live* layer in FP, which would
                             # make the reported scheme differ from the scheme that ran.
+                            # Training is no exception: an observer that was never seeded
+                            # used to let its layer train in FP without a word.
                             raise RuntimeError(
-                                f"layer {nm!r} ran with no calibrated activation range for "
-                                f"a_policy={sp.a_policy!r}. Calibrate on data that "
+                                f"layer {nm!r} ran with no activation range for "
+                                f"a_policy={sp.a_policy!r}: not calibrated, and no seeded "
+                                f"observer. Calibrate (or seed the observers) on data that "
                                 f"exercises this layer.")
-                    return _layer_forward(lyr, quantize_weight(lyr.weight, sp, am))(xq)
+                    with _gemm_site():
+                        return _layer_forward(lyr, quantize_weight(lyr.weight, sp, am))(xq)
                 return q_forward
 
             layer.forward = make()
@@ -998,11 +1015,12 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
               f"range. That is expected for layers off the executed forward path; if one "
               f"of them does run, it will raise rather than quietly fall back to FP.")
 
+    guard = _guarded(modules) if base_spec.a_bits is not None else nullcontext()
     try:
         # Attention matmuls: patched for the duration of the context, so every matmul in
         # the model is quantized rather than only those owned by a Linear/Conv module.
         with _quantized_attention(modules, base_spec, calibration, observers,
-                                  update_observers):
+                                  update_observers), guard:
             yield
     finally:
         for layer, orig in patched:

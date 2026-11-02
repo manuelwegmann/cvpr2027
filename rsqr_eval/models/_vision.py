@@ -89,8 +89,25 @@ def build_backbone(arch: str) -> nn.Module:
         m.fc = nn.Identity()
         return _Features(m)
     if arch == "vit_b16":
-        return _Features(_timm_vit_with_torchvision_weights())
+        return _Features(assert_fused_attention(_timm_vit_with_torchvision_weights()))
     raise ValueError(f"unknown arch {arch!r}")
+
+
+def assert_fused_attention(model: nn.Module) -> nn.Module:
+    """Every timm attention block must call `F.scaled_dot_product_attention` (METHOD B1b).
+
+    timm decides once, at build time, from `use_fused_attn()`: with `TIMM_FUSED_ATTN=0` or
+    in export mode a block computes `q @ kᵀ -> softmax -> @ v` by hand instead, which
+    `rsqr.ptq` cannot patch. The coverage guard would refuse that at the first quantized
+    forward; this says why at build time.
+    """
+    off = [n for n, m in model.named_modules()
+           if hasattr(m, "fused_attn") and not m.fused_attn]
+    if off:
+        raise RuntimeError(f"{len(off)} attention block(s) built without fused attention "
+                           f"(e.g. {off[0]!r}): their matmuls would bypass the quantizer. "
+                           f"Unset TIMM_FUSED_ATTN / leave export mode.")
+    return model
 
 
 def _timm_vit_with_torchvision_weights() -> nn.Module:

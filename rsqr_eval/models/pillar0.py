@@ -89,7 +89,24 @@ class Pillar0ImageTower(nn.Module):
         return torch.nn.functional.normalize(feats, dim=-1)
 
 
+def assert_sdpa_path() -> None:
+    """Pillar-0's attention must take its `F.scaled_dot_product_attention` call (B1b).
+
+    `multimodal_msa.py` (both copies) calls it only when `mask is None` and at least one of
+    the four `torch.backends.cuda.*_sdp_enabled()` flags is on; otherwise it computes
+    `q @ kᵀ -> softmax -> @ v` by hand, which `rsqr.ptq` cannot patch. A mask sends it
+    down that path too; the coverage guard refuses the hand-written path at the first
+    quantized forward, whichever way it is reached. This catches the flags at build time.
+    """
+    b = torch.backends.cuda
+    if not (b.flash_sdp_enabled() or b.cudnn_sdp_enabled() or b.mem_efficient_sdp_enabled()
+            or b.math_sdp_enabled()):
+        raise RuntimeError("every torch SDP backend is disabled, so Pillar-0's attention "
+                           "would take its hand-written path, which bypasses the quantizer")
+
+
 def build_model(checkpoint=None) -> nn.Module:
+    assert_sdpa_path()
     modeling, config_mod = _remote_modules()
 
     blob = json.load(open(os.path.join(REPO, "config.json")))

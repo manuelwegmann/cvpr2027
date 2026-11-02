@@ -40,8 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr._provenance import provenance                                    # noqa: E402
 from rsqr.ptq import (Calibration, QuantSpec, calibrate_many,             # noqa: E402
-                      parse_bits, quantized_forward, select_policy,
-                      set_attention_prob_quantizer)
+                      parse_bits, quantized_forward, select_policy)
 from rsqr_eval import _slurm, labels as labels_mod, models   # noqa: E402
 from rsqr_eval.splits import (CALIB_SEED, assert_checkpoint_split,  # noqa: E402
                               resolve_and_persist, split_fingerprint)
@@ -255,6 +254,19 @@ def agreement_table(payload, cells):
     return pd.DataFrame(rows)
 
 
+def require_p_ranges(calib, path):
+    """Exit if a calibration has attention sites but no P ranges.
+
+    Archive calibrations under the retired log2 P quantizer recorded q/k/v only. Reusing
+    one would make every quantized attention site raise at E2, after the policy search
+    has started; this says why, before.
+    """
+    hk = calib.hists
+    if any(k.endswith("::q") for k in hk) and not any(k.endswith("::p") for k in hk):
+        sys.exit(f"{path} has no attention-probability (P) ranges: it predates linear P "
+                 f"(METHOD B5). Use a fresh --out.")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True,
@@ -297,12 +309,6 @@ def main():
                          "full Pillar-0 grid (E1 ~3h + E2 ~34h + E3 ~12.5h) exceeds the "
                          "48h partition cap, so it runs as two jobs: this one, then an "
                          "afterok one with --skip-selection.")
-    ap.add_argument("--attn-probs", choices=("log2", "linear"), default="log2",
-                    help="quantizer for the post-softmax attention probabilities. 'log2' "
-                         "is what every run before 2026-10-14 used and stays the default. "
-                         "'linear' gives them the standard affine quantizer, with a range "
-                         "calibrated like any other activation (needs a fresh E1, so use "
-                         "a new --out). Stamped into features.npz and the provenance.")
     _slurm.add_argument(ap)
     args = ap.parse_args()
     # Checked here, not in spec_for: an unknown scheme would otherwise surface only after
@@ -374,8 +380,10 @@ def main():
             print(f"[extract] {name}: {'student ' + path if path else 'pretrained backbone'}")
         nets[name] = m.to(device).eval()
 
-    # A backbone leaning on op types outside rsqr.ptq.QUANTIZABLE would leave them silently
-    # in full precision, so the count is printed rather than assumed.
+    # Informational. A backbone computing a matmul outside rsqr.ptq.QUANTIZABLE modules and
+    # SDPA no longer runs it silently in FP: the coverage guard (METHOD B1b) refuses it at
+    # the first quantized forward. This print says how much of the model the patched
+    # modules own.
     from rsqr.ptq import QUANTIZABLE
     # Layers the backbone declares as high-precision (e.g. the stem conv, whose input IS
     # the image). Empty for backbones that declare nothing, so this is a no-op elsewhere.
@@ -402,9 +410,6 @@ def main():
         print(f"[extract]   parameters left FP by design in {len(outside)} module(s): "
               f"{', '.join(sorted({type(dict(_probe.named_modules())[n]).__name__ for n in outside}))}")
 
-    set_attention_prob_quantizer(args.attn_probs)
-    print(f"[extract] attention probabilities: {args.attn_probs} quantizer")
-
     # ── E1: calibrate ─────────────────────────────────────────────────────
     calib_path = os.path.join(args.out, "calibration")
     os.makedirs(calib_path, exist_ok=True)
@@ -420,9 +425,7 @@ def main():
             c.save(f"{calib_path}/{n}.npz")
     for n in nets:
         calibs[n] = Calibration.load(f"{calib_path}/{n}.npz")
-        if args.attn_probs == "linear" and not any(k.endswith("::p") for k in calibs[n].hists):
-            sys.exit(f"{calib_path}/{n}.npz has no attention-probability ranges: it was "
-                     f"calibrated for the log2 quantizer. Use a fresh --out.")
+        require_p_ranges(calibs[n], f"{calib_path}/{n}.npz")
         print(f"[extract] E1 {n}: {len(calibs[n].hists)} layers calibrated "
               f"over {calibs[n].n_batches} batches")
 
@@ -554,9 +557,6 @@ def main():
         # consumer, so cells from different replicates cannot be compared by accident.
         "split_id": np.array(split_id),
     }
-    if args.attn_probs != "log2":
-        # Only stamped when it differs, so a default extraction writes the same keys as before.
-        payload["attn_probs"] = np.array(args.attn_probs)
     for key, chunks in acc.items():
         payload[key] = torch.cat(chunks).numpy().astype(np.float32)
 

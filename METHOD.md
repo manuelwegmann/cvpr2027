@@ -206,6 +206,24 @@ choice (2026-10-20).
     Pillar-0 mask is always `None`.
   - A test plants a hand-written attention and an `F.linear` caller in the tiny test
     backbone and checks that the guard fires.
+
+  **Built 2026-11-02 (step 4, unit 1b):** `rsqr.ptq._GemmGuard`, a `TorchDispatchMode`
+  around each top-level module's forward whenever the activations are quantized. Any
+  matmul-type aten op (mm/addmm/bmm/convolution/SDPA kernels and their in-place forms)
+  executing outside a patched layer or patched attention call raises. Notes:
+  - The planted routes live in `tests/test_coverage_guard.py` (direct `F.linear`,
+    hand-written attention, functional conv, in-place `addmm_`), not in the tiny backbone,
+    which the finetune tests need unchanged.
+  - Not guarded, by design: passes whose activations are FP (fp, weight-only cells, the
+    observer-seeding pass), and everything outside the forward (loss, backward).
+  - Build-time asserts: `_vision.assert_fused_attention`, `pillar0.assert_sdpa_path` (at
+    least one SDP backend flag on). Pillar-0 never passes a mask; one would send it down
+    the hand-written path, which the guard refuses.
+  - Verified on CPU: STL-10 ResNet18 and ViT-B/16 pass. Pillar-0 is clean by reading its
+    code (every GEMM is a Linear, Conv3d or SDPA call); its runtime check is the first GPU
+    run, since a forward needs a full 384³ volume.
+  - Cost: a Python callback per aten op, ~13-24 µs on CPU; +43% on an STL-10 ViT-B/16 CPU
+    forward. Unmeasured on GPU; see PORTING.md, step 4 leftovers.
 - **B2. Weight grid.** Symmetric, one scale per output channel, scale = clip / qmax.
   *Archive:* the clamp is `[−qmax − 1, qmax]` (`rsqr/ptq.py:203-206`). Under mse clipping
   saturated negative weights reach −qmax − 1, so one weight gets one extra level on the
@@ -257,6 +275,11 @@ choice (2026-10-20).
     - Nothing reported changes, because training used log2 throughout, as known.
     - The build must separate the FP seeding pass from quantized training and refuse any
       site or layer that runs unquantized under a quantized spec (with B1b).
+  - **Built 2026-11-02 (step 4, unit 1b):** log2 removed; calibration records P at every
+    site; the FP seeding pass (`a_bits=None` with observers updating) creates and seeds the
+    q/k/v/P observers, and only it creates them; a quantized pass observes each part before
+    quantizing it (training) and reads observers ahead of calibration; any layer or part
+    without a range raises, in training as in evaluation.
 - **B6. Exemptions.**
   - Held at max(cell bits, 8): the Pillar-0 stem `visual.patch_embeds.abdomen_ct.conv_down.0`
     and its 36 `*cpb_mlp*` positional-embedding Linears; STL-10 `conv1` (ResNet) and

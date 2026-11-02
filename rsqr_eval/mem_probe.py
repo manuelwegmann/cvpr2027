@@ -59,13 +59,22 @@ def main():
                          "with 7 GiB of headroom.")
     ap.add_argument("--w-bits", type=int, default=4)
     ap.add_argument("--a-bits", type=int, default=4,
-                    help="-1 for a weight-only probe (full-precision activations), which "
-                         "skips the quantized-attention path entirely")
+                    help="-1 for a weight-only probe (full-precision activations): "
+                         "attention runs the FP kernel; with the observers updating, P is "
+                         "also computed explicitly at every site to be observed")
     ap.add_argument("--stage-class", default="AtlasStage",
                     help="class name to wrap in torch.utils.checkpoint")
     ap.add_argument("--submit", action="store_true")
     ap.add_argument("--sbatch", action="append", default=[], metavar="KEY=VALUE")
     args = ap.parse_args()
+    if args.grad_checkpoint and args.quantized and args.a_bits >= 0:
+        # The non-reentrant recompute re-enters the patched SDPA after the per-forward site
+        # ordinal has moved on, so it asks for attention sites that were never seeded and
+        # raises. Before step-4 unit 1b it silently seeded new observers from the quantized
+        # recompute (wrong ranges, no error). Supporting it needs site keys that are stable
+        # under recompute.
+        sys.exit("--grad-checkpoint with a quantized-activation probe is not supported: "
+                 "checkpoint recompute renumbers the attention sites")
 
     if args.submit:
         from rsqr_eval import _slurm
@@ -92,7 +101,8 @@ def main():
         ebits = int(getattr(pillar0, "HIGH_PRECISION_BITS", 8))
         obs = attach_observers(model)
         # Seed exactly as _init_observers does: FP spec, update_observers=True. This is
-        # also what creates the 72 attention observers, which only exist after a forward.
+        # also what creates the attention observers (q, k, v, P per site), which only
+        # exist after a forward.
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
             for _ in range(2):
                 with quantized_forward([model], QuantSpec(), None, observers=obs,

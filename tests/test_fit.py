@@ -198,7 +198,7 @@ def test_accum_steps_divides_the_optimizer_steps_per_epoch():
     with a short trailing window still getting its own step (5 batches, accum 2 -> 3)."""
     from torch.utils.data import DataLoader
 
-    from rsqr.fit import _Aligned, _make_collate, _train_epoch
+    from rsqr.fit import _Aligned, _init_observers, _make_collate, _train_epoch
     from rsqr.ptq import attach_observers
 
     class _Counting(torch.optim.SGD):
@@ -214,9 +214,13 @@ def test_accum_steps_divides_the_optimizer_steps_per_epoch():
         loader = DataLoader(_Aligned(data, list(range(n)), list(range(n))),
                             batch_size=1, shuffle=False, num_workers=0,
                             collate_fn=_make_collate(None))
+        # Seeded first, as rsqr.fit does: a quantized layer without a range now raises.
+        observers = attach_observers(model)
+        _init_observers(model, loader, observers, torch.device("cpu"), use_amp=False,
+                        n_batches=1)
         _train_epoch(model, loader, _Counting(model.parameters(), lr=0.1), _FixedSampler(),
                      torch.randn(n, 8), torch.device("cpu"), use_amp=False,
-                     observers=attach_observers(model), accum_steps=accum)
+                     observers=observers, accum_steps=accum)
         assert _Counting.n_steps == expected, (n, accum, _Counting.n_steps)
 
 

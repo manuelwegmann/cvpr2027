@@ -373,7 +373,7 @@ def test_uncalibrated_layer_raises_when_it_actually_runs():
     """
     m = _model()
     with quantized_forward([m], QuantSpec(w_bits=4, a_bits=4), Calibration()):
-        with pytest.raises(RuntimeError, match="no calibrated activation range"):
+        with pytest.raises(RuntimeError, match="no activation range"):
             m(torch.randn(2, 32))
 
 
@@ -548,16 +548,17 @@ class _Attn(nn.Module):
 
 
 def test_attention_observers_inherit_the_attached_percentile():
-    """Attention sites get their observers lazily, on the first training forward; they
-    must take the percentile and momentum the caller attached, not the defaults."""
+    """Attention sites get their observers lazily, in the FP seeding pass (q, k, v and P);
+    they must take the percentile and momentum the caller attached, not the defaults."""
     torch.manual_seed(0)
     m = _Attn()
     obs = attach_observers(m, momentum=0.5, percentile=97.0)
-    with torch.no_grad(), quantized_forward([m], QuantSpec(w_bits=8, a_bits=8),
-                                            observers=obs, update_observers=True):
+    with torch.no_grad(), quantized_forward([m], QuantSpec(), observers=obs,
+                                            update_observers=True):
         m(torch.randn(2, 6, 8))
-    attn = [o for key, o in obs.items() if "::" in key]
-    assert attn and {(o.percentile, o.momentum) for o in attn} == {(97.0, 0.5)}
+    attn = {key.rsplit("::", 1)[1]: o for key, o in obs.items() if "::" in key}
+    assert sorted(attn) == ["k", "p", "q", "v"]
+    assert {(o.percentile, o.momentum) for o in attn.values()} == {(97.0, 0.5)}
 
 
 def test_observer_subsamples_above_quantile_cap():
@@ -593,9 +594,9 @@ def test_observers_only_update_when_asked():
             m(torch.randn(4, 32))
     assert not any(o.ready for o in obs.values())
 
+    # The FP seeding pass is what updates them (a quantized pass needs them ready).
     with torch.no_grad():
-        with quantized_forward([m], QuantSpec(w_bits=8, a_bits=8, a_policy="percentile"),
-                               observers=obs, update_observers=True):
+        with quantized_forward([m], QuantSpec(), observers=obs, update_observers=True):
             m(torch.randn(4, 32))
     assert all(o.ready for o in obs.values())
 
