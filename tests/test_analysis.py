@@ -9,6 +9,7 @@ import argparse
 import os
 import subprocess
 import sys
+import zlib
 
 import numpy as np
 import pandas as pd
@@ -35,8 +36,10 @@ def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0):
             scheme = "fp" if cfg == "fp" else "ptq_best"
             key = f"feat_{model}__{cfg}" + ("" if cfg == "fp" else f"__{scheme}")
             # Teacher features are a deterministic function of the model+config alone, so
-            # two files agree exactly unless `shift` deliberately breaks them.
-            g = np.random.default_rng(abs(hash((model, cfg))) % 2**32)
+            # two files agree exactly unless `shift` deliberately breaks them. crc32, not
+            # hash(): Python salts string hashes per process, so hash() redrew the data on
+            # every run.
+            g = np.random.default_rng(zlib.crc32(f"{model}|{cfg}".encode()))
             payload[key] = (g.normal(size=(n, d)).astype(np.float32)
                             + y[:, None] * 0.8 + shift)
             cells.append(f"{model}|{cfg}|{scheme}|{key}")
@@ -146,6 +149,24 @@ def test_did_is_each_model_against_its_own_fp():
     assert did.loc["s", "w4a4"] == pytest.approx(0.06)
     assert "fp" not in did.columns          # fp is the baseline, never a bar
     assert "teacher" not in did.index       # the teacher IS the zero line
+
+
+def test_did_per_condition_is_teacher_drop_minus_student_drop():
+    """The printed endpoint goes through did_per_condition, not did_table, so it gets its
+    own hand-computed check: the summary test derives its expected value from this same
+    function and cannot see a sign error in it."""
+    df = pd.DataFrame([
+        # c1: teacher loses 0.10, student 0.04 -> +0.06; c2 has no student row -> dropped
+        dict(condition="c1", model="teacher", config="fp", auc=0.80),
+        dict(condition="c1", model="teacher", config="w4a4", auc=0.70),
+        dict(condition="c1", model="s", config="fp", auc=0.60),
+        dict(condition="c1", model="s", config="w4a4", auc=0.56),
+        dict(condition="c2", model="teacher", config="fp", auc=0.90),
+        dict(condition="c2", model="teacher", config="w4a4", auc=0.50),
+    ])
+    wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc")
+    d = _analysis.did_per_condition(wide, ["c1", "c2"], "teacher", "s", "w4a4")
+    assert d.tolist() == pytest.approx([0.06])
 
 
 def test_did_averages_after_differencing_not_before():
@@ -277,7 +298,13 @@ def test_nested_dids_are_computed_from_the_nested_column(tmp_path):
     wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc_nested")
     d = _analysis.did_per_condition(wide, CONDS, "teacher", "s_a", "w4a4")
     assert len(d) == len(CONDS)                     # endpoint always included
-    assert f"DiD={d.mean():+.4f}" in summary.split("nested C, PRIMARY")[1].split("===")[1]
+    # Compared as numbers, not as 4-decimal strings. AUROC on this fixture is a multiple of
+    # 1/7200, so the DiD can sit exactly on a rounding tie (0.04875 once), and read_csv is
+    # not round-trip exact (1 ULP), so the summary and the CSV could round a tie apart.
+    section = summary.split("nested C, PRIMARY")[1].split("===")[1]
+    line = next(l for l in section.splitlines() if l.split()[:1] == ["s_a"])
+    printed = float(line.split("DiD=")[1].split()[0])
+    assert abs(printed - d.mean()) <= 0.5e-4 + 1e-12
     assert "at w2a4, ptq_best, nested" not in summary
 
 

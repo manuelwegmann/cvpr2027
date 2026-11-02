@@ -29,13 +29,12 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Step 3 is complete once R9 is committed.** Next, in order: the flaky-test fix (a small
-   unit, see `PORTING.md` leftovers), then step 4 (the METHOD changes, below). Settle each
-   open question in `METHOD.md` before the step-4 unit that needs it. The user commits
-   after each unit.
-3. **Current test baseline: 351 passed, 1 skipped, 0 failed** (after R9). The skip is
-   `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not ported); it is
-   rewritten on a synthetic split in the step-4 QAT-arm unit.
+2. **Step 3 is complete** (R9 committed). The flaky-test fix is done and awaits the user's
+   commit. Next: step 4 (the METHOD changes, below). Settle each open question in
+   `METHOD.md` before the step-4 unit that needs it. The user commits after each unit.
+3. **Current test baseline: 352 passed, 1 skipped, 0 failed** (after the flaky-test fix).
+   The skip is `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not
+   ported); it is rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
    Hendrix is Python 3.6 and must not be used):
    `cd /home/nlr950/Dir/rsqr_gefion && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 /home/nlr950/Dir/rsqr/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs`
@@ -146,7 +145,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. R9 is done and awaits the user's commit.
+- Nothing is running. The flaky-test fix is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -402,3 +401,4 @@ commit summary handed over.
 | 2026-10-27 | R6 committed; R7 done (3/3 reviewers; `collect_bn_stats` now pinned by 6 tests); awaiting commit |
 | 2026-10-30 | R7 committed; R8 done (3/3 reviewers; retired-name exit test added); awaiting commit |
 | 2026-10-30 | R8 committed; R9 done (3/3 reviewers; grid retention-anchor test added); step 3 complete; awaiting commit |
+| 2026-10-30 | R9 committed; flaky-test fix done (3/3 reviewers; cause was a 4th-decimal tie plus pandas 3 `read_csv` 1-ULP drift, not only the seed; `did_per_condition` sign test added); awaiting commit |
