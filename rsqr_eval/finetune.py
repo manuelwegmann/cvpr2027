@@ -134,18 +134,17 @@ def selected_spec(ptq_dir, cell_model, w_bits, a_bits):
     return spec, key
 
 
-def observer_tails(spec):
-    """Observer percentiles that reproduce the spec's activation clip.
+def observer_percentile(spec):
+    """The observer percentile that reproduces the spec's activation clip.
 
-    `ActHistogram.percentile(p)` is TWO-sided: p=99.9 clips 0.05% off each end. The
-    observer's (p_low, p_high) are one-sided, so p=99.9 is (0.05, 99.95) -- not the
-    observer's default (0.1, 99.9), which is the 99.8 clip.
+    Observer and `ActHistogram.percentile` share one two-sided definition (METHOD C3), so
+    this is the spec's own percentile; minmax is the 100 clip. Before C3 the observer took
+    one-sided tails and this function converted between the two.
     """
     if spec.a_policy == "minmax":
-        return 0.0, 100.0
+        return 100.0
     if spec.a_policy == "percentile":
-        tail = (100.0 - spec.a_percentile) / 2.0
-        return tail, 100.0 - tail
+        return spec.a_percentile
     sys.exit(f"a_policy={spec.a_policy!r} has no training-time observer equivalent; "
              f"only percentile and minmax activation clips can be tracked during QAT")
 
@@ -159,13 +158,13 @@ def seeded_observers(model, spec, calibration):
     they are created here from the histogram keys instead. During phase 2 the observers
     keep tracking the moving activations by EMA, from that starting point.
     """
-    p_low, p_high = observer_tails(spec)
-    observers = attach_observers(model, p_low=p_low, p_high=p_high)
+    pct = observer_percentile(spec)
+    observers = attach_observers(model, percentile=pct)
     n_layer = n_attn = 0
     for key, hist in calibration.hists.items():
         obs = observers.get(key)
         if obs is None:
-            obs = observers[key] = EMAPercentileObserver(p_low=p_low, p_high=p_high)
+            obs = observers[key] = EMAPercentileObserver(percentile=pct)
             n_attn += 1
         else:
             n_layer += 1
@@ -539,7 +538,7 @@ def main():
                                                       Calibration.load(calib_path))
         print(f"[finetune] observers seeded from {calib_path}: {n_layer} layers + "
               f"{n_attn} attention tensors at "
-              f"({observers_tail_str(spec)})", flush=True)
+              f"percentile={observer_percentile(spec):g}", flush=True)
 
     pos = float(tr_y.sum())
     pos_weight = torch.tensor([(len(tr_y) - pos) / max(pos, 1.0)], device=device)
@@ -776,11 +775,6 @@ def main():
             sys.exit("[finetune] GATE FAILED: finetuning did not beat this backbone's own "
                      "frozen head on the holdout, so there is nothing for a QAT comparison "
                      "to measure. Stopping the chain here is the point.")
-
-
-def observers_tail_str(spec):
-    lo, hi = observer_tails(spec)
-    return f"p_low={lo:g}, p_high={hi:g}"
 
 
 def run_phase(model, head, train_loader, val_loader, opt, sched, spec, observers, device,

@@ -29,11 +29,12 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Step 3 is complete** (R9 committed). The flaky-test fix is done and awaits the user's
-   commit. Next: step 4 (the METHOD changes, below). Settle each open question in
+2. **Step 3 is complete.** Step 4, unit 1a (quantizer grids: B2, B4, C3) is done and
+   awaits the user's commit. Next: unit 1b (linear P with training observers, log2
+   removal, B1b coverage guard), then unit 2 (training). Settle each open question in
    `METHOD.md` before the step-4 unit that needs it. The user commits after each unit.
-3. **Current test baseline: 352 passed, 1 skipped, 0 failed** (after the flaky-test fix).
-   The skip is `tests/test_finetune.py:743` (needs the pilot's Pillar-0 split, not
+3. **Current test baseline: 380 passed, 1 skipped, 0 failed** (after unit 1a).
+   The skip is in `tests/test_finetune.py` (needs the pilot's Pillar-0 split, not
    ported); it is rewritten on a synthetic split in the step-4 QAT-arm unit.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
    Hendrix is Python 3.6 and must not be used):
@@ -145,7 +146,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. The flaky-test fix is done and awaits the user's commit.
+- Nothing is running. Unit 1a is done and awaits the user's commit.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -162,13 +163,15 @@ Where the details live:
   - `ctclip.py` is removed together with the own Merlin index (step 5).
 
 ### Settle the 14 open questions (METHOD "Open implementation questions"; full text at the end of `PORTING.md`)
+- Decided 2026-11-02: Q4 (B4, ranges contain 0), Q7 (B8, fit validation bf16, decomp fp32), Q8 (F1, decomp on the holdout). Units 1 (quantizer) and 2 (training) are unblocked. The rest the user takes up later; recommendations were given 2026-11-02 (Q1 paired image bootstrap, Q3 mirror D4 + drop the qit head, Q5 percentile-only activation search for QAT, Q6 unscaled anchor, Q9 admit per holdout, Q10 floor in the grid job + BN recalibrated, Q11 remove auto selection, Q13 drop raw cosines).
 - [ ] Decide each in `METHOD.md` before the code it touches. Some depend on data size
   (e.g. the STL-10 epoch budget) and stay open for the Gefion data talk.
 
 ### Step 4, the METHOD changes (one unit each, with tests)
-- [ ] Quantizer: B2 weight grid, B4 integer zero-point, C3 percentile meaning, B5/B11 linear P
-  with training observers (+ log2 removal + refusing silently-unquantized sites), B1b
-  coverage guard.
+- [x] Quantizer 1a: B2 weight grid, B4 integer zero-point (ranges contain 0), C3 percentile
+  meaning (done 2026-11-02).
+- [ ] Quantizer 1b: B5/B11 linear P with training observers (+ log2 removal + refusing
+  silently-unquantized sites), B1b coverage guard.
 - [ ] Training: C1b i.i.d. sampling, C5 early stopping on with parameters and observers in
   checkpoints, C7 precision in the cache key, C4 dropout/drop-path assert.
 - [ ] Evaluation: D5 second endpoint (quantized gap, "both required"), D3 new grid, D6
@@ -402,3 +405,4 @@ commit summary handed over.
 | 2026-10-30 | R7 committed; R8 done (3/3 reviewers; retired-name exit test added); awaiting commit |
 | 2026-10-30 | R8 committed; R9 done (3/3 reviewers; grid retention-anchor test added); step 3 complete; awaiting commit |
 | 2026-10-30 | R9 committed; flaky-test fix done (3/3 reviewers; cause was a 4th-decimal tie plus pandas 3 `read_csv` 1-ULP drift, not only the seed; `did_per_condition` sign test added); awaiting commit |
+| 2026-11-02 | Q4, Q7, Q8 decided (METHOD log). Step 4 unit 1a done (3/3 reviewers; `ActHistogram.mse` pre-clamp bug found by two reviewers and fixed; four pinning gaps closed); awaiting commit |

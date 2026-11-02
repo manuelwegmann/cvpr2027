@@ -397,18 +397,47 @@ def test_fit_head_C_is_chosen_without_the_holdout(tmp_path):
 
 # ── quantizer plumbing: the fixes for jobs 4849/4850 ─────────────────────────
 
-def test_observer_tails_reproduce_the_two_sided_percentile():
-    """ActHistogram.percentile(p) is two-sided; the observer's default (0.1, 99.9) is the
-    99.8 clip, not 99.9. The seeded observers must use the spec's own clip."""
+def test_observer_percentile_is_the_specs_own_clip():
+    """Observers and ActHistogram share one two-sided percentile (METHOD C3), so the
+    seeded observers take the spec's percentile unchanged; minmax is the 100 clip, and an
+    mse clip has no observer equivalent."""
     from rsqr.ptq import QuantSpec
-    lo, hi = finetune.observer_tails(QuantSpec(w_bits=2, a_bits=4, a_percentile=99.9))
-    assert (lo, hi) == pytest.approx((0.05, 99.95))
-    lo, hi = finetune.observer_tails(QuantSpec(w_bits=2, a_bits=4, a_percentile=99.999))
-    assert (lo, hi) == pytest.approx((0.0005, 99.9995))
-    assert finetune.observer_tails(QuantSpec(w_bits=2, a_bits=4, a_policy="minmax")) \
-        == (0.0, 100.0)
+    assert finetune.observer_percentile(QuantSpec(w_bits=2, a_bits=4, a_percentile=99.9)) \
+        == 99.9
+    assert finetune.observer_percentile(
+        QuantSpec(w_bits=2, a_bits=4, a_percentile=99.999)) == 99.999
+    assert finetune.observer_percentile(
+        QuantSpec(w_bits=2, a_bits=4, a_policy="minmax")) == 100.0
     with pytest.raises(SystemExit):
-        finetune.observer_tails(QuantSpec(w_bits=2, a_bits=4, a_policy="mse"))
+        finetune.observer_percentile(QuantSpec(w_bits=2, a_bits=4, a_policy="mse"))
+
+
+class _AttnBlock(nn.Module):
+    def __init__(self, d=8):
+        super().__init__()
+        self.qkv = nn.Linear(d, 3 * d)
+
+    def forward(self, x):                                    # x: [B, N, d]
+        q, k, v = self.qkv(x).chunk(3, dim=-1)
+        return torch.nn.functional.scaled_dot_product_attention(q, k, v).mean(1)
+
+
+@pytest.mark.parametrize("spec_kw,pct", [(dict(a_percentile=99.999), 99.999),
+                                         (dict(a_policy="minmax"), 100.0)])
+def test_seeded_observers_track_the_specs_own_clip(spec_kw, pct):
+    """Every seeded observer, the layers' and the attention sites' alike, must keep
+    tracking with the spec's clip during QAT, not the observer default; and each starts
+    at Stage 0's calibrated range for that spec."""
+    from rsqr.ptq import QuantSpec, calibrate
+    torch.manual_seed(0)
+    m = _AttnBlock()
+    calib = calibrate(m, [(torch.randn(2, 6, 8),) for _ in range(3)], n_batches=-1)
+    spec = QuantSpec(w_bits=4, a_bits=4, **spec_kw)
+    obs, n_layer, n_attn = finetune.seeded_observers(m, spec, calib)
+    assert n_layer == 1 and n_attn == 3
+    assert {o.percentile for o in obs.values()} == {pct}
+    for key, o in obs.items():
+        assert (o.lo, o.hi) == calib.hists[key].range_for(spec)
 
 
 def test_observer_subsamples_before_upcasting():
@@ -416,7 +445,7 @@ def test_observer_subsamples_before_upcasting():
     1.5 GiB allocation that OOMed jobs 4849/4850. The fix must not change the result."""
     from rsqr.ptq import EMAPercentileObserver, _QUANTILE_CAP
     x = torch.randn(_QUANTILE_CAP + 123457, dtype=torch.float32).to(torch.bfloat16)
-    obs = EMAPercentileObserver(p_low=0.05, p_high=99.95)
+    obs = EMAPercentileObserver(percentile=99.9)
     obs.observe(x)
     ref = x.detach().float().flatten()
     ref = ref[:: (ref.numel() // _QUANTILE_CAP) + 1]

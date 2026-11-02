@@ -161,11 +161,11 @@ These block step 4, not the copy. Raised by the critic; each one gets decided an
 1. F2 within-replicate statistic for STL-10: D5's condition bootstrap / sign test / Wilcoxon do not apply to one multiclass task, and no group's proposal (paired image bootstrap) is in METHOD.
 2. F1/F2 STL-10 training budget: epochs (archive 50) and early-stopping values are not in METHOD (C2 gives only lr and batch size; A4 covers Pillar-0).
 3. F2 vs D4: whether STL-10 probes mirror D4's 5x5 CV with 5 inner folds (analyze_cls uses 1 repeat, 3 inner folds) and whether analyze_cls's qit gradient head is removed: not decided. PORTING_trims.md (`rsqr_eval/analyze_cls.py`) lists the head's removal as a trim; that bullet waits on this question.
-4. B4: behaviour when a calibrated/observed range excludes 0 (lo>0 gives a negative integer zero-point): not decided.
+4. [decided 2026-11-02, METHOD B4] B4: behaviour when a calibrated/observed range excludes 0: ranges are widened to contain 0.
 5. E7 vs D2: QAT for a cell whose selected activation policy is mse has no observer definition (finetune.observer_tails exits).
 6. D7: the anchor estimator for the PCA-truncated probe under the raw basis (probing.unscaled anchor vs pipeline anchor without the k=D tolerance check).
-7. B8 scope: whether rsqr.fit validation (it gates checkpoint selection) and the decomp probe (a reported figure) move to fp32.
-8. F1 decomposition: probe set (val rows vs the holdout option) not stated.
+7. [decided 2026-11-02, METHOD B8] B8 scope: rsqr.fit validation stays bf16 (selection only, disclosed); the decomp probe moves to fp32.
+8. [decided 2026-11-02, METHOD F1] F1 decomposition: probe set is the 8000-image holdout.
 9. A5 rule form: reject a replicate draw that starves a condition (archive splits.py) vs admit only conditions that pass on every holdout; and the single frozen-list file that all stages read.
 10. D6: the floor's place in the chain (separate randinit dir vs merged into the grid), and the BN treatment of a floor net for STL-10 ResNet18.
 11. Removals implied but not listed in G. Partly decided 2026-10-21: BN-live training (rsqr.fit freeze_bn=False, train --no-freeze-bn) and the weight-only mode (a_bits=None, train --a-bits fp) are now in METHOD G, unit R4. Still open: --conditions auto / select_conditions / --signal-threshold / --min-per-class; fold_bn --ckpt; and what fold_bn gate G3 (--expect-features, documented as 'features.npz from a --recalibrate-bn run') takes as input once extract --recalibrate-bn is gone.
@@ -326,3 +326,20 @@ Leftovers noticed in passing, each for the unit named:
 - [done in R3] R2 -> R3: the converted fixtures in `tests/test_analysis.py` (dead cell now `ptq_naive`) and `tests/test_marginals.py` (`ptq_naive`/`ptq_other`) need re-converting when R3 removes `ptq_naive`.
 - [done in R3] R2: a history comment in `rsqr_eval/extract.py:~260` still names `dynamic_minmax`; reword it like the matching test comment.
 - The dropped `test_chunked_attention.py` held the only test of a backward pass through the patched attention. A non-chunked replacement is due with the B5 linear-P training build.
+
+## Step 4 progress (METHOD changes)
+
+Same procedure as step 3 (ROADMAP.md, "How a unit is done"). The quantizer unit is split
+in two: 1a (the grids and the percentile, B2/B4/C3) and 1b (linear P with training
+observers, log2 removal, the B1b coverage guard).
+
+| Unit | Implements | Status | Tests |
+|---|---|---|---|
+| 1a | B2 weight grid [−qmax, qmax]; B4 integer zero-point on a range widened to contain 0 (`ptq._affine_grid`, open question 4); C3 one two-sided observer percentile (`EMAPercentileObserver(percentile=)`, `attach_observers`, lazy attention observers, `finetune.observer_tails` → `observer_percentile`); `verify_quant` weight bound 2^b − 1 | done 2026-11-02; 3/3 reviewers (completeness and collateral both found the same real bug, fixed); fixes: `ActHistogram.mse` scored candidates on values pre-clamped to [lo, hi], which under B4 charged error the quantizer never makes (picked ranges with up to ~2x the true error on one-sided GELU/ReLU histograms) — clamp removed, test added; STE docstring; METHOD B2 archive note corrected (bf16 minmax weights did reach −qmax − 1); four pinning gaps closed (mirror clamp, one-sided histogram percentile, lazy-observer momentum, `seeded_observers` percentile) | 380 passed, 1 skipped; 28 new test cases, none deleted; `test_policy_search_clips_away_rare_outliers` fixed (its `by_policy` dict kept whichever of 30 rows came last and compared near-ties 4e-9 apart); `observer_tails` test translated to `observer_percentile` |
+
+Leftovers from 1a, each for the unit named:
+- 1b: `tests/test_attn_probs_linear.py:104-110` hand-computes the old lo-anchored P grid; it agrees only because lo = 0. Add a nonzero-lo case when 1b rewrites the file (PORTING_trims.md:590). `test_seeded_observers_track_the_specs_own_clip` asserts 3 attention observers (q, k, v); 1b adds `::p`, so it becomes 4.
+- 1b or later: `ActHistogram.mse` still shrinks candidates around the histogram's midpoint. Under B4 every candidate with lo > 0 collapses to [0, hi], so on a one-sided histogram the search is in effect a search over hi with duplicated candidates. Correct, but a 0-anchored candidate family would search the same space more finely. A method question, not a bug; not changed.
+- Optional (PORTING_trims.md:557): `verify_quant` could also check that 0 is on every activation grid.
+- README rewrite: `README.md:125` "Weight granularity | per-tensor" (already listed under R3).
+- The B4 change alters every quantized activation whose calibrated range excludes 0 or does not land 0 on a level, and C3 moves `rsqr.fit`'s training clip from 0.1% to 0.05% per tail. Archive numbers are therefore not reproducible bit for bit by the port; that is the intent of B4/C3.

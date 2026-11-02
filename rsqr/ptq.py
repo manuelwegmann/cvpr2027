@@ -143,27 +143,27 @@ class _STERound(torch.autograd.Function):
 
 
 class _FakeQuantAffineSTE(torch.autograd.Function):
-    """Fused clamp + affine fake-quant + straight-through gradient.
+    """Fused affine fake-quant + clamp + straight-through gradient.
 
     Written as one Function purely for **memory**. Composed from autograd ops, the chain
-    `clamp -> subtract -> divide -> clamp -> round -> multiply -> add` leaves several
+    `divide -> round -> add z -> clamp -> subtract z -> multiply` leaves several
     activation-sized tensors alive until backward, once per quantized layer. On a backbone
     with 261 quantized layers and 384^3 inputs that is what exhausts a 48GB card — a
     Pillar-0 training run OOMed here after an hour.
 
-    The gradient of the whole chain is just "pass through where the input was inside the
-    clipping range, zero outside", so the only thing backward needs is a boolean mask —
-    1 byte per element instead of several floats. Semantics are unchanged from the composed
-    version; this is the same estimator, stored cheaply.
+    The gradient of the whole chain is just "pass through where the input lies inside the
+    grid's span [-z*s, (levels - z)*s], zero outside" (the span of the integer grid of
+    `_affine_grid`, not the raw [lo, hi]), so the only thing backward needs is a boolean
+    mask — 1 byte per element instead of several floats. This is the same estimator as the
+    composed version, stored cheaply.
     """
 
     @staticmethod
     def forward(ctx, x, lo, hi, n_bits):
-        levels = 2 ** n_bits - 1
-        scale = (hi - lo).clamp(min=1e-12) / levels
-        ctx.save_for_backward((x >= lo) & (x <= hi))
-        q = torch.round(((x.clamp(lo, hi) - lo) / scale)).clamp_(0, levels)
-        return q.mul_(scale).add_(lo)
+        scale, z, levels = _affine_grid(lo, hi, n_bits)
+        ctx.save_for_backward((x >= -z * scale) & (x <= (levels - z) * scale))
+        q = torch.round(x / scale).add_(z).clamp_(0, levels)
+        return q.sub_(z).mul_(scale)
 
     @staticmethod
     def backward(ctx, g):
@@ -171,21 +171,39 @@ class _FakeQuantAffineSTE(torch.autograd.Function):
         return g * inside, None, None, None
 
 
+def _affine_grid(lo: torch.Tensor, hi: torch.Tensor, n_bits: int):
+    """(scale, zero-point, levels) of the integer grid an activation range [lo, hi] maps to.
+
+    The range is first widened to contain 0, then the zero-point z is rounded to an
+    integer, so the grid is s * (q - z) for integer q in [0, 2**n_bits - 1] and 0 is
+    always exactly one of its values (METHOD B4). That is the grid an integer kernel runs:
+    a float zero-point would make zero-padding an exact 0 here and z there. Widening
+    costs a few levels only on a tensor that never comes near 0; it is the PyTorch /
+    TFLite convention, and the alternative (z outside [0, 2**n_bits - 1]) puts 0 back off
+    the grid. The snapped grid spans [-z*s, (levels - z)*s], within half a step of the
+    widened [lo, hi].
+    """
+    levels = 2 ** n_bits - 1
+    lo, hi = lo.clamp(max=0), hi.clamp(min=0)
+    scale = (hi - lo).clamp(min=1e-12) / levels
+    z = torch.round(-lo / scale).clamp(0, levels)
+    return scale, z, levels
+
+
 def _fake_quant_affine(x: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor,
                        n_bits: int) -> torch.Tensor:
-    """Asymmetric affine fake-quant of `x` onto `2**n_bits` levels spanning [lo, hi].
+    """Asymmetric affine fake-quant of `x` onto the `2**n_bits`-level grid of [lo, hi].
 
     Used for activations, which are frequently one-sided (post-GELU/ReLU): an asymmetric
     grid spends all its levels on the occupied range instead of half of them on values
-    that never occur.
+    that never occur. The grid has an integer zero-point and contains 0 (`_affine_grid`).
     """
     if torch.is_grad_enabled() and x.requires_grad:
         return _FakeQuantAffineSTE.apply(x, lo, hi, n_bits)
     # Inference: no graph to keep, so the plain path is fine and avoids the mask.
-    levels = 2 ** n_bits - 1
-    scale = (hi - lo).clamp(min=1e-12) / levels
-    q = torch.round(((x.clamp(lo, hi) - lo) / scale)).clamp_(0, levels)
-    return q.mul_(scale).add_(lo)
+    scale, z, levels = _affine_grid(lo, hi, n_bits)
+    q = torch.round(x / scale).add_(z).clamp_(0, levels)
+    return q.sub_(z).mul_(scale)
 
 
 def _fake_quant_symmetric(x: torch.Tensor, absmax: torch.Tensor,
@@ -194,11 +212,13 @@ def _fake_quant_symmetric(x: torch.Tensor, absmax: torch.Tensor,
 
     Weights are near zero-centred, so a symmetric grid costs nothing and keeps the integer
     zero-point exact — which is what makes per-channel weight quantization free at
-    inference time.
+    inference time. The grid is the restricted [-qmax, qmax], 2**n_bits - 1 levels (2-bit
+    is ternary), whatever the clipping policy: with the extra -qmax - 1 level, mse-clipped
+    weights reached it and minmax ones never did (METHOD B2).
     """
     qmax = 2 ** (n_bits - 1) - 1
     scale = absmax.clamp(min=1e-12) / qmax
-    q = _STERound.apply((x / scale).clamp(-qmax - 1, qmax))
+    q = _STERound.apply((x / scale).clamp(-qmax, qmax))
     return q * scale
 
 
@@ -358,8 +378,10 @@ class ActHistogram:
             mid = (self.lo + self.hi) / 2
             half = (self.hi - self.lo) / 2 * frac
             lo, hi = mid - half, mid + half
-            q = _fake_quant_affine(centres.clamp(lo, hi),
-                                   torch.tensor(lo), torch.tensor(hi), n_bits)
+            # No pre-clamp to [lo, hi]: the quantizer widens a candidate to contain 0
+            # (B4), so a one-sided candidate still represents values between 0 and lo.
+            # Clamping here charged error the real quantizer never makes.
+            q = _fake_quant_affine(centres, torch.tensor(lo), torch.tensor(hi), n_bits)
             err = float((counts * (centres - q) ** 2).sum())
             if err < best_err:
                 best, best_err = (lo, hi), err
@@ -519,11 +541,17 @@ class EMAPercentileObserver:
     percentile rather than a per-batch one.
 
     Bit-width independence means one observer per layer serves every sampled bit-width.
+
+    `percentile` means what it means in `ActHistogram.percentile` and `QuantSpec`: TWO-sided,
+    so 99.9 clips 0.05% off each end (METHOD C3). The archive's observer took one-sided
+    tails (0.1, 99.9), i.e. the 99.8 clip under the same label.
     """
 
-    def __init__(self, momentum: float = 0.99, p_low: float = 0.1, p_high: float = 99.9):
+    def __init__(self, momentum: float = 0.99, percentile: float = 99.9):
+        if not 0.0 < percentile <= 100.0:
+            raise ValueError(f"bad percentile {percentile!r}")
         self.momentum = momentum
-        self.p_low, self.p_high = p_low, p_high
+        self.percentile = percentile
         self.lo: Optional[float] = None
         self.hi: Optional[float] = None
 
@@ -539,7 +567,8 @@ class EMAPercentileObserver:
         # the activation first -- 1.5 GiB for one Pillar-0 MLP input under bf16 autocast,
         # the allocation that OOMed jobs 4849/4850. Same elements, same values either way.
         x = x.float()
-        qs = torch.quantile(x, torch.tensor([self.p_low / 100.0, self.p_high / 100.0],
+        tail = (1.0 - self.percentile / 100.0) / 2.0
+        qs = torch.quantile(x, torch.tensor([tail, 1.0 - tail],
                                             device=x.device, dtype=x.dtype))
         lo_b, hi_b = float(qs[0]), float(qs[1])
         if self.lo is None:
@@ -763,7 +792,7 @@ def _quantized_attention(modules: Sequence[nn.Module], spec: QuantSpec,
                 if obs is None and update_observers:
                     proto = next((o for o in observers.values()), None)
                     obs = observers[key] = (
-                        EMAPercentileObserver(proto.momentum, proto.p_low, proto.p_high)
+                        EMAPercentileObserver(proto.momentum, proto.percentile)
                         if proto is not None else EMAPercentileObserver())
                 if obs is not None:
                     if update_observers:
@@ -1189,11 +1218,11 @@ def collect_bn_stats(model: nn.Module, loader, device=None,
     return out
 
 
-def attach_observers(model: nn.Module, momentum: float = 0.99,
-                     p_low: float = 0.1, p_high: float = 99.9
+def attach_observers(model: nn.Module, momentum: float = 0.99, percentile: float = 99.9
                      ) -> Dict[str, EMAPercentileObserver]:
-    """One observer per quantizable layer, keyed the same way calibration is."""
-    return {name: EMAPercentileObserver(momentum, p_low, p_high)
+    """One observer per quantizable layer, keyed the same way calibration is.
+    `percentile` is two-sided, as everywhere in this module."""
+    return {name: EMAPercentileObserver(momentum, percentile)
             for name, layer in model.named_modules() if isinstance(layer, QUANTIZABLE)}
 
 

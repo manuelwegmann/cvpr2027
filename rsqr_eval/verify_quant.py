@@ -12,9 +12,9 @@ real batch through `quantized_forward`, and measures two things per layer:
 
   weights      `quantize_weight` is wrapped to record every call -- which layer, what
                bit-width, and how many distinct values came back. Symmetric per-output-
-               channel weights at b bits admit at most 2**b levels per channel, so a layer
-               claiming 4 bits whose weights hold 300 distinct values per channel did not
-               get quantized.
+               channel weights at b bits admit at most 2**b - 1 levels per channel (the
+               restricted grid [-qmax, qmax], METHOD B2), so a layer claiming 4 bits whose
+               weights hold 300 distinct values per channel did not get quantized.
 
   activations  a forward pre-hook counts distinct values in each layer's *input*. Affine
                activation quantization at a bits puts the input on a grid of at most 2**a
@@ -130,7 +130,7 @@ def main():
     for n, m in quantizable.items():
         wb, lv, _ = seen.get(id(m.weight), (None, None, None))
         want_w = exempt_bits if any(fnmatch(n, p) for p in exempt) else spec.w_bits
-        ok_w = wb == want_w and (lv is None or lv <= 2 ** want_w)
+        ok_w = wb == want_w and (lv is None or lv <= 2 ** want_w - 1)
         rows.append((n, wb, lv, want_w, ok_w))
         if not ok_w:
             bad.append(n)
@@ -138,7 +138,7 @@ def main():
     print(f"\n[verify] WEIGHTS  {'layer':<42s} {'bits':>5s} {'levels':>7s} {'max':>5s}  ok")
     for n, wb, lv, ww, ok_w in rows[:args.max_rows]:
         print(f"[verify]          {n:<42s} {str(wb):>5s} {str(lv):>7s} "
-              f"{2 ** ww if ww else '-':>5}  {'OK' if ok_w else 'FAIL'}")
+              f"{2 ** ww - 1 if ww else '-':>5}  {'OK' if ok_w else 'FAIL'}")
     if len(rows) > args.max_rows:
         print(f"[verify]          ... {len(rows) - args.max_rows} more")
 

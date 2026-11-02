@@ -207,9 +207,11 @@ choice (2026-10-20).
   - A test plants a hand-written attention and an `F.linear` caller in the tiny test
     backbone and checks that the guard fires.
 - **B2. Weight grid.** Symmetric, one scale per output channel, scale = clip / qmax.
-  *Archive:* the clamp is `[−qmax − 1, qmax]` (`rsqr/ptq.py:203-206`). Under minmax nothing
-  reaches −qmax − 1, but under mse clipping saturated negative weights do, so one weight
-  gets one extra level on the negative side depending on the clipping policy. **Decided 2026-10-21:**
+  *Archive:* the clamp is `[−qmax − 1, qmax]` (`rsqr/ptq.py:203-206`). Under mse clipping
+  saturated negative weights reach −qmax − 1, so one weight gets one extra level on the
+  negative side depending on the clipping policy. Under minmax an fp32 weight never
+  reaches it, but a **bf16** weight can: x/scale rounds to −qmax − 0.5 and half-to-even
+  then gives −qmax − 1 (7 of 19,200 elements at 8 bits in the unit-1a review, 2026-11-02). **Decided 2026-10-21:**
   clamp to `[−qmax, qmax]` always, so a b-bit weight always has 2^b − 1 levels (3-bit = 7,
   2-bit = ternary). A minimal fix.
 - **B3.** During training, weights are re-quantized from their current values every step,
@@ -224,6 +226,13 @@ choice (2026-10-20).
     al. 2018).
   - The accuracy effect is probably tiny; the point is that "W4A4" then means a grid a
     kernel could actually run.
+  - **Decided 2026-11-02 (open question 4):** every activation range is widened to
+    contain 0 before the grid is built (lo ← min(lo, 0), hi ← max(hi, 0)), for calibrated
+    and observed ranges alike. So 0 is always a grid level and z always lies in
+    [0, 2^b − 1]. This is the PyTorch / TFLite / gemmlowp convention; the cost is a few
+    levels on a tensor that never comes near 0, which is rare after LayerNorm or GELU. The
+    alternative, a z outside the integer range, keeps resolution but puts 0 off the grid
+    again, which is what B4 exists to prevent.
 - **B5. Attention probabilities.**
   - *Archive:* P was quantized on a log2 grid that nobody agreed to (found 2026-10-14). On
     replicate r1 the switch to linear barely moved anything: the teacher's W4A4 drop went
@@ -233,6 +242,8 @@ choice (2026-10-20).
     come from calibration at evaluation (the cell's activation policy, as in r1 `gridlin`)
     and from an observer during training (B11). lo is not pinned to 0; it ends up ≈ 0 in
     practice.
+  - Since P ≥ 0, the B4 rule of 2026-11-02 (ranges widened to contain 0) makes P's lo
+    exactly 0 in effect; only hi is a calibrated / observed quantity for P.
   - A fixed [0, 1] range is not an option: at 4 bits the step is 1/15 and nearly every
     attention probability over 13,824 tokens would round to 0.
   - *Build:* training has no P observer today.
@@ -262,6 +273,10 @@ choice (2026-10-20).
     0.03 floor check compares across precisions.
   - **Decided 2026-10-21:** train in bf16; every number that is reported or gated is
     computed in fp32, including the QAT arm's step-0, validation and holdout passes.
+  - **Decided 2026-11-02 (open question 7):** two exceptions and one inclusion for
+    `rsqr.fit`. Its validation loss stays **bf16**: it only selects the checkpoint, is
+    never reported, and is computed in the precision training runs in (disclosed). The
+    decomposition probe runs in **fp32**, because its values become a figure.
 - **B9.** Every activation range comes from the *FP* model; there is no sequential
   calibration through already-quantized layers. All calib scans are used, with 2048-bin
   histograms.
@@ -559,6 +574,9 @@ choice (2026-10-20).
   - The random-init floor (D6) applies too.
 - The decomposition tracking stays descriptive: one figure per backbone, from replicate 1.
   Whether to run it on all replicates is a cost question for the data talk.
+  - **Decided 2026-11-02 (open question 8):** its moments are measured on the 8,000-image
+    holdout (`--decomp-probe holdout`), the images the extract grid scores, not on the
+    ~400 validation rows. The PCA basis still comes from the train rows.
 
 ---
 
@@ -608,12 +626,12 @@ decided here, dated and logged, before the code it touches is changed.
 2. F1/F2: the STL-10 training budget (epochs, early-stopping values).
 3. F2 vs D4: whether STL-10 probes mirror D4's 5×5 CV, and whether `analyze_cls`'s qit
    gradient head is removed.
-4. B4: what happens when a range excludes 0 (lo > 0 gives a negative integer zero-point).
+4. ~~B4: what happens when a range excludes 0.~~ Decided 2026-11-02: ranges are widened to contain 0 (B4).
 5. E7 vs D2: QAT for a cell whose selected activation policy is mse has no observer
    definition.
 6. D7: the anchor estimator for the PCA-truncated probe under the raw basis.
-7. B8 scope: whether `rsqr.fit` validation and the decomp probe move to fp32.
-8. F1: the probe set for the decomposition tracking (val rows vs holdout).
+7. ~~B8 scope.~~ Decided 2026-11-02: `rsqr.fit` validation stays bf16, the decomp probe moves to fp32 (B8).
+8. ~~F1: the decomposition probe set.~~ Decided 2026-11-02: the 8000-image STL-10 holdout (F1).
 9. A5: the rule form (reject the draw vs admit per holdout), and the single frozen-list
    file every stage reads.
 10. D6: the floor's place in the chain, and the BN treatment of a floor net for STL-10
@@ -685,3 +703,6 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-10-21 | G | BN-live training and the weight-only training mode removed. |
 | 2026-10-21 | G, C6 | G row split: `extract --recalibrate-bn` stays removed; `fold_bn --bn-stats published` kept pending the user's decision (C6/A7). |
 | 2026-10-21 | G | `a_policy="dynamic"` (per-batch activation ranges in `rsqr.ptq`) removed; user-approved in keep/drop review group 1; follows D1, B10. |
+| 2026-11-02 | B4 (Q4) | Every activation range is widened to contain 0; z always in [0, 2^b − 1]. For P this makes lo = 0. |
+| 2026-11-02 | B8 (Q7) | `rsqr.fit` validation loss stays bf16 (selection only, disclosed); the decomposition probe runs fp32. |
+| 2026-11-02 | F1 (Q8) | The decomposition tracking measures on the 8000-image STL-10 holdout (basis still from the train rows). |

@@ -9,10 +9,12 @@ import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from rsqr.ptq import (DEFAULT_A_POLICIES, DEFAULT_W_POLICIES, ActHistogram, Calibration,
-                      EMAPercentileObserver, QuantSpec, attach_observers, calibrate,
-                      parse_bits, quantize_weight, quantized_forward, select_policy)
+                      EMAPercentileObserver, QuantSpec, _affine_grid, _fake_quant_affine,
+                      attach_observers, calibrate, parse_bits, quantize_weight,
+                      quantized_forward, select_policy, weight_absmax)
 
 
 def _model(seed=0):
@@ -59,6 +61,68 @@ def test_fp_weight_is_passthrough():
     assert torch.equal(quantize_weight(w, QuantSpec(w_bits=None)), w)
 
 
+# ── the integer grids (METHOD B2, B4) ─────────────────────────────────────
+
+@pytest.mark.parametrize("w_policy", ["minmax", "mse"])
+@pytest.mark.parametrize("bits", [2, 3, 4])
+def test_weight_grid_is_the_restricted_symmetric_one(bits, w_policy):
+    """B2: [-qmax, qmax] whatever the clipping policy, so b bits are 2**b - 1 levels and
+    2-bit is ternary. The archive's extra -qmax - 1 level was reached only by mse-clipped
+    weights, which the planted negative outliers make sure of."""
+    torch.manual_seed(0)
+    w = torch.randn(8, 256)
+    w[:, :4] = -25.0
+    spec = QuantSpec(w_bits=bits, w_policy=w_policy)
+    qmax = 2 ** (bits - 1) - 1
+    k = quantize_weight(w, spec) / (weight_absmax(w, spec) / qmax)
+    torch.testing.assert_close(k, k.round(), rtol=0, atol=1e-4)
+    assert k.round().abs().max() == qmax
+    for row in k.round():
+        assert row.unique().numel() <= 2 ** bits - 1
+    # A forced tight clip saturates BOTH sides, so an asymmetric clamp either way shows.
+    k = quantize_weight(w, spec, absmax=torch.full((8, 1), 0.5)) / (0.5 / qmax)
+    assert (k.round().min(), k.round().max()) == (-qmax, qmax)
+
+
+@pytest.mark.parametrize("bits", [2, 4, 8])
+@pytest.mark.parametrize("lo,hi", [(-0.37, 1.91), (0.3, 2.1), (-2.0, -0.5), (0.0, 0.6)])
+def test_activation_grid_contains_zero_with_an_integer_zero_point(lo, hi, bits):
+    """B4: the range is widened to contain 0 and the zero-point is an integer, so 0 is a
+    grid value (exact zero-padding, as an integer kernel computes it) and every output is
+    s * (q - z) for integer q, z in [0, 2**bits - 1]. Covers a range on each side of 0,
+    which a float zero-point grid would map 0 away from."""
+    levels = 2 ** bits - 1
+    x = torch.cat([torch.linspace(lo - 1, hi + 1, 10001), torch.zeros(1)])
+    out = _fake_quant_affine(x, torch.tensor(lo), torch.tensor(hi), bits)
+    assert out[-1] == 0.0
+    s = (max(hi, 0.0) - min(lo, 0.0)) / levels
+    k = out / s
+    torch.testing.assert_close(k, k.round(), rtol=0, atol=1e-3)
+    assert out.unique().numel() <= levels + 1
+    scale, z, _ = _affine_grid(torch.tensor(lo), torch.tensor(hi), bits)
+    assert float(z) == round(float(z)) and 0 <= float(z) <= levels
+    assert abs(float(out.min()) - min(lo, 0.0)) <= s / 2 + 1e-6
+    assert abs(float(out.max()) - max(hi, 0.0)) <= s / 2 + 1e-6
+
+
+def test_activation_ste_matches_inference_and_masks_on_the_snapped_grid():
+    """The training (STE) and inference paths are the same quantizer, and the gradient
+    passes exactly where x lies inside the grid's span [-z*s, (levels - z)*s]. With a
+    calibrated [0.3, 2.1] that span starts at 0, so x = 0.1 gets gradient: it lands on a
+    grid value, it was not clipped."""
+    lo, hi, bits = torch.tensor(0.3), torch.tensor(2.1), 4
+    x = torch.tensor([-0.5, -0.01, 0.0, 0.1, 1.0, 2.05, 2.2, 3.0], requires_grad=True)
+    out = _fake_quant_affine(x, lo, hi, bits)
+    out.sum().backward()
+    with torch.no_grad():
+        ref = _fake_quant_affine(x.detach(), lo, hi, bits)
+    assert torch.equal(out.detach(), ref)
+    scale, z, levels = _affine_grid(lo, hi, bits)
+    inside = (x.detach() >= -z * scale) & (x.detach() <= (levels - z) * scale)
+    assert torch.equal(x.grad, inside.float())
+    assert x.grad.tolist() == [0, 0, 1, 1, 1, 1, 0, 0]
+
+
 # ── histograms and policies ────────────────────────────────────────────────
 
 def test_percentile_is_monotone_in_p():
@@ -95,6 +159,28 @@ def test_histogram_rebin_preserves_mass_and_is_order_invariant():
     span = h1.hi - h1.lo
     assert abs(p1[0] - p2[0]) < span / 100
     assert abs(p1[1] - p2[1]) < span / 100
+
+
+@pytest.mark.parametrize("bits", [2, 4])
+def test_mse_range_minimises_the_error_of_the_quantizer_it_selects_for(bits):
+    """On a one-sided histogram (GELU-like, lo slightly below 0) most candidates have
+    lo > 0, which the quantizer widens to 0 (B4). The search must score every candidate
+    by what that quantizer actually does; scoring values clamped to [lo, hi] charged the
+    0..lo stretch as clipped and picked a range with ~2x the true error."""
+    torch.manual_seed(0)
+    h = ActHistogram()
+    h.update(F.gelu(torch.randn(200_000) * 3))
+    centres = ((h.edges[:-1] + h.edges[1:]) / 2).float()
+    counts = h.counts.float()
+
+    def err(lo, hi):
+        q = _fake_quant_affine(centres, torch.tensor(lo), torch.tensor(hi), bits)
+        return float((counts * (centres - q) ** 2).sum())
+
+    mid, half = (h.lo + h.hi) / 2, (h.hi - h.lo) / 2
+    fracs = [0.2 + 0.8 * (i + 1) / 64 for i in range(64)]
+    best = min(err(mid - half * f, mid + half * f) for f in fracs)
+    assert err(*h.mse(bits)) == pytest.approx(best)
 
 
 def test_mse_range_depends_on_bits_but_percentile_does_not():
@@ -217,7 +303,12 @@ def test_policy_search_clips_away_rare_outliers():
     calib = calibrate(m, loader, n_batches=16)
 
     best, grid = select_policy(m, loader, calib, w_bits=8, a_bits=4)
-    by_policy = {r["a_policy"]: r["cosine"] for r in grid}
+    # The best cosine per activation policy. Keyed on a_policy alone, a plain dict kept
+    # whichever of the 30 rows came last, and compared near-ties (a 99.999 clip that
+    # leaves this outlier alone against minmax) instead of the policies' best.
+    by_policy = {}
+    for r in grid:
+        by_policy[r["a_policy"]] = max(by_policy.get(r["a_policy"], -1.0), r["cosine"])
     assert best.a_policy != "minmax", f"should have clipped; grid={by_policy}"
     assert max(v for k, v in by_policy.items() if k != "minmax") > by_policy["minmax"]
 
@@ -417,6 +508,56 @@ def test_observer_tracks_a_shifting_distribution():
     for _ in range(200):
         obs.observe(torch.randn(4096) * 10)
     assert obs.hi > narrow * 2
+
+
+def test_observer_percentile_is_two_sided_like_the_histograms():
+    """C3: one meaning of pX everywhere. 99.9 clips 0.05% off EACH end, for the training
+    observer exactly as for `ActHistogram.percentile`; the archive's observer clipped 0.1%
+    per tail under the same label."""
+    x = torch.arange(200_001, dtype=torch.float32)[torch.randperm(200_001)]
+    obs = EMAPercentileObserver()
+    assert obs.percentile == 99.9
+    obs.observe(x)
+    want = torch.quantile(x, torch.tensor([0.0005, 0.9995]))
+    assert (obs.lo, obs.hi) == (float(want[0]), float(want[1]))
+    h = ActHistogram()
+    h.update(x)
+    lo, hi = h.percentile(99.9)
+    bin_w = (h.hi - h.lo) / h.n_bins
+    assert abs(obs.lo - lo) <= bin_w and abs(obs.hi - hi) <= bin_w
+    # At 99.9 one- and two-sided differ by about one bin; at 99.0 by ten.
+    lo, hi = h.percentile(99.0)
+    assert abs(lo - 1000) <= bin_w and abs(hi - 199_000) <= bin_w
+    assert {o.percentile for o in attach_observers(_model()).values()} == {99.9}
+
+
+@pytest.mark.parametrize("p", [0.0, -1.0, 100.5])
+def test_bad_observer_percentile_is_rejected(p):
+    with pytest.raises(ValueError):
+        EMAPercentileObserver(percentile=p)
+
+
+class _Attn(nn.Module):
+    def __init__(self, d=8):
+        super().__init__()
+        self.qkv = nn.Linear(d, 3 * d)
+
+    def forward(self, x):                                    # x: [B, N, d]
+        q, k, v = self.qkv(x).chunk(3, dim=-1)
+        return F.scaled_dot_product_attention(q, k, v).mean(1)
+
+
+def test_attention_observers_inherit_the_attached_percentile():
+    """Attention sites get their observers lazily, on the first training forward; they
+    must take the percentile and momentum the caller attached, not the defaults."""
+    torch.manual_seed(0)
+    m = _Attn()
+    obs = attach_observers(m, momentum=0.5, percentile=97.0)
+    with torch.no_grad(), quantized_forward([m], QuantSpec(w_bits=8, a_bits=8),
+                                            observers=obs, update_observers=True):
+        m(torch.randn(2, 6, 8))
+    attn = [o for key, o in obs.items() if "::" in key]
+    assert attn and {(o.percentile, o.momentum) for o in attn} == {(97.0, 0.5)}
 
 
 def test_observer_subsamples_above_quantile_cap():
