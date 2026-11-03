@@ -50,19 +50,17 @@ import argparse
 import csv
 import os
 import re
-import sys
 import time
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from rsqr_eval import _slurm
 
-from rsqr_eval import _slurm                                  # noqa: E402
-
-# The extract grid's configs plus FP, so the final point lines up cell-for-cell with
-# `runs/stl10/resnet18_stock/grid`.
-DEFAULT_CELLS = ("fp", "w8a8", "w6a6", "w4a6", "w4a4", "w2a4")
+# The D3 grid (METHOD), so the cells are the extract grid's. They are measured under the
+# training quantizer (the fit's EMA observers), not extract's ptq_best, so the final point
+# describes the same configs but not the same quantized features.
+DEFAULT_CELLS = ("fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3")
 TERMS = ("mean", "spectrum", "misalign")
 
 
@@ -271,7 +269,7 @@ def draw(d, out, max_k=256):
         return fig, [axes[i // ncol][i % ncol] for i in range(len(cells))]
 
     # 1. the three terms, stacked, against step. One shared y-axis, so the panels compare
-    # directly: w2a4 sets the top and the in-range cells read against it.
+    # directly: the lowest-bit cell sets the top and the in-range cells read against it.
     fig, axes = grid(sharey=True)
     ylabel = r"mean $\|\psi-\phi\|^2 = 2(1-\cos)$"
     for c, (ax, cell) in enumerate(zip(axes, cells)):

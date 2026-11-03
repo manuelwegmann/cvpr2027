@@ -44,10 +44,11 @@ RESOURCES: Dict[str, Dict[str, str]] = {
     "plot_ft": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
     # CPU only: reads a handful of holdout_scores.npz and bootstraps. Seconds.
     "analyze_ft": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    # GPU: the qit-protocol arm trains 5 folds x --seeds heads per cell, which is
-    # ~50s each on CPU and seconds on a GPU. The features themselves are tiny.
-    "analyze_cls": {"gres": "gpu:1", "mem": "32G", "cpus-per-task": "16",
-                    "time": "08:00:00", "exclude": NO_BF16},
+    # CPU only, like "analyze": the D4 probe over every STL-10 cell (5x5 CV with nested C,
+    # ~1,800 logistic fits per cell on the 8,000-image holdout).
+    "analyze_cls": {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
+    # CPU only: reads the per-replicate STL-10 CSVs and draws five figures. Minutes.
+    "seeds_report_cls": {"mem": "8G", "cpus-per-task": "2", "time": "01:00:00"},
     # Shape/memory diagnostic: one synthetic volume, no dataloader, so 2 cpus is plenty.
     # Pinned to A100 because the number it reports is a memory headroom on that card.
     "attn_probe": {"gres": "gpu:a100:1", "mem": "64G", "cpus-per-task": "2",

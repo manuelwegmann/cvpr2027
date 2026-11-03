@@ -222,3 +222,14 @@ def test_holdout_probe_refuses_a_student_that_is_not_the_teacher(tmp_path):
     probe = decomp.Probe(tmp_path / "decomp.npz", ["fp"], 4, holdout=_Holdout())
     with pytest.raises(RuntimeError, match="does not reproduce the teacher cache"):
         probe.setup(ctx)
+
+
+def test_default_cells_are_the_d3_grid():
+    """METHOD D3: fp, w8a8, w6a6, w4a4, w3a4, w3a3 -- the extract grid's configs, in the
+    shared order, each one a cell the probe can parse."""
+    from rsqr_eval import decomp, figures
+    assert decomp.DEFAULT_CELLS == ("fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3")
+    assert list(decomp.DEFAULT_CELLS) == sorted(decomp.DEFAULT_CELLS,
+                                                key=figures.CONFIG_ORDER.index)
+    assert [decomp.parse_cell(c) for c in decomp.DEFAULT_CELLS][1:] == [
+        (8, 8), (6, 6), (4, 4), (3, 4), (3, 3)]

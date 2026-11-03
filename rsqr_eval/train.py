@@ -99,8 +99,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--decomp-points", type=int, default=25,
                     help="log-spaced optimizer steps to measure at, incl. 0 and the last")
     ap.add_argument("--decomp-cells", nargs="+", default=None, metavar="CELL",
-                    help="cells to measure, e.g. fp w8a8 w4a4 (default: fp + the extract "
-                         "grid, fp w8a8 w6a6 w4a6 w4a4 w2a4)")
+                    help="cells to measure, e.g. fp w8a8 w4a4 (default: the D3 grid, "
+                         "fp w8a8 w6a6 w4a4 w3a4 w3a3)")
     ap.add_argument("--decomp-probe", choices=["val", "holdout"], default="holdout",
                     help="rows the decomposition's moments are taken on: the split's "
                          "holdout_names (default, METHOD F1: the images the extract grid "

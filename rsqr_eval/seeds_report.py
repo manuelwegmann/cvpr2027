@@ -141,6 +141,11 @@ def check(dirs: List[str], probes: pd.DataFrame = None):
         if os.path.exists(c):
             with open(c) as fh:
                 conds[rep] = tuple(json.load(fh)["selected"])
+    names = [replicate_name(d) for d in dirs]
+    dup = sorted({r for r in names if names.count(r) > 1})
+    if dup:
+        sys.exit(f"[seeds_report] replicate {dup} given more than once: the same replicate "
+                 f"twice is not two replicates")
     seen: Dict[str, str] = {}
     for rep, sid in ids.items():
         if sid in seen:
@@ -158,10 +163,12 @@ def check(dirs: List[str], probes: pd.DataFrame = None):
     return ids
 
 
-def aggregate(arms: Dict[str, pd.DataFrame]) -> pd.DataFrame:
-    """One row per (metric, model, config[, k]): mean, s.d. (ddof=1), n replicates."""
+def aggregate(arms: Dict[str, pd.DataFrame], metrics=METRICS) -> pd.DataFrame:
+    """One row per (metric, model, config[, k]): mean, s.d. (ddof=1), n replicates.
+
+    `metrics` is a list shaped like `METRICS`; `seeds_report_cls` passes its own."""
     rows = []
-    for metric, arm, col, extra in METRICS:
+    for metric, arm, col, extra in metrics:
         if arm not in arms or col not in arms[arm].columns:
             continue
         keys = ["model", "config"] + ([extra] if extra else [])
@@ -383,14 +390,17 @@ def table(agg: pd.DataFrame, metric: str, digits=4) -> str:
     return piv.fillna("").to_string()
 
 
-def caption_n(agg: pd.DataFrame, metrics) -> str:
+def caption_n(agg: pd.DataFrame, metrics, pilot: bool = True) -> str:
+    """'Mean ± s.d. over seed replicates (n ...)'; `pilot=False` for a backbone that has no
+    pilot run to exclude (STL-10)."""
     a = agg[agg.metric.isin(metrics)]
     if a.empty:
         return ""
     lo, hi = int(a.n.min()), int(a.n.max())
     reps = sorted({r for s in a.replicates for r in s.split(",")})
     n = f"n = {lo}" if lo == hi else f"n = {lo}-{hi}"
-    return (f"Mean ± s.d. over seed replicates ({n}: {', '.join(reps)}); pilot excluded. "
+    return (f"Mean ± s.d. over seed replicates ({n}: {', '.join(reps)})"
+            f"{'; pilot excluded' if pilot else ''}. "
             if hi > 1 else f"Single run ({', '.join(reps)}), no spread shown. ")
 
 

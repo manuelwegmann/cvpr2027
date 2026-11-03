@@ -34,8 +34,8 @@ MARKERS = ["o", "s", "^", "D", "v", "P"]
 
 # Grouped by activation bits (fp > 8 > 6 > 4 > 3 > 2), then weight bits within each group,
 # which is how degradation actually orders on these towers. It is ONLY an ordering: callers
-# append anything unlisted rather than dropping it, so an unknown config is mis-placed but
-# never silently lost. Every stage uses this one (`spectrum.CONFIG_ORDER` is this list).
+# either append anything unlisted or refuse it (`_analysis.run`, `analyze_cls`); none drops
+# it, so an unknown config is never silently lost. Every stage uses this one (`spectrum.CONFIG_ORDER` is this list).
 CONFIG_ORDER = ["fp",
                 "w8afp", "w4afp", "w2afp",
                 "w8a8", "w4a8", "w2a8",

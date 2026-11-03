@@ -160,10 +160,9 @@ def nested_accuracy(X, y, fold_sets, inner_folds: int, seed: int) -> Tuple[float
     """Top-1 accuracy of a multinomial linear probe, `C` chosen by inner-fold CV.
 
     The binary `nested_auc` above is the right endpoint for the CT tables, where classes are
-    rare, wildly imbalanced and partly unlabelled. STL-10 and CIFAR-10 are none of those:
-    exactly balanced, fully labelled, ten mutually exclusive natural-image classes. Accuracy
-    is the metric those datasets are reported with and the one qit's numbers are in, so it
-    is what makes the comparison legible.
+    rare, wildly imbalanced and partly unlabelled. STL-10 is none of those: exactly balanced,
+    fully labelled, ten mutually exclusive natural-image classes, and top-1 accuracy is the
+    metric it is reported with.
 
     Same estimator as the binary path -- scaler inside the pipeline, lbfgs to the global
     optimum of a convex objective, `C` never chosen on the fold it is scored on -- so the

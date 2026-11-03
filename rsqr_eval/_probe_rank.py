@@ -7,8 +7,8 @@ branching on everything starts dropping columns from tables without a word (`_an
 exists for the same reason). What does NOT differ lives here.
 
 The two findings the whole analysis rests on are enforced by `probe_curve`, which is the one
-place the CT grid chooses either estimator (`probe_rank_cls` has its own accuracy job, which
-moves to the same raw basis and unscaled anchor in step-4 unit 3c):
+place the CT grid chooses either estimator (`probe_rank_cls` has its own accuracy job, on the
+same raw basis with the same unscaled anchor):
 
   * **projections go through `probing.unscaled`.** `probing.pipeline` standardizes its input,
     which on PCA coordinates whitens them -- a component holding 1e-6 of the leading
@@ -84,24 +84,6 @@ def n_workers(requested: int) -> int:
         return os.cpu_count() or 1
 
 
-def standardize(X: np.ndarray) -> np.ndarray:
-    """Each feature dimension divided by its own spread, over every scan.
-
-    No stage calls it any more: `probe_rank_grid` uses the raw basis (METHOD D7) and
-    `probe_rank_cls` divides by the teacher's spreads inline until step-4 unit 3c moves it
-    to the raw basis too. Kept until then for the tests that use it as a reference map.
-
-    Fit unmasked and outside the folds, which is sound because it is unsupervised -- no label
-    reaches it. Before the SVD rather than not at all for two reasons: Pillar-0's
-    per-dimension spreads span 84x, so a raw-covariance PCA lets the few widest dimensions
-    choose the leading components; and it is what makes k=D coincide with the published
-    probe, which is the correctness check. Zero-spread dimensions are left alone; they
-    contribute nothing to any component either way.
-    """
-    sd = X.std(0)
-    return X / np.where(sd > 0, sd, 1.0)
-
-
 def cumulative_variance(eigenvalues: np.ndarray) -> np.ndarray:
     return np.cumsum(eigenvalues) / eigenvalues.sum()
 
@@ -163,28 +145,22 @@ def endpoint_gap(df: pd.DataFrame, by: Sequence[str] = ("condition",),
 
 
 def diagnostics_note(df: pd.DataFrame, by: Sequence[str] = ("condition",),
-                     check: pd.DataFrame = None, col: str = "auc") -> str:
+                     col: str = "auc") -> str:
     """The line printed and appended to every caption.
 
-    `check` is the subset the endpoint TOLERANCE applies to; the gap over the whole frame is
-    still reported, descriptively. They differ whenever a caller projects cells through a
-    scaling that is not their own, because the k=D identity then does not hold for them:
-    rotation invariance survives the rotation, not two different scalings. Thresholding those
-    cells fires a correctness warning on correct behaviour, which is worse than not warning
-    at all -- it trains the reader to ignore the line that caught the whitening bug.
+    The endpoint tolerance applies to every anchor in `df`: on the raw basis, k=D is a
+    rotation of each cell's own centred features, so the identity holds for all of them.
     """
     rate = pin_rate(df)
-    gap_all = endpoint_gap(df, by, col)
-    gap_chk = endpoint_gap(df if check is None else check, by, col)
-    scope = "" if check is None else f" (checked cells {gap_chk:.4f})"
+    gap = endpoint_gap(df, by, col)
     return (f"C-grid endpoint pin rate {rate:.1%}"
             + ("  ** ABOVE the 10% PROTOCOL threshold: the grid, not the data, is the "
                "binding constraint -- extend probing.C_GRID and rerun **"
                if rate > 0.10 else "")
-            + f"; worst k=D vs anchor gap {gap_all:.4f}{scope}"
+            + f"; worst k=D vs anchor gap {gap:.4f}"
             + (f"  ** ABOVE the {ENDPOINT_TOL:.2f} tolerance: a full-rank projection should "
                "reproduce the unrotated probe, so this says the estimator on the components "
-               "is not the one intended **" if gap_chk > ENDPOINT_TOL else ""))
+               "is not the one intended **" if gap > ENDPOINT_TOL else ""))
 
 
 # ── figures ────────────────────────────────────────────────────────────────

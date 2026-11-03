@@ -224,7 +224,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/_probe_rank.py`  (keep-trim)
 
-- Remove standardize() (lines 85-96): under D7's raw basis nothing kept calls it. Today only probe_rank.py and tests use it.
+- **[DONE 3c]** Remove standardize() (lines 85-96): under D7's raw basis nothing kept calls it. Today only probe_rank.py and tests use it.
 - **[DONE 3b]** **[Q6 decided 2026-11-02: the anchor becomes probing.unscaled on the unprojected features, so k=D is exact]** Rework the endpoint identity: probe_curve's anchor (lines 125-127) is probing.pipeline on the unprojected features, while the PCA rows use probing.unscaled. The k=D == anchor identity (endpoint_gap, ENDPOINT_TOL, the docstring at lines 9-25, diagnostics_note's tolerance warning) holds only when the basis is built on standardised features. Under the D7 raw basis it fails even for teacher/fp, and the warning will fire. This needs a choice: anchor with probing.unscaled on raw X (exact rotation identity, but then the anchor is no longer the published D4 probe), or keep the pipeline anchor and drop the tolerance check. See notes: this needs a METHOD.md decision (Q6).
 - **[DONE 3b]** Module docstring lines 3-7 describe probe_rank as an entry point; update it.
 - *Depends on dropped:* Docstring only: probe_rank (no import).
@@ -233,7 +233,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 - Move cluster specifics into a cluster profile (e.g. hendrix vs gefion, chosen by env var or config file): the NO_BF16 Hendrix node list, `gres` types (gpu:a40, gpu:a100, gpu:h100), mem/time values, and the `exclude` keys. Gefion will also need account/partition fields (A9: all-H100 expected).
 - Drop RESOURCES entries for stages that are not ported: analyze_wonly, attn_probe, mem_probe, profile_step, smoke_scope, embed, embed_cls, tsne, pca_filter, plus probe_rank and plot_ft/plot_ft_seeds if the other groups drop them.
-- **[Q3 decided 2026-11-02: head removed, so CPU-only]** 'analyze_cls' requests a GPU only because of the qit gradient head. Make it CPU-only if that head is trimmed.
+- **[DONE 3c]** **[Q3 decided 2026-11-02: head removed, so CPU-only]** 'analyze_cls' requests a GPU only because of the qit gradient head. Make it CPU-only if that head is trimmed.
 - Make `TORCH_DISABLE_NATIVE_JIT=1` (a workaround for Hendrix's empty /usr/include/python3.12) and the OMP/BLAS thread pins profile settings. Keep the BLAS pins: they matter for the probe parallelism and the agreement SVDs regardless of cluster.
 - Log dir `logs/paper/` is hardcoded for every stage (a wart the archive notes). Use per-stage dirs or the profile.
 - VENV defaults to <repo>/.venv; keep the default but let the profile override it.
@@ -246,12 +246,12 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/analyze_cls.py`  (keep-trim)
 
-- The config `order` list ['fp','w8a8','w6a6','w4a6','w4a4','w4a2','w2a4','w2a2'] is used to index pivots (`[order]`), so w3a4 and w3a3 cells are SILENTLY DROPPED from every table. Replace it with the D3 grid and fail on unknown configs, as _analysis.run does.
-- **[Q3 decided 2026-11-02: remove; the logistic probe follows D4 exactly (5x5, 5 inner folds, nested C primary, swept C descriptive)]** remove the qit-protocol gradient head (`_head`, `_fit_predict`, `_cell_accuracy`, and the flags --seeds/--val-frac/--epochs/--lr/--batch-size/--patience/--tol/--hidden/--no-logreg). It is not in METHOD (F2 names only the multinomial probe of D4), and CLAUDE.md rule 3 forbids estimators that METHOD does not name. This also lets the stage run on CPU (_slurm 'analyze_cls' currently requests a GPU for this head).
-- **[revised 2026-11-02, F2 descriptive, Q1: no within-replicate statistic]** F2/D5: add the quantized gap (student - teacher quantized top-1) beside DiD, at w4a4 and w3a4 (no primary/secondary for STL-10). Write them to a CSV that the cross-seed report can read; plain numbers, no interval.
-- D4 parity: Pillar-0 uses 5 folds x 5 repeats with 5 inner folds; this stage uses 1 repeat (`folds_for(..., 1, ...)`) and `--inner-folds 3`. F2 says 'mirror'; **Q3 decided 2026-11-02: match D4 exactly (5x5, 5 inner folds).**
+- **[DONE 3c]** The config `order` list ['fp','w8a8','w6a6','w4a6','w4a4','w4a2','w2a4','w2a2'] is used to index pivots (`[order]`), so w3a4 and w3a3 cells are SILENTLY DROPPED from every table. Replace it with the D3 grid and fail on unknown configs, as _analysis.run does.
+- **[DONE 3c]** **[Q3 decided 2026-11-02: remove; the logistic probe follows D4 exactly (5x5, 5 inner folds, nested C primary, swept C descriptive)]** remove the qit-protocol gradient head (`_head`, `_fit_predict`, `_cell_accuracy`, and the flags --seeds/--val-frac/--epochs/--lr/--batch-size/--patience/--tol/--hidden/--no-logreg). It is not in METHOD (F2 names only the multinomial probe of D4), and CLAUDE.md rule 3 forbids estimators that METHOD does not name. This also lets the stage run on CPU (_slurm 'analyze_cls' currently requests a GPU for this head).
+- **[DONE 3c]** **[revised 2026-11-02, F2 descriptive, Q1: no within-replicate statistic]** F2/D5: add the quantized gap (student - teacher quantized top-1) beside DiD, at w4a4 and w3a4 (no primary/secondary for STL-10). Write them to a CSV that the cross-seed report can read; plain numbers, no interval.
+- **[DONE 3c]** D4 parity: Pillar-0 uses 5 folds x 5 repeats with 5 inner folds; this stage uses 1 repeat (`folds_for(..., 1, ...)`) and `--inner-folds 3`. F2 says 'mirror'; **Q3 decided 2026-11-02: match D4 exactly (5x5, 5 inner folds).**
 - **[Q10 decided 2026-11-02: no STL-10 floor, so no floor nets and no signal retained here]** D6: `cells = sorted(feat_*)` takes every model, so floor nets (rand_s*) would be scored as students in the DiD loop. Needs a model-role filter, plus signal-retained output (D6; Q10).
-- Docstring: drop CIFAR-10 and the qit comparison rationale.
+- **[DONE 3c]** Docstring: drop CIFAR-10 and the qit comparison rationale.
 
 ## `rsqr_eval/analyze_ft.py`  (keep-trim)
 
@@ -276,8 +276,8 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/decomp.py`  (keep-trim)
 
-- DEFAULT_CELLS = ('fp','w8a8','w6a6','w4a6','w4a4','w2a4') (line 65) becomes the D3 grid ('fp','w8a8','w6a6','w4a4','w3a4','w3a3'). The comment says it 'lines up cell-for-cell with runs/stl10/resnet18_stock/grid': reword it (see notes, it measures under the training quantizer, not ptq_best).
-- load() legacy fallback 'Files written before the holdout option' (lines 227-228): remove, since no archive npz is ported.
+- **[DONE 3c]** DEFAULT_CELLS = ('fp','w8a8','w6a6','w4a6','w4a4','w2a4') (line 65) becomes the D3 grid ('fp','w8a8','w6a6','w4a4','w3a4','w3a3'). The comment says it 'lines up cell-for-cell with runs/stl10/resnet18_stock/grid': reword it (see notes, it measures under the training quantizer, not ptq_best).
+- **[DEFERRED to the H unit (no legacy files), 3c]** load() legacy fallback 'Files written before the holdout option' (lines 227-228): remove, since no archive npz is ported.
 - parse_cell's weight-only 'w4afp' form (lines 71-78) is unused by the new grid. Harmless, optional to drop.
 - Docstring paths/numbers tied to archive runs (398 val rows, runs/stl10/...): update when rerun.
 - **[DONE U2 per Q7: the probe runs in fp32]** **Reviewer, missing:** B8: every reported number is computed in fp32. decomp's measurements come from rsqr.fit._probe_context.make_forward, which runs under bf16 autocast whenever use_amp is on (rsqr/fit.py:376-410). The targets are the bf16 teacher cache (cache[ctx.probe_pos]), or on the holdout path the bf16 untrained-student forward. The decomposition figure is a reported F1 result, so either the probe forward and its teacher targets move to fp32 (a change in rsqr/fit.py _probe_context, which decomp depends on), or METHOD.md must state that B8 exempts this descriptive figure. (B8; Q7)
@@ -474,13 +474,13 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/probe_rank_cls.py`  (keep-trim)
 
-- D7 basis: sweep() lines 120-122 and 132 divide by teacher-FP s.d. Drop that to use the raw teacher-FP basis. Fix the provenance 'basis ... standardized' (line 297), the caption (line 332) and docstring lines 29-34.
+- **[DONE 3c]** D7 basis: sweep() lines 120-122 and 132 divide by teacher-FP s.d. Drop that to use the raw teacher-FP basis. Fix the provenance 'basis ... standardized' (line 297), the caption (line 332) and docstring lines 29-34.
 - **[SUPERSEDED 2026-11-02: no STL-10 floor (Q10, F0) and no retention at all: probe_rank_cls reports accuracy against k only (user, 2026-11-02)]** D6/F2 floor: summarize() (lines 148-163) measures retention above chance 1/K only. F2 says the random-init floor applies to STL-10 too. Add --floor-models (fp cells of the per-replicate random nets, forced into select_cells as probe_rank_grid does) and compute retention as (acc - floor)/(teacher-FP acc - floor). Chance remains only the axis lower bound.
-- --plot-models default 's_w48a48,s_w28a48' (line 237) names archive students and exits non-zero on any new replicate after the CSVs are written (the same bug the archive fixed in probe_rank_grid). Default it to 'all'.
-- D3/D3b: --configs default 'fp,w4a4,w2a4' (line 241) becomes the D3 grid, or fp,w4a4,w3a4.
-- D1: --scheme flag is redundant (only ptq_best).
-- Docstring mentions CIFAR-10 (line 1) and the archive run paths (lines 3-5): CIFAR-10 is dropped (A1).
-- sys.path.insert hack (line 51): remove it.
+- **[DONE 3c]** --plot-models default 's_w48a48,s_w28a48' (line 237) names archive students and exits non-zero on any new replicate after the CSVs are written (the same bug the archive fixed in probe_rank_grid). Default it to 'all'.
+- **[DONE 3c]** D3/D3b: --configs default 'fp,w4a4,w2a4' (line 241) becomes the D3 grid, or fp,w4a4,w3a4.
+- **[KEPT in 3c, like probe_rank_grid's in 3b: a guard, not a choice; analyze_cls refuses any other scheme. Remove with the remaining-trims pass]** D1: --scheme flag is redundant (only ptq_best).
+- **[DONE 3c]** Docstring mentions CIFAR-10 (line 1) and the archive run paths (lines 3-5): CIFAR-10 is dropped (A1).
+- **[DONE 3c]** sys.path.insert hack (line 51): remove it.
 - *Depends on dropped:* Docstring mentions only: probe_rank (sibling), CIFAR-10. tests/test_probe_rank_cls.py imports _probe_rank.standardize (lines 18, 166-168), which goes away.
 
 ## `rsqr_eval/probe_rank_grid.py`  (keep-trim)
@@ -540,7 +540,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - `--lr` default 1e-5 matches no agreed value (C2: 3e-5 for Pillar-0, 1e-4 for STL-10). Make it required or set it per backbone.
 - `--seed` default 42 ('reproduces every run made before seeds were exposed'): make the replicate seed required (C8). This is a legacy-compat default.
 - `--a-bits fp` (weight-only student, `a_bits=None`) only served the s_wonly controls, and E9 does not run them. Remove it: METHOD G lists the weight-only training mode since 2026-10-21 (unit R4).
-- `--decomp-cells` help names the old grid (w4a6, w2a4). The real default lives in decomp.DEFAULT_CELLS and should become the D3 grid (fp,w8a8,w6a6,w4a4,w3a4,w3a3).
+- **[DONE 3c]** `--decomp-cells` help names the old grid (w4a6, w2a4). The real default lives in decomp.DEFAULT_CELLS and should become the D3 grid (fp,w8a8,w6a6,w4a4,w3a4,w3a3).
 - Optional: make `--ckpt` required for Pillar-0 (T*, C6). Without it the pretrained backbone becomes the teacher, which the help text itself calls the defect T* removes.
 - Docstring example uses `--model ctclip` and runs/paper; update it (A1).
 - **[DONE U2, in rsqr.fit]** **Reviewer, missing:** C4: assert at build time that no Dropout or DropPath module is active. train.py is where the student model is built (backbone.build_model) before rsqr.fit. This could instead go in rsqr.fit or the adapters, but neither the trims nor new_code_needed mention it, although METHOD H lists 'the dropout assert (C4)' as a new guard. (C4, H)
@@ -684,13 +684,13 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - If probe_rank.py is dropped: delete the stage tests (test_endpoint_gap_is_small_through_the_module, test_projections_are_unscaled_and_the_anchor_is_not, test_fold_seeds_match_the_analyze_stage_scheme, test_sweep_recovers_the_planted_rank, test_retention_anchors_on_the_raw_probe_not_the_largest_k, test_retention_is_measured_above_chance, test_anchor_auc_reads_the_raw_rows_only, test_claim_states_the_numbers_so_the_finding_is_not_the_picture, and the figure tests under the `drawn` fixture), and re-point the helper tests (test_pin_rate_sums_both_ends, test_parse_ks_expands_full_and_rejects_out_of_range, test_cumulative_variance_is_a_normalised_running_sum) at `rsqr_eval._probe_rank`. Keep test_full_rank_projection_matches_unrotated_probe and test_whitening_the_tail_is_what_breaks_the_endpoint (probing.unscaled), possibly moved to test_probe_rank_grid
 - **[DONE 3b]** Delete or invert test_summary_averages_ratios_not_a_ratio_of_means. D7 makes the ratio of means the rule everywhere
 - **[DONE 3b]** test_projections_are_unscaled_and_the_anchor_is_not and test_fold_seeds_match_the_analyze_stage_scheme build the basis on standardize(X). D7 makes the basis the raw (unstandardised) teacher-FP features, so rewrite to the raw basis if kept
-- test_standardize_survives_a_dead_dimension: delete if standardize leaves _probe_rank under D7
+- **[DONE 3c]** test_standardize_survives_a_dead_dimension: delete if standardize leaves _probe_rank under D7
 - *Depends on dropped:* rsqr_eval.probe_rank (if not ported; likely, since it is outside the agreed pipeline)
 
 ## `tests/test_probe_rank_cls.py`  (keep-trim)
 
-- test_a_cell_is_projected_through_the_teachers_map: rewrite for the raw (unstandardised) teacher-FP basis, i.e. the reference_basis of T itself, not T/sd [D7]
-- Drop the `standardize` import if _probe_rank loses it [D7]
+- **[DONE 3c]** test_a_cell_is_projected_through_the_teachers_map: rewrite for the raw (unstandardised) teacher-FP basis, i.e. the reference_basis of T itself, not T/sd [D7]
+- **[DONE 3c]** Drop the `standardize` import if _probe_rank loses it [D7]
 - **[SUPERSEDED 2026-11-02: no STL-10 floor (Q10)]** Retention: D6/F2 replace chance (1/K) with a random-init floor for STL-10. Add floor-model tests mirroring test_probe_rank_grid's floor tests; keep a chance fallback only if probe_rank_cls keeps one [D6, F2]
 
 ## `tests/test_probe_rank_grid.py`  (keep-trim)
@@ -824,11 +824,11 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - **[SUPERSEDED in part 2026-11-02: the STL-10 cross-replicate report is descriptive, mean ± s.d. only; no t-interval rule, no 'both primaries', F2]** **[closure, pipeline-core review]** new_code_needed has no cross-replicate report for STL-10. seeds_report.py reads only Pillar-0 AUROC CSVs (report/probe_results.csv, auc_nested), and nothing reads analyze_cls's accuracy.csv except embed_cls (dropped). F2 requires the same mean ± s.d. and 95% t-interval rule over the 5 STL-10 replicates for both primaries, w3a4 and rho@10, so a multiclass cross-seed aggregation has to be built or seeds_report extended.
 - **[closure, pipeline-core review]** new_code_needed omits the C4 dropout assert, which METHOD H lists as a new guard beside B1b.
 - **[closure, pipeline-core review]** merge_features trim 'load inputs through _analysis.open_features': open_features defaults to expect='holdout', so merging fit-partition files (fit_head/QAT inputs) would exit. The trim should say expect=None plus assert_same_partition on both stamps.
-- **[closure, pipeline-core review]** analyze_cls pivots with pivot_table(index=model, columns=config), which averages across schemes without a scheme filter (it ignores the scheme column it parses). This is harmless once D1 leaves only ptq_best, but a fail-on-multiple-schemes guard belongs with the trim that replaces its `order` list.
+- **[DONE 3c]** **[closure, pipeline-core review]** analyze_cls pivots with pivot_table(index=model, columns=config), which averages across schemes without a scheme filter (it ignores the scheme column it parses). This is harmless once D1 leaves only ptq_best, but a fail-on-multiple-schemes guard belongs with the trim that replaces its `order` list.
 - **[closure, pipeline-core review]** C6 vs G tension (already in the reviewer's notes, confirmed against the code). fold_bn's published path is the only implementation of 'compare recalibrated vs published in the same FP gate', which C6 keeps open pending A7. Removing it per G is correct today, but record in METHOD that it would be rebuilt. (Superseded 2026-10-21: METHOD G no longer removes it; ON HOLD until the user decides, C6/A7.)
 - **[closure, arms review]** Kept tests that the listed trims break, beyond those in the classification's note 4: (a) tests/test_seeds_report.py exercises --random-probe and random_floor (lines 212-230, 264-325), which the D6 trim removes. (b) tests/test_probe_rank_grid.py imports usable_conditions and floor_series (lines 20-22) and tests the chance-floor default and margin exclusion (from line 345), which the D6/D7 trims remove. (c) tests/test_marginals.py lines 87-94 build fixtures with ptq_naive/dynamic_minmax schemes to test pick_cell disambiguation, which D1 removes. (d) tests/test_decomp.py line 100 tests parse_cell('w2afp') and lines 204-210 test the legacy probe_set fallback, which the decomp trims remove or optionally remove. Each needs a matching test trim.
 - **[closure, arms review]** D6 puts the random-init nets in the same features.npz as the grid. spectrum and marginals take every model by default, so the floor nets show up in spectrum's fp panel and in marginals_summary.csv. This is cosmetic and nothing crashes (figures.assign_colors cycles), but the arms should exclude floor models or accept --floor-models consistently with probe_rank_grid.
-- **[closure, arms review]** decomp.py line 59 has the same sys.path.insert hack that the classification removes from probe_rank_grid and probe_rank_cls. Not listed for decomp, so the trims are inconsistent; this is not a METHOD.md item.
+- **[DONE 3c]** **[closure, arms review]** decomp.py line 59 has the same sys.path.insert hack that the classification removes from probe_rank_grid and probe_rank_cls. Not listed for decomp, so the trims are inconsistent; this is not a METHOD.md item.
 - **[closure, arms review]** The import closure is otherwise correct, checked against the source. No kept rsqr_eval module imports probe_rank, embed, embed_cls, pca_filter or tsne, and grep finds no string or subprocess references either. probe_rank_cls needs probe_rank_grid.select_cells and _probe_rank. ft_seeds_report needs seeds_report.t_interval/T_LEVEL. train needs decomp. seeds_report needs marginals. All of these are kept.
 - **[closure, qat-and-tools review]** No kept file in this group imports a dropped module. Verified by grep: analyze_wonly is referenced only by tests/test_analysis.py (l.19, 97, 109, 207) and in the docstrings of analyze.py and _analysis.py. profile_step is referenced only by tests/test_profile_step.py and _slurm. smoke_scope is referenced only by _slurm and nnfoundation_cnn (dropped). backfill_agreement is called only by examples/pillar0_grid2_merge.sh (submit_pillar0_grid2.sh mentions it in a comment). mem_probe is referenced by attn_validate and nnfoundation_vit (both dropped) and by a commented line in examples/submit_pillar0_a40.sh. The reviewer's dependency notes hold.
 - **[closure, qat-and-tools review]** Trim side effects on kept tests are not listed anywhere in the classification: tests/test_finetune.py (--init pretrained, unstamped heads and splits, _write_run without auc_frozen, test_patience_zero_runs_the_whole_budget and the l.807 default assertion if --patience 0 is removed, test_observer_tails_* if C3 rewrites observer_tails) and tests/test_ft_seeds_report.py (the EXPLORATORY assertion and the path-based split refusal). Each trim commit has to carry its test changes.

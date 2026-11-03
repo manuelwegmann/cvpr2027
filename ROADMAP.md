@@ -30,13 +30,13 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a (Pillar-0 analysis) and 3b (geometry arms) done, awaiting the user's commit.
-   Next: 3c (STL-10); its questions were decided 2026-11-02 (Q11's fold_bn parts stay
-   open and do not touch them). Pending
+   units 3a (Pillar-0 analysis), 3b (geometry arms) and 3c (STL-10) done, awaiting the
+   user's commit. Next: the seeds_report unit (Pillar-0 cross-replicate report; leftovers
+   in PORTING.md under 3a/3b). Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 449 passed, 2 skipped, 0 failed** (after unit 3b). The skips:
+3. **Current test baseline: 466 passed, 2 skipped, 0 failed** (after unit 3c). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -150,6 +150,7 @@ Where the details live:
 
 - Nothing is running. Step 4 unit 3a (Pillar-0 analysis) is done (2026-11-03) and awaits the user's commit.
 - Step 4 unit 3b (geometry arms) is done (2026-11-03) and awaits the user's commit, together with 3a if 3a is not yet committed.
+- Step 4 unit 3c (STL-10) is done (2026-11-03) and awaits the user's commit, together with 3a/3b if not yet committed.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -186,7 +187,7 @@ Where the details live:
   silently-unquantized sites), B1b coverage guard (done 2026-11-02).
 - [x] Training (done 2026-11-02): C1b i.i.d. sampling, C5 early stopping on with parameters and observers in
   checkpoints, C7 precision in the cache key, C4 dropout/drop-path assert.
-- [ ] Evaluation (unblocked 2026-11-02; 3a Pillar-0 analysis and 3b geometry arms done 2026-11-03, 3c STL-10 to go): D5 second endpoint (quantized gap, "both
+- [x] Evaluation (unblocked 2026-11-02; 3a Pillar-0 analysis, 3b geometry arms and 3c STL-10 done 2026-11-03): D5 second endpoint (quantized gap, "both
   required"; Pillar-0), D3 new grid, D6 floor in the grid's own extract job with a floor
   role (Pillar-0 only), D7 raw basis, ratio of means and the unstandardised PCA-probe
   reference (Q6), D8 raw cosine columns dropped (Q13), automatic condition selection
@@ -433,3 +434,4 @@ commit summary handed over.
 | 2026-11-02 | Unit-3 questions settled with the user: F0 (STL-10 is ablation / theory support), F2 (STL-10 descriptive), Q1, Q3, Q6, Q9, Q10, Q11 (evaluation part), Q13 (METHOD log). Records aligned and cross-checked by a consistency reviewer. |
 | 2026-11-03 | Unit 3a (Pillar-0 analysis) done after an overnight pause (3/3 reviewers, interrupted reviews re-run; role/teacher-floor fixes; 6 more surviving mutants closed); awaiting commit |
 | 2026-11-03 | Unit 3b (geometry arms) done (3/3 reviewers; raw basis + unscaled anchor exact on every cell; floor-net retention; edge cases and a pre-existing figure crash fixed; 34 mutants, every reachable one caught); C-grid pin-rate observation recorded for the user; awaiting commit |
+| 2026-11-03 | Unit 3c (STL-10) done (3/3 reviewers; analyze_cls on D4 with qit's head removed, endpoints.csv, probe_rank_cls raw basis / accuracy only, new seeds_report_cls; duplicate-replicate and stale --figures-only holes fixed; 86 mutants, every reachable one caught); awaiting commit |

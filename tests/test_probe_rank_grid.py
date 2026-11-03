@@ -318,7 +318,7 @@ def test_claim_names_both_models_and_their_numbers():
     assert "teacher" in text and "s1" in text and "80.0%" in text and "92.0%" in text
 
 
-# ── the endpoint tolerance (the helper's optional scoping) ─────────────────
+# ── the endpoint tolerance (every cell) ───────────────────────────────────
 
 def _gap_frame(ref_gap: float, other_gap: float):
     """Two cells at k=D, each with its own anchor, with the gaps set by hand."""
@@ -331,32 +331,14 @@ def _gap_frame(ref_gap: float, other_gap: float):
     return pd.DataFrame(rows)
 
 
-def test_endpoint_tolerance_can_be_scoped_to_a_subset():
-    """`diagnostics_note(check=...)` thresholds only the given subset while still reporting
-    the grid-wide maximum descriptively."""
-    from rsqr_eval._probe_rank import diagnostics_note
-    df = _gap_frame(ref_gap=0.002, other_gap=0.20)
-    note = diagnostics_note(df, BY, check=df[df.config == "fp"])
-    assert "ABOVE the 0.01 tolerance" not in note
-    assert "0.2000" in note                      # still reported, descriptively
-    assert "checked cells 0.0020" in note
-
-
-def test_endpoint_tolerance_still_fires_on_the_checked_subset():
-    from rsqr_eval._probe_rank import diagnostics_note
-    df = _gap_frame(ref_gap=0.20, other_gap=0.002)
-    note = diagnostics_note(df, BY, check=df[df.config == "fp"])
-    assert "ABOVE the 0.01 tolerance" in note
-
-
-def test_unscoped_diagnostics_check_every_cell():
+def test_diagnostics_check_every_cell():
     """The grid stage checks every cell (the identity now holds everywhere), so a gap on a
     quantized cell must fire."""
     from rsqr_eval._probe_rank import diagnostics_note
     df = _gap_frame(ref_gap=0.002, other_gap=0.20)
     note = diagnostics_note(df, BY)
     assert "ABOVE the 0.01 tolerance" in note
-    assert "checked cells" not in note
+    assert "0.2000" in note
 
 
 # ── the retention floor ────────────────────────────────────────────────────

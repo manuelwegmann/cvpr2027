@@ -24,7 +24,7 @@ import pytest
 
 from rsqr_eval import probing, spectrum
 from rsqr_eval._probe_rank import (AUROC_LEFT, AUROC_RIGHT, PCA, RAW, cumulative_variance,
-                                   parse_ks, pin_rate, probe_curve, standardize, twin_axes)
+                                   parse_ks, pin_rate, probe_curve, twin_axes)
 from rsqr_eval.probe_rank_grid import sweep_grid
 
 
@@ -168,14 +168,6 @@ def test_pin_rate_sums_both_ends():
 
 
 # ── helpers ────────────────────────────────────────────────────────────────
-
-def test_standardize_survives_a_dead_dimension():
-    X = np.array([[1.0, 5.0, 7.0], [3.0, 5.0, 1.0], [5.0, 5.0, 4.0]])
-    B = standardize(X)
-    assert np.allclose(B[:, 1], X[:, 1])               # zero-spread column left alone
-    assert B[:, 0].std() == pytest.approx(1.0)
-    assert B[:, 2].std() == pytest.approx(1.0)
-
 
 def test_parse_ks_expands_full_and_rejects_out_of_range():
     assert parse_ks("5, 20 , full", 100) == [5, 20, 100]

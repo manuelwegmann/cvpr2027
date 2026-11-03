@@ -546,7 +546,13 @@ choice (2026-10-20).
     retention as a ratio of means against the replicate's floor nets from the
     `floor_models` stamp; without floor nets there is no retention (no chance fallback)
     and no margin filter. `spectrum` and `marginals` leave floor nets out; `marginals`'
-    consistency cells are w8a8 / w4a4 / w3a4. STL-10's `probe_rank_cls` follows in 3c.
+    consistency cells are w8a8 / w4a4 / w3a4.
+  - *Built 2026-11-03 (unit 3c), STL-10:* `probe_rank_cls` uses the same raw basis and
+    unscaled anchor and reports top-1 accuracy against k only. On STL-10 the k = D identity
+    holds up to solver convergence, not to ~6e-5: lbfgs at large C on unnormalised
+    post-ReLU features leaves gaps of ~1e-3 at the chosen C (measured by the 3c reviewer
+    on the archive's ResNet18 features; up to 0.01 on single C values), within the 0.01
+    tolerance. Check `endpoint_gap_max` in the first real provenance file.
   - *Observed in the 3b review, not decided:* on l2-normed Pillar-0-like features the
     unscaled probe selects C 3-4 decades higher than the standardised one, so the
     C-grid endpoint pin rate may read nonzero at C = 1e4 (the top of D4's grid). Measured
@@ -675,6 +681,13 @@ choice (2026-10-20).
     swept C descriptive (question 3). qit's gradient-trained head is removed (G).
   - *Archive, for comparison:* `analyze_cls` used 1 repeat and 3 inner folds for its
     logistic probe, and trained qit's head alongside it.
+  - *Built 2026-11-03 (step 4, unit 3c):* `analyze_cls` runs the D4 probe (nested C
+    `acc_nested` primary, swept `acc` descriptive) on CPU and writes `accuracy.csv` and
+    `endpoints.csv` (DiD and gap at w4a4 and w3a4, both estimators, plain numbers);
+    `seeds_report_cls` combines replicates as mean ± s.d. (ddof = 1) with n, and nothing
+    else. Repeat 0 of the 5 × 5 folds is the archive's single partition, so the change
+    from the archive is exactly 1 → 5 repeats and 3 → 5 inner folds. Cost, measured by the
+    reviewer on real ResNet18 features: ~1,825 fits per cell, ~18 CPU-minutes per cell.
 - The decomposition tracking stays descriptive: one figure per backbone, from replicate 1.
   Whether to run it on all replicates is a cost question for the data talk.
   - **Decided 2026-11-02 (open question 8):** its moments are measured on the 8,000-image
