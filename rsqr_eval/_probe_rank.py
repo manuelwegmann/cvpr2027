@@ -7,23 +7,24 @@ branching on everything starts dropping columns from tables without a word (`_an
 exists for the same reason). What does NOT differ lives here.
 
 The two findings the whole analysis rests on are enforced by `probe_curve`, which is the one
-place the CT grid chooses either estimator (`probe_rank_cls` makes the same choice in its
-own accuracy job):
+place the CT grid chooses either estimator (`probe_rank_cls` has its own accuracy job, which
+moves to the same raw basis and unscaled anchor in step-4 unit 3c):
 
   * **projections go through `probing.unscaled`.** `probing.pipeline` standardizes its input,
     which on PCA coordinates whitens them -- a component holding 1e-6 of the leading
     eigenvalue is divided up to unit variance and handed PC1's weight. Measured on Pillar-0
     `cardiomegaly`, the full 1152-component projection reads 0.543 through `pipeline` against
     0.800 unrotated: a clean-looking collapse produced entirely by the scaler.
-  * **the anchor goes through `probing.pipeline` on the UNPROJECTED features.** It is the
-    denominator for retention, and anchoring that on the largest k instead would let one
-    point of the curve define 100% for every other point.
+  * **the anchor is the same unscaled probe on the UNPROJECTED features** (METHOD D7,
+    question 6). It is the denominator for retention, and anchoring that on the largest k
+    instead would let one point of the curve define 100% for every other point.
 
-Because L2 logistic regression is invariant under an orthogonal map, those two meet at k=D,
-and `endpoint_gap` checks it. The identity is approximate for one stated reason: `pipeline`
-standardizes with per-training-fold statistics while `standardize` divides by the global
-spread before the SVD, so the residual is sd(train fold) vs sd(all scans). Centring
-differences are absorbed exactly by the intercept.
+The projection is onto the raw (unstandardised) teacher-FP principal components, the basis
+`spectrum.py` measures rho in. Projecting a cell onto all D components is a rotation of its
+own centred features, L2 logistic regression is invariant under a rotation, and the
+centring is absorbed by the intercept, so k=D reproduces the anchor exactly (up to solver
+tolerance) for EVERY cell; `endpoint_gap` checks it. The headline AUROC of `analyze`
+(`probing.pipeline`, standardised) is a different estimator and is reported separately.
 """
 
 import os
@@ -48,9 +49,9 @@ DEFAULT_KS = "5,10,20,50,100,200,full"
 # integer rather than smuggling the string "raw" into it.
 PCA, RAW = "pca", "raw"
 
-# Above this, k=D and the anchor disagree by more than the global-vs-per-fold scaler can
-# explain. A warning, never an exit: the CSV is the expensive part and the failing gap is
-# the evidence worth keeping.
+# Above this, k=D and the anchor disagree by more than solver tolerance can explain: the
+# identity is exact for a rotation. A warning, never an exit: the CSV is the expensive part
+# and the failing gap is the evidence worth keeping.
 ENDPOINT_TOL = 0.01
 
 VAR_COLOR, VAR_DASH = figures.PALETTE[1], (0, (5, 3))
@@ -85,6 +86,10 @@ def n_workers(requested: int) -> int:
 
 def standardize(X: np.ndarray) -> np.ndarray:
     """Each feature dimension divided by its own spread, over every scan.
+
+    No stage calls it any more: `probe_rank_grid` uses the raw basis (METHOD D7) and
+    `probe_rank_cls` divides by the teacher's spreads inline until step-4 unit 3c moves it
+    to the raw basis too. Kept until then for the tests that use it as a reference map.
 
     Fit unmasked and outside the folds, which is sound because it is unsupervised -- no label
     reaches it. Before the SVD rather than not at all for two reasons: Pillar-0's
@@ -123,7 +128,7 @@ def probe_curve(P, X, y, fold_sets, ks: Sequence[int], cum_var: np.ndarray,
                            dict(tag, probe=PCA, k=int(k), n_dims=int(k),
                                 cum_var=float(cum_var[k - 1])))
             for k in ks]
-    jobs.append(delayed(_cell)(X, y, fold_sets, probing.pipeline,
+    jobs.append(delayed(_cell)(X, y, fold_sets, probing.unscaled,
                                dict(tag, probe=RAW, k=int(X.shape[1]),
                                     n_dims=int(X.shape[1]), cum_var=np.nan)))
     return Parallel(n_jobs=n_jobs, prefer="processes")(jobs)

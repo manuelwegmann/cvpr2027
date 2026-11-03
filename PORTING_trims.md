@@ -103,10 +103,10 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `examples/pillar0_seeds_report.sh`  (keep-trim)
 
-- CONFIGS default fp,w8a8,w6a6,w4a4,w2a4 -> D3 grid (fp,w8a8,w6a6,w4a4,w3a4,w3a3)
+- **[DONE 3b]** CONFIGS default fp,w8a8,w6a6,w4a4,w2a4 -> D3 grid (fp,w8a8,w6a6,w4a4,w3a4,w3a3)
 - RANDOM_PROBE default `runs/pillar0_paper/grid_all/report/randinit_probe.csv` (the pilot's floor, not ported, made by a one-off script that was never in the repo) and the `--random-probe` pass-through: remove. D6 makes the per-replicate floor mandatory
-- probe_rank_grid: add `--floor-models rand_s0,rand_s1,rand_s2` once the floor nets are merged into grid/features.npz (D6), so retention stops using the 0.5 chance floor
-- Comments: 'probe_rank_grid dominates: 2 models x 5 configs = 10 cells, against the pilot's 18' -> size for 6 configs (+ floor). 'PROTOCOL §8.3' -> v2
+- **[DONE 3b]** probe_rank_grid: add `--floor-models rand_s0,rand_s1,rand_s2` once the floor nets are merged into grid/features.npz (D6), so retention stops using the 0.5 chance floor
+- **[DONE 3b]** Comments: 'probe_rank_grid dominates: 2 models x 5 configs = 10 cells, against the pilot's 18' -> size for 6 configs (+ floor). 'PROTOCOL §8.3' -> v2
 - `--plot-models $STUDENT` is fine. Keep `--label Pillar-0`
 - Resources (--mem=48G --cpus-per-task=32 --time=12:00:00) and logs/paper -> Gefion CPU partition/account
 - **Reviewer, missing:** The seeds_report call never passes --secondary-config. seeds_report.py:603 defaults it to w2a4, and that cell is not in the D3 grid. Pass --secondary-config w3a4, or change the default. seeds_report.py:447 also hardcodes annotate=("w4a4","w2a4"). (D3b)
@@ -225,8 +225,8 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `rsqr_eval/_probe_rank.py`  (keep-trim)
 
 - Remove standardize() (lines 85-96): under D7's raw basis nothing kept calls it. Today only probe_rank.py and tests use it.
-- **[Q6 decided 2026-11-02: the anchor becomes probing.unscaled on the unprojected features, so k=D is exact]** Rework the endpoint identity: probe_curve's anchor (lines 125-127) is probing.pipeline on the unprojected features, while the PCA rows use probing.unscaled. The k=D == anchor identity (endpoint_gap, ENDPOINT_TOL, the docstring at lines 9-25, diagnostics_note's tolerance warning) holds only when the basis is built on standardised features. Under the D7 raw basis it fails even for teacher/fp, and the warning will fire. This needs a choice: anchor with probing.unscaled on raw X (exact rotation identity, but then the anchor is no longer the published D4 probe), or keep the pipeline anchor and drop the tolerance check. See notes: this needs a METHOD.md decision (Q6).
-- Module docstring lines 3-7 describe probe_rank as an entry point; update it.
+- **[DONE 3b]** **[Q6 decided 2026-11-02: the anchor becomes probing.unscaled on the unprojected features, so k=D is exact]** Rework the endpoint identity: probe_curve's anchor (lines 125-127) is probing.pipeline on the unprojected features, while the PCA rows use probing.unscaled. The k=D == anchor identity (endpoint_gap, ENDPOINT_TOL, the docstring at lines 9-25, diagnostics_note's tolerance warning) holds only when the basis is built on standardised features. Under the D7 raw basis it fails even for teacher/fp, and the warning will fire. This needs a choice: anchor with probing.unscaled on raw X (exact rotation identity, but then the anchor is no longer the published D4 probe), or keep the pipeline anchor and drop the tolerance check. See notes: this needs a METHOD.md decision (Q6).
+- **[DONE 3b]** Module docstring lines 3-7 describe probe_rank as an entry point; update it.
 - *Depends on dropped:* Docstring only: probe_rank (no import).
 
 ## `rsqr_eval/_slurm.py`  (keep-trim)
@@ -318,7 +318,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - Remove `scatter_panels`, `scatter_panels_classes`, `class_style` and `CLASS_MID/CLASS_DEEP/CLASS_MARKER` (only used by tsne.py, dropped by G).
 - Remove `transfer_panels` (only used by embed.py/embed_cls.py, dropped by G).
 - **[DONE 3a]** CONFIG_ORDER: add 'w3a3' (D3; absent today, so it would be appended in the wrong place). Drop the weight-only 'w*afp' entries and the off-grid cells if desired.
-- The CONFIG_ORDER comment mentions embed.py/spectrum.py local copies; update it once spectrum uses this one.
+- **[DONE 3b]** The CONFIG_ORDER comment mentions embed.py/spectrum.py local copies; update it once spectrum uses this one.
 
 ## `rsqr_eval/finetune.py`  (keep-trim)
 
@@ -376,9 +376,9 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/marginals.py`  (keep-trim)
 
-- CONSISTENCY_PREF = ['w8a8','w4a4','w2a4'] (line 112): w2a4 is no longer in the grid (D3). Use w3a4 (D3b) or w3a3.
+- **[DONE 3b]** CONSISTENCY_PREF = ['w8a8','w4a4','w2a4'] (line 112): w2a4 is no longer in the grid (D3). Use w3a4 (D3b) or w3a3.
 - pick_cell's multi-scheme disambiguation (lines 147-169, 'ptq_naive' in the docstring) exists for files with several schemes. Under D1 it can be simplified to a ptq_best assertion. Optional. R3 did not take this trim (still optional); it decides what the R2-converted `ptq_naive`/`ptq_other` fixtures in tests/test_marginals.py become.
-- Docstring references to embed.py and tsne.py (lines 4-5) and archive student names: update them.
+- **[DONE 3b]** Docstring references to embed.py and tsne.py (lines 4-5) and archive student names: update them.
 - *Depends on dropped:* Docstring only: embed.py, tsne.py (no import).
 
 ## `rsqr_eval/mem_probe.py`  (keep-trim)
@@ -485,14 +485,14 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/probe_rank_grid.py`  (keep-trim)
 
-- D7 basis: sweep_grid lines 121-124 and 142 divide by teacher-FP per-dimension s.d. before reference_basis/project. Drop the `sd` scaling so the basis is spectrum's raw teacher-FP PCA. Also fix the provenance 'basis': '.../fp standardized' (line 438), the caption text 'the standardized ... basis' (line 492) and the module docstring lines 12-17 and 38-49, which state the old scaling logic.
-- D7 retention: summarize() (lines 218-238) averages per-condition ratios and drops conditions via usable_conditions/MIN_MARGIN=0.02 (lines 194-215). Replace it with a ratio of means: (mean_c AUC_k - mean_c floor) / (mean_c teacher-FP anchor - mean_c floor). Remove MIN_MARGIN, usable_conditions and the 'EXCLUDED from retention' note in main (lines 449-458). claim() then reads the new column.
-- D6: the chance-floor default (floor_series returns 0.5 when no --floor-models; floor_note's CHANCE branch, lines 460-461). The floor must be the replicate's own random-init nets, so make --floor-models required, or default it to the floor models the chain extracts, and remove the 0.5 path.
-- D3/D3b: --configs default 'fp,w4a4,w2a4' (line 373) becomes the D3 grid, or at least fp,w4a4,w3a4.
+- **[DONE 3b]** D7 basis: sweep_grid lines 121-124 and 142 divide by teacher-FP per-dimension s.d. before reference_basis/project. Drop the `sd` scaling so the basis is spectrum's raw teacher-FP PCA. Also fix the provenance 'basis': '.../fp standardized' (line 438), the caption text 'the standardized ... basis' (line 492) and the module docstring lines 12-17 and 38-49, which state the old scaling logic.
+- **[DONE 3b]** D7 retention: summarize() (lines 218-238) averages per-condition ratios and drops conditions via usable_conditions/MIN_MARGIN=0.02 (lines 194-215). Replace it with a ratio of means: (mean_c AUC_k - mean_c floor) / (mean_c teacher-FP anchor - mean_c floor). Remove MIN_MARGIN, usable_conditions and the 'EXCLUDED from retention' note in main (lines 449-458). claim() then reads the new column.
+- **[DONE 3b]** D6: the chance-floor default (floor_series returns 0.5 when no --floor-models; floor_note's CHANCE branch, lines 460-461). The floor must be the replicate's own random-init nets, so make --floor-models required, or default it to the floor models the chain extracts, and remove the 0.5 path.
+- **[DONE 3b]** D3/D3b: --configs default 'fp,w4a4,w2a4' (line 373) becomes the D3 grid, or at least fp,w4a4,w3a4.
 - A5: --conditions default 'protocol15' (line 378) is a frozen list. Take the condition set from the A5 rule output (e.g. the replicate's report/conditions.json), not from a hardcoded preset.
 - D1: --scheme flag (default ptq_best) is redundant once only ptq_best exists. Keep it as an assertion or remove it.
-- Docstring references to embed.py (line 23), probe_rank (lines 7-10, 51-52, 96) and pilot student names (s_lr3e-5, s_acc25_lr1e-4, lines 41, 54, 363-366): rewrite them.
-- sys.path.insert hack (line 75): remove (package is run with -m).
+- **[DONE 3b]** Docstring references to embed.py (line 23), probe_rank (lines 7-10, 51-52, 96) and pilot student names (s_lr3e-5, s_acc25_lr1e-4, lines 41, 54, 363-366): rewrite them.
+- **[DONE 3b]** sys.path.insert hack (line 75): remove (package is run with -m).
 - *Depends on dropped:* Docstring and help text only (no import): probe_rank, embed.py. tests/test_probe_rank_grid.py imports probe_rank (cross-check at ~lines 60-72) and _probe_rank.standardize (lines 19, 121-142), so it needs a matching trim.
 
 ## `rsqr_eval/profile_step.py`  (drop)
@@ -516,10 +516,10 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/spectrum.py`  (keep-trim)
 
-- CONFIG_ORDER (lines 66-72) is a stale local copy: it lacks w3a3 (D3) and lists the retired w*afp/w2a*/w4a2/w2a2 cells. Replace it with figures.CONFIG_ORDER after w3a3 is added there. draw() appends unlisted configs, so w3a3 would be misplaced, not lost.
-- --seed argparse flag (line 346) is never used: remove it.
-- compute() never filters on scheme, so with several schemes in one file a cell could be silently mixed. Under D1 only ptq_best exists, so assert scheme in {fp, ptq_best} (or drop the scheme field from Cell).
-- Docstring lines 25-33 describe the vs-own-FP baseline; keep it, but state that rho_teacher_at_10 at w4a4 (student minus teacher) is the pre-registered D7 endpoint, and drop the EXPLORATORY framing for that one number only.
+- **[DONE 3b]** CONFIG_ORDER (lines 66-72) is a stale local copy: it lacks w3a3 (D3) and lists the retired w*afp/w2a*/w4a2/w2a2 cells. Replace it with figures.CONFIG_ORDER after w3a3 is added there. draw() appends unlisted configs, so w3a3 would be misplaced, not lost.
+- **[DONE 3b]** --seed argparse flag (line 346) is never used: remove it.
+- **[DONE 3b]** compute() never filters on scheme, so with several schemes in one file a cell could be silently mixed. Under D1 only ptq_best exists, so assert scheme in {fp, ptq_best} (or drop the scheme field from Cell).
+- **[DONE 3b]** Docstring lines 25-33 describe the vs-own-FP baseline; keep it, but state that rho_teacher_at_10 at w4a4 (student minus teacher) is the pre-registered D7 endpoint, and drop the EXPLORATORY framing for that one number only.
 
 ## `rsqr_eval/splits.py`  (keep-trim)
 
@@ -664,7 +664,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `tests/test_marginals.py`  (keep-trim)
 
 - test_pick_cell_prefers_ptq_best_when_several_schemes_exist and test_pick_cell_refuses_an_ambiguous_choice: delete if pick_cell loses multi-scheme handling under D1; otherwise rewrite the fixture schemes as neutral names (not ptq_naive/dynamic_minmax) [D1]. **Partly done in R2:** the fixture now uses `ptq_naive`/`ptq_other`; R3 removes `ptq_naive`, so it needs re-converting, and the choice depends on whether R3 takes the optional pick_cell trim (marginals.py above)
-- test_consistency_configs_prefer_the_standard_three_when_present: update the expected ['w8a8','w4a4','w2a4'] to marginals.CONSISTENCY_PREF under the D3 grid (e.g. w8a8,w4a4,w3a4/w3a3) [D3]
+- **[DONE 3b]** test_consistency_configs_prefer_the_standard_three_when_present: update the expected ['w8a8','w4a4','w2a4'] to marginals.CONSISTENCY_PREF under the D3 grid (e.g. w8a8,w4a4,w3a4/w3a3) [D3]
 - test_full_precision_is_solid_and_quantized_is_dashed: w2a4/w4afp configs are only labels, so this is optional
 - _features fixture: add `feature_set='holdout'` + `split_id` stamps, because marginals.main reads through open_features and an unstamped file becomes fatal [H]
 
@@ -682,8 +682,8 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `tests/test_probe_rank.py`  (keep-trim)
 
 - If probe_rank.py is dropped: delete the stage tests (test_endpoint_gap_is_small_through_the_module, test_projections_are_unscaled_and_the_anchor_is_not, test_fold_seeds_match_the_analyze_stage_scheme, test_sweep_recovers_the_planted_rank, test_retention_anchors_on_the_raw_probe_not_the_largest_k, test_retention_is_measured_above_chance, test_anchor_auc_reads_the_raw_rows_only, test_claim_states_the_numbers_so_the_finding_is_not_the_picture, and the figure tests under the `drawn` fixture), and re-point the helper tests (test_pin_rate_sums_both_ends, test_parse_ks_expands_full_and_rejects_out_of_range, test_cumulative_variance_is_a_normalised_running_sum) at `rsqr_eval._probe_rank`. Keep test_full_rank_projection_matches_unrotated_probe and test_whitening_the_tail_is_what_breaks_the_endpoint (probing.unscaled), possibly moved to test_probe_rank_grid
-- Delete or invert test_summary_averages_ratios_not_a_ratio_of_means. D7 makes the ratio of means the rule everywhere
-- test_projections_are_unscaled_and_the_anchor_is_not and test_fold_seeds_match_the_analyze_stage_scheme build the basis on standardize(X). D7 makes the basis the raw (unstandardised) teacher-FP features, so rewrite to the raw basis if kept
+- **[DONE 3b]** Delete or invert test_summary_averages_ratios_not_a_ratio_of_means. D7 makes the ratio of means the rule everywhere
+- **[DONE 3b]** test_projections_are_unscaled_and_the_anchor_is_not and test_fold_seeds_match_the_analyze_stage_scheme build the basis on standardize(X). D7 makes the basis the raw (unstandardised) teacher-FP features, so rewrite to the raw basis if kept
 - test_standardize_survives_a_dead_dimension: delete if standardize leaves _probe_rank under D7
 - *Depends on dropped:* rsqr_eval.probe_rank (if not ported; likely, since it is outside the agreed pipeline)
 
@@ -696,13 +696,13 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `tests/test_probe_rank_grid.py`  (keep-trim)
 
 - Drop `probe_rank` from the import on line 18. Delete test_teacher_fp_cell_reproduces_the_single_cell_stage if probe_rank.py is not ported
-- Delete test_the_anchor_and_the_projection_are_different_estimators_off_the_reference: its premise is the teacher-sd scaling vs own standardization, which D7's raw basis removes
-- test_a_cell_is_projected_through_the_teachers_map_not_its_own: rewrite with the raw teacher-FP basis (no /sd, no standardize) [D7]
-- Delete or invert test_summarize_averages_ratios_not_a_ratio_of_means: ratio of means everywhere [D7]
-- The margin-filter tests test_a_condition_the_control_beats_is_excluded_not_averaged_in, test_usable_conditions_reports_what_it_dropped, test_excluded_conditions_still_count_in_absolute_auroc and test_chance_floor_drops_nothing_on_real_shaped_margins: delete or rewrite. D7 drops the per-condition 0.02 margin filter in favour of a ratio of means, under which a sign-inverted single condition is no longer divided by
+- **[DONE 3b]** Delete test_the_anchor_and_the_projection_are_different_estimators_off_the_reference: its premise is the teacher-sd scaling vs own standardization, which D7's raw basis removes
+- **[DONE 3b]** test_a_cell_is_projected_through_the_teachers_map_not_its_own: rewrite with the raw teacher-FP basis (no /sd, no standardize) [D7]
+- **[DONE 3b]** Delete or invert test_summarize_averages_ratios_not_a_ratio_of_means: ratio of means everywhere [D7]
+- **[DONE 3b]** The margin-filter tests test_a_condition_the_control_beats_is_excluded_not_averaged_in, test_usable_conditions_reports_what_it_dropped, test_excluded_conditions_still_count_in_absolute_auroc and test_chance_floor_drops_nothing_on_real_shaped_margins: delete or rewrite. D7 drops the per-condition 0.02 margin filter in favour of a ratio of means, under which a sign-inverted single condition is no longer divided by
 - (Pillar-0's probe_rank_grid; Q10 2026-11-02 makes the per-replicate floor standard there, so this goes unless the evaluation unit keeps a chance fallback) test_floor_defaults_to_chance_and_reproduces_the_old_number: D6 makes the per-replicate floor standard, so keep only if a chance fallback survives
 - test_select_cells_honours_the_scheme_but_not_for_fp: replace the 'ptq_naive' scheme string with a neutral non-matching name [D1]
-- test_the_reference_cell_meets_its_own_anchor_at_full_rank / endpoint-tolerance tests: re-check them under the raw basis. The identity is k=D projection vs the standardized anchor probe, so tolerances may change
+- **[DONE 3b]** test_the_reference_cell_meets_its_own_anchor_at_full_rank / endpoint-tolerance tests: re-check them under the raw basis. The identity is k=D projection vs the standardized anchor probe, so tolerances may change
 - _gap_frame uses config 'w2a4': it is only a label, so this is optional [D3]
 - *Depends on dropped:* rsqr_eval.probe_rank (module-level import; only used by test_teacher_fp_cell_reproduces_the_single_cell_stage)
 

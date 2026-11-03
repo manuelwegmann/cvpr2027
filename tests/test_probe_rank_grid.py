@@ -1,27 +1,27 @@
-"""The grid stage: every cell read through ONE fixed teacher-FP map.
+"""The grid stage: every cell read through ONE fixed teacher-FP basis (METHOD D7).
 
 Three properties decide whether the two-line figures mean anything, and each is planted:
 
   * the teacher-FP cell must be exactly the single-representation sweep (`probe_curve` on
-    the teacher's own standardized basis), which is what lets its numbers be quoted as the
-    teacher's curve rather than as one more cell;
-  * the REFERENCE cell must meet its own anchor at k=D -- and cells carrying different
-    per-dimension spreads must not be expected to, because rotation invariance survives the
-    rotation but not two different scalings;
-  * retention must use ONE common denominator, or each line is pinned to 1.0 at k=D by
-    construction and the figure silently answers a different question.
+    the teacher's own raw, unstandardised basis), which is what lets its numbers be quoted
+    as the teacher's curve rather than as one more cell;
+  * EVERY cell must meet its own anchor at k=D: the anchor is the same unscaled probe on
+    the unprojected features and the projection onto all D components is a rotation, so
+    the identity is exact grid-wide;
+  * retention must use ONE common denominator (teacher FP) and the replicate's own floor
+    nets, as a ratio of means over conditions, with no chance fallback (METHOD D6, D7).
 """
+
+import json
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from rsqr_eval import figures, probing, spectrum
-from rsqr_eval._probe_rank import (PCA, RAW, cumulative_variance, endpoint_gap, probe_curve,
-                                   standardize)
-from rsqr_eval.probe_rank_grid import (BY, claim, denominator, draw_pair,
-                                       floor_series, select_cells, summarize,
-                                       sweep_grid, usable_conditions)
+from rsqr_eval._probe_rank import (PCA, RAW, cumulative_variance, endpoint_gap, probe_curve)
+from rsqr_eval.probe_rank_grid import (BY, claim, denominator, draw_pair, floor_anchor,
+                                       select_cells, summarize, sweep_grid)
 
 
 def planted(n=400, d=40, rank=3, noise=0.4, seed=0):
@@ -61,9 +61,9 @@ def two_model_payload(seed=0):
 def test_teacher_fp_cell_reproduces_the_single_cell_sweep():
     """`probe_rank_grid`'s teacher/fp rows must equal the single-representation sweep.
 
-    That sweep is `probe_curve` on the teacher's own standardized basis, with the analyze
-    stage's fold seed. The grid builds its fixed map from the same matrix, so this is an
-    identity rather than an approximation.
+    That sweep is `probe_curve` on the teacher's own raw basis, with the analyze stage's
+    fold seed. The grid builds its fixed basis from the same matrix, so this is an identity
+    rather than an approximation.
     """
     d, y = two_model_payload()
     ks = [5, 40]
@@ -72,10 +72,9 @@ def test_teacher_fp_cell_reproduces_the_single_cell_sweep():
                          folds=5, repeats=1, seed=0, n_jobs=1)
 
     X = d["feat_teacher__fp"]
-    B = standardize(X)
-    Vt, eigenvalues = spectrum.reference_basis(B)
+    Vt, eigenvalues = spectrum.reference_basis(X)
     folds = probing.folds_for(y, 5, 1, 0 + 1000 * 0)
-    single = pd.DataFrame(probe_curve(spectrum.project(B, Vt), X, y, folds, ks,
+    single = pd.DataFrame(probe_curve(spectrum.project(X, Vt), X, y, folds, ks,
                                       cumulative_variance(eigenvalues),
                                       {"condition": "planted"}, 1))
 
@@ -84,71 +83,49 @@ def test_teacher_fp_cell_reproduces_the_single_cell_sweep():
     assert g == pytest.approx(s, abs=1e-12)
 
 
-def test_the_reference_cell_meets_its_own_anchor_at_full_rank():
-    """The map is built from the teacher's own spreads, so for THAT cell the k=D projection
-    and the unprojected probe are the same estimator up to global-vs-per-fold scaler
-    statistics."""
+def test_every_cell_meets_its_own_anchor_at_full_rank():
+    """With the raw basis and the unscaled anchor, k=D is a rotation of each cell's own
+    centred features, so it reproduces that cell's anchor -- for the student and the
+    quantized cell as well as the reference (it did not, under the old standardised map)."""
     d, y = two_model_payload()
     cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
     df, _ = sweep_grid(d, cells, ["planted"], [5, 40], teacher="teacher",
                        folds=5, repeats=1, seed=0, n_jobs=1)
     assert len(cells) == 3
-    ref = df[(df.model == "teacher") & (df.config == "fp")]
-    assert endpoint_gap(ref, BY) < 0.01
-
-
-def test_the_anchor_and_the_projection_are_different_estimators_off_the_reference():
-    """Why the endpoint tolerance is scoped to the reference cell.
-
-    The k=D projection divides by the TEACHER's per-dimension spreads; the cell's anchor
-    divides by its OWN. Off the reference cell those are different estimators, so the
-    rotation-invariance identity is not guaranteed there -- which is what the scoping
-    encodes.
-
-    Verified causally on the real grid rather than argued -- `s_acc25_lr1e-4/w2a4`,
-    `renal_hypodensities`, one repeat:
-
-        k=D through the TEACHER's scaling, unscaled   0.6363    |A-B| = 0.0483
-        unprojected, the cell's OWN scaling (anchor)  0.6846    |C-B| = 0.0006
-        k=D through the cell's OWN scaling, unscaled  0.6840
-
-    Match the scaling on both sides and the identity holds to 0.0006; leave them mismatched
-    and it opens to 0.048.
-
-    Asserted here on the INPUTS, deliberately, not on a downstream gap. How large the gap
-    becomes depends on how much the L2 prior matters for that cell, and `C` is swept over
-    twelve decades, so it absorbs most of a pure rescaling on well-separated data: planted
-    rescalings from 0.01x to 50x moved it only 0.001-0.004. A threshold on the metric would
-    therefore be a flaky test dressed up as a mechanism.
-    """
-    d, _ = two_model_payload()
-    T, S = d["feat_teacher__fp"], d["feat_s1__w4a4__ptq_best"]
-    sd_teacher = np.where(T.std(0) > 0, T.std(0), 1.0)
-
-    through_map = S / sd_teacher          # what the k=D projection is a rotation of
-    through_own = standardize(S)          # what `probing.pipeline` effectively fits on
-    assert not np.allclose(through_map, through_own, atol=1e-6)
-
-    # And for the reference cell the two coincide exactly, which is why its identity holds.
-    assert np.allclose(T / sd_teacher, standardize(T), atol=1e-12)
+    assert endpoint_gap(df, BY) < 1e-3
 
 
 # ── the fixed map ──────────────────────────────────────────────────────────
 
 def test_a_cell_is_projected_through_the_teachers_map_not_its_own():
     """The whole point: one basis for every cell. A student's projection must use the
-    teacher's spreads and components, so it does NOT equal its own PCA."""
+    teacher's raw components, so it does NOT equal its own PCA."""
     d, y = two_model_payload()
     T, S = d["feat_teacher__fp"], d["feat_s1__w4a4__ptq_best"]
 
-    sd = np.where(T.std(0) > 0, T.std(0), 1.0)
-    Vt, _ = spectrum.reference_basis(T / sd)
-    through_teacher = spectrum.project(S / sd, Vt)
-
-    Vt_own, _ = spectrum.reference_basis(standardize(S))
-    through_own = spectrum.project(standardize(S), Vt_own)
-
+    Vt, _ = spectrum.reference_basis(T)
+    through_teacher = spectrum.project(S, Vt)
+    Vt_own, _ = spectrum.reference_basis(S)
+    through_own = spectrum.project(S, Vt_own)
     assert not np.allclose(through_teacher, through_own, atol=1e-6)
+
+
+def test_the_basis_is_the_raw_teacher_fp_one_not_a_standardised_one():
+    """D7: the same basis `spectrum.py` measures rho in. A standardised map would change the
+    teacher/fp projection, so the planted per-dimension scales must matter."""
+    d, y = two_model_payload()
+    rng = np.random.default_rng(5)
+    scale = rng.uniform(0.1, 10.0, size=d["feat_teacher__fp"].shape[1])
+    for k in ("feat_teacher__fp", "feat_s1__fp", "feat_s1__w4a4__ptq_best"):
+        d[k] = d[k] * scale
+    cells = [dict(model="teacher", config="fp", scheme="fp", key="feat_teacher__fp")]
+    grid, cum_var = sweep_grid(d, cells, ["planted"], [5], teacher="teacher",
+                               folds=5, repeats=1, seed=0, n_jobs=1)
+    X = d["feat_teacher__fp"]
+    _, eig_raw = spectrum.reference_basis(X)
+    _, eig_std = spectrum.reference_basis(X / X.std(0))
+    assert cum_var == pytest.approx(cumulative_variance(eig_raw))
+    assert not np.allclose(cumulative_variance(eig_raw), cumulative_variance(eig_std))
 
 
 def test_select_cells_forces_the_teacher_fp_cell_in():
@@ -169,10 +146,13 @@ def test_select_cells_honours_the_scheme_but_not_for_fp():
             if c["model"] == "s1"]
 
 
-# ── retention uses one common denominator ──────────────────────────────────
+# ── retention: one common denominator, the replicate's floor, a ratio of means ──
+
+FLOOR = ["rand_s0"]
+
 
 def _grid_frame():
-    """Two models at one config, with deliberately different anchors."""
+    """Two models at one config, with deliberately different anchors, and a floor net."""
     rows = []
     for model, auc_k, auc_raw in (("teacher", 0.70, 0.80), ("s1", 0.75, 0.90)):
         rows.append(dict(condition="a", model=model, config="w4a4", probe=PCA, k=10,
@@ -181,18 +161,21 @@ def _grid_frame():
                          auc=auc_raw, cum_var=np.nan, best_C=1.0))
     rows.append(dict(condition="a", model="teacher", config="fp", probe=RAW, k=40,
                      auc=0.80, cum_var=np.nan, best_C=1.0))
+    rows.append(dict(condition="a", model="rand_s0", config="fp", probe=RAW, k=40,
+                     auc=0.60, cum_var=np.nan, best_C=1.0))
     return pd.DataFrame(rows)
 
 
 def test_retention_uses_the_teacher_fp_denominator_for_every_model():
     """Both lines are divided by the SAME number. Dividing each by its own anchor would
-    make the student read 0.417 instead of 0.833 and pin every line to 1.0 at k=D."""
-    s = summarize(_grid_frame(), "teacher")
+    pin every line to 1.0 at k=D."""
+    s = summarize(_grid_frame(), "teacher", FLOOR)
     got = s.set_index(["model", "config", "k"]).ret_mean
-    assert got[("teacher", "w4a4", 10)] == pytest.approx((0.70 - 0.5) / (0.80 - 0.5))
-    assert got[("s1", "w4a4", 10)] == pytest.approx((0.75 - 0.5) / (0.80 - 0.5))
+    assert got[("teacher", "w4a4", 10)] == pytest.approx((0.70 - 0.60) / (0.80 - 0.60))
+    assert got[("s1", "w4a4", 10)] == pytest.approx((0.75 - 0.60) / (0.80 - 0.60))
     # Its own anchor (0.90) would have given this instead:
-    assert got[("s1", "w4a4", 10)] != pytest.approx((0.75 - 0.5) / (0.90 - 0.5))
+    assert got[("s1", "w4a4", 10)] != pytest.approx((0.75 - 0.60) / (0.90 - 0.60))
+    assert "rand_s0" not in set(s.model)                    # a floor is not summarised
 
 
 def test_denominator_is_the_teacher_fp_anchor_row():
@@ -209,12 +192,12 @@ def test_retention_anchors_on_the_raw_probe_not_the_teachers_largest_k():
         cum_var=1.0, best_C=1.0)])], ignore_index=True)
     assert denominator(df, "teacher")["a"] == pytest.approx(0.80)
 
-    before = summarize(df, "teacher").set_index(["model", "config", "k"]).ret_mean
+    before = summarize(df, "teacher", FLOOR).set_index(["model", "config", "k"]).ret_mean
     worse = df.copy()
     worse.loc[(worse.config == "fp") & (worse.probe == PCA), "auc"] = 0.52
-    after = summarize(worse, "teacher").set_index(["model", "config", "k"]).ret_mean
+    after = summarize(worse, "teacher", FLOOR).set_index(["model", "config", "k"]).ret_mean
     key = ("s1", "w4a4", 10)
-    assert before[key] == pytest.approx((0.75 - 0.5) / (0.80 - 0.5))
+    assert before[key] == pytest.approx((0.75 - 0.60) / (0.80 - 0.60))
     assert after[key] == pytest.approx(before[key])
 
 
@@ -224,15 +207,19 @@ def test_denominator_refuses_when_the_reference_is_absent():
         denominator(df[df.config != "fp"], "teacher")
 
 
-def test_summarize_averages_ratios_not_a_ratio_of_means():
+def test_retention_is_a_ratio_of_means_not_a_mean_of_ratios():
+    """D7: (mean AUC - mean floor) / (mean teacher FP - mean floor). Here that is
+    (0.725 - 0.5) / (0.75 - 0.5) = 0.90, where averaging per-condition ratios gives 0.75."""
     rows = []
     for cond, auc_k, ref in (("a", 0.90, 0.90), ("b", 0.55, 0.60)):
         rows.append(dict(condition=cond, model="s1", config="w4a4", probe=PCA, k=10,
                          auc=auc_k, cum_var=0.3, best_C=1.0))
         rows.append(dict(condition=cond, model="teacher", config="fp", probe=RAW, k=40,
                          auc=ref, cum_var=np.nan, best_C=1.0))
-    s = summarize(pd.DataFrame(rows), "teacher").set_index(["model", "config", "k"])
-    assert s.ret_mean[("s1", "w4a4", 10)] == pytest.approx((1.0 + 0.5) / 2)
+        rows.append(dict(condition=cond, model="rand_s0", config="fp", probe=RAW, k=40,
+                         auc=0.50, cum_var=np.nan, best_C=1.0))
+    s = summarize(pd.DataFrame(rows), "teacher", FLOOR).set_index(["model", "config", "k"])
+    assert s.ret_mean[("s1", "w4a4", 10)] == pytest.approx(0.90)
 
 
 # ── the figures ────────────────────────────────────────────────────────────
@@ -256,8 +243,7 @@ def _summary_two_lines():
     for model, ret in (("teacher", (0.70, 0.80, 0.85)), ("s1", (0.85, 0.92, 0.95))):
         for k, r, cv in zip((5, 10, 40), ret, (0.2, 0.3, 1.0)):
             rows.append(dict(model=model, config="w4a4", k=k, cum_var=cv,
-                             auc_mean=0.5 + r * 0.3, ret_mean=r,
-                             ret_min=r - 0.05, ret_max=r + 0.05))
+                             auc_mean=0.5 + r * 0.3, ret_mean=r))
     return pd.DataFrame(rows)
 
 
@@ -267,7 +253,8 @@ def _labelled(fig):
 
 
 def test_draw_pair_writes_both_figures_with_marked_series(drawn, tmp_path):
-    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note")
+    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note",
+              floor=0.6)
     assert len(drawn) == 2
     assert {p.split("/")[-1] for _, p, _ in drawn} == {
         "fig_w4a4_s1_auroc.png", "fig_w4a4_s1_retention.png"}
@@ -282,6 +269,12 @@ def test_draw_pair_writes_both_figures_with_marked_series(drawn, tmp_path):
         assert teacher.get_markerfacecolor() == figures.SURFACE
 
 
+def test_without_a_floor_only_the_auroc_figure_is_drawn(drawn, tmp_path):
+    """No floor nets, no retention: there is no chance-level fallback to draw."""
+    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note")
+    assert [p.split("/")[-1] for _, p, _ in drawn] == ["fig_w4a4_s1_auroc.png"]
+
+
 def test_variance_is_on_the_auroc_panel_only(drawn, tmp_path):
     """The retention panel carries the two probe lines and nothing else.
 
@@ -290,7 +283,8 @@ def test_variance_is_on_the_auroc_panel_only(drawn, tmp_path):
     spends the reader's attention twice for one fact, so it stays where the comparison
     against absolute AUROC is actually being made.
     """
-    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note")
+    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note",
+              floor=0.6)
     by_name = {p.split("/")[-1]: f for f, p, _ in drawn}
 
     auroc = by_name["fig_w4a4_s1_auroc.png"]
@@ -305,9 +299,9 @@ def test_variance_is_on_the_auroc_panel_only(drawn, tmp_path):
 
 
 def test_retention_figure_keeps_its_fixed_zero_to_one_scale(drawn, tmp_path):
-    """The twin is gone, but the axis must still be the fixed 0-1 retention range rather
-    than one fitted to the data -- that was never the twin's doing."""
-    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note")
+    """The axis must be the fixed 0-1 retention range rather than one fitted to the data."""
+    draw_pair(_summary_two_lines(), "teacher", "s1", "w4a4", str(tmp_path), "head ", "note",
+              floor=0.6)
     fig = [f for f, p, _ in drawn if p.endswith("retention.png")][0]
     assert fig.axes[0].get_ylim() == pytest.approx((0.0, 1.08))
 
@@ -324,12 +318,12 @@ def test_claim_names_both_models_and_their_numbers():
     assert "teacher" in text and "s1" in text and "80.0%" in text and "92.0%" in text
 
 
-# ── the endpoint tolerance is scoped, because it does not hold everywhere ──
+# ── the endpoint tolerance (the helper's optional scoping) ─────────────────
 
 def _gap_frame(ref_gap: float, other_gap: float):
     """Two cells at k=D, each with its own anchor, with the gaps set by hand."""
     rows = []
-    for model, config, gap in (("teacher", "fp", ref_gap), ("s1", "w2a4", other_gap)):
+    for model, config, gap in (("teacher", "fp", ref_gap), ("s1", "w3a4", other_gap)):
         rows.append(dict(condition="a", model=model, config=config, probe=PCA, k=40,
                          auc=0.70 + gap, cum_var=1.0, best_C=1.0))
         rows.append(dict(condition="a", model=model, config=config, probe=RAW, k=40,
@@ -337,11 +331,9 @@ def _gap_frame(ref_gap: float, other_gap: float):
     return pd.DataFrame(rows)
 
 
-def test_endpoint_tolerance_ignores_cells_the_identity_does_not_cover():
-    """A w2a4 cell projected through the teacher's scaling is not required to meet its own
-    anchor, so a large gap there must NOT raise the correctness warning -- it fires on
-    correct behaviour and trains the reader to ignore the line that caught the whitening
-    bug. The grid-wide maximum is still reported."""
+def test_endpoint_tolerance_can_be_scoped_to_a_subset():
+    """`diagnostics_note(check=...)` thresholds only the given subset while still reporting
+    the grid-wide maximum descriptively."""
     from rsqr_eval._probe_rank import diagnostics_note
     df = _gap_frame(ref_gap=0.002, other_gap=0.20)
     note = diagnostics_note(df, BY, check=df[df.config == "fp"])
@@ -350,18 +342,18 @@ def test_endpoint_tolerance_ignores_cells_the_identity_does_not_cover():
     assert "checked cells 0.0020" in note
 
 
-def test_endpoint_tolerance_still_fires_on_the_reference_cell():
-    """Non-vacuous: the check that caught the whitening bug must survive the scoping."""
+def test_endpoint_tolerance_still_fires_on_the_checked_subset():
     from rsqr_eval._probe_rank import diagnostics_note
     df = _gap_frame(ref_gap=0.20, other_gap=0.002)
     note = diagnostics_note(df, BY, check=df[df.config == "fp"])
     assert "ABOVE the 0.01 tolerance" in note
 
 
-def test_unscoped_diagnostics_are_unchanged_for_the_single_cell_stage():
-    """With no `check`, the note covers every cell, exactly as before scoping existed."""
+def test_unscoped_diagnostics_check_every_cell():
+    """The grid stage checks every cell (the identity now holds everywhere), so a gap on a
+    quantized cell must fire."""
     from rsqr_eval._probe_rank import diagnostics_note
-    df = _gap_frame(ref_gap=0.20, other_gap=0.002)
+    df = _gap_frame(ref_gap=0.002, other_gap=0.20)
     note = diagnostics_note(df, BY)
     assert "ABOVE the 0.01 tolerance" in note
     assert "checked cells" not in note
@@ -370,7 +362,7 @@ def test_unscoped_diagnostics_are_unchanged_for_the_single_cell_stage():
 # ── the retention floor ────────────────────────────────────────────────────
 
 def _floor_frame():
-    """One condition, a teacher anchor at 0.80, a random control at 0.65, a cell at 0.70."""
+    """One condition, a teacher anchor at 0.80, two floor nets at 0.60/0.70, a cell at 0.70."""
     rows = [
         dict(condition="a", model="teacher", config="fp", probe=RAW, k=40, auc=0.80,
              cum_var=np.nan, best_C=1.0),
@@ -384,26 +376,19 @@ def _floor_frame():
     return pd.DataFrame(rows)
 
 
-def test_floor_defaults_to_chance_and_reproduces_the_old_number():
-    """No --floor-models must leave every previously published retention untouched."""
+def test_without_floor_nets_there_is_no_retention():
+    """No chance-level fallback (METHOD D6): without floor nets retention is NaN, while
+    the mean AUROC is still reported."""
     s = summarize(_floor_frame(), "teacher")
-    assert float(s.ret_mean.iloc[0]) == pytest.approx((0.70 - 0.5) / (0.80 - 0.5))
+    assert s.ret_mean.isna().all()
+    assert float(s.auc_mean.iloc[0]) == pytest.approx(0.70)
 
 
-def test_floor_models_replace_chance_and_are_averaged_over_seeds():
+def test_floor_models_are_averaged_over_seeds():
     """One draw is a coin flip, not a floor, so the seeds are averaged: (0.60+0.70)/2."""
     s = summarize(_floor_frame(), "teacher", floor_models=["rand_s0", "rand_s1"])
     assert float(s.ret_mean.iloc[0]) == pytest.approx((0.70 - 0.65) / (0.80 - 0.65))
-
-
-def test_the_random_floor_shrinks_the_denominator_and_lowers_retention():
-    """The whole point: chance credits learning with everything above 0.5, so it overstates
-    retention. Against a real floor the same cell reads lower."""
-    df = _floor_frame()
-    chance = float(summarize(df, "teacher").ret_mean.iloc[0])
-    floored = float(summarize(df, "teacher",
-                              floor_models=["rand_s0", "rand_s1"]).ret_mean.iloc[0])
-    assert floored < chance
+    assert floor_anchor(_floor_frame(), ["rand_s0", "rand_s1"])["a"] == pytest.approx(0.65)
 
 
 def test_a_cell_below_the_floor_goes_negative_rather_than_clipping():
@@ -422,7 +407,7 @@ def test_floor_models_must_have_been_probed():
 
 def test_select_cells_forces_the_floor_models_fp_cells_in():
     """They are one end of the denominator, so a --models that omits them must not drop
-    them -- the floor would silently fall back to chance."""
+    them."""
     d, _ = two_model_payload()
     d["cells"] = np.array(list(d["cells"]) + ["rand_s0|fp|fp|feat_rand_s0__fp"])
     d["feat_rand_s0__fp"] = d["feat_teacher__fp"]
@@ -447,42 +432,22 @@ def _inverted_frame():
     return pd.DataFrame(rows)
 
 
-def test_a_condition_the_control_beats_is_excluded_not_averaged_in():
-    """Planted from the real failure: Pillar-0 `gallstones` reads teacher 0.5806 against a
-    random floor of 0.6189, so `ref - floor` is negative and its ratio is SIGN-INVERTED.
-    Averaged in silently it drags the mean the wrong way and the figure still looks fine."""
+def test_a_condition_the_floor_beats_enters_the_ratio_of_means_without_inverting_it():
+    """The per-condition ratio for 'b' is sign-inverted (margin -0.04); the ratio of means
+    simply averages its AUROCs in, so no condition needs dropping:
+    ((0.70+0.60)/2 - (0.65+0.62)/2) / ((0.80+0.58)/2 - (0.65+0.62)/2)."""
     s = summarize(_inverted_frame(), "teacher", floor_models=["rand_s0"])
-    # Only condition 'a' survives, so the mean is its ratio alone.
-    assert float(s.ret_mean.iloc[0]) == pytest.approx((0.70 - 0.65) / (0.80 - 0.65))
-
-
-def test_usable_conditions_reports_what_it_dropped():
-    ref = pd.Series({"a": 0.80, "b": 0.58}, name="auc")
-    fl = pd.Series({"a": 0.65, "b": 0.62})
-    kept, dropped, margin = usable_conditions(ref, fl)
-    assert list(kept) == ["a"]
-    assert list(dropped.index) == ["b"]
-    assert float(margin["b"]) == pytest.approx(-0.04)
-
-
-def test_excluded_conditions_still_count_in_absolute_auroc():
-    """Only the RATIO needs a denominator; the raw AUROC mean does not, and dropping a
-    condition from it would silently change what the accuracy figure reports."""
-    s = summarize(_inverted_frame(), "teacher", floor_models=["rand_s0"])
+    want = (0.65 - 0.635) / (0.69 - 0.635)
+    assert float(s.ret_mean.iloc[0]) == pytest.approx(want)
     assert float(s.auc_mean.iloc[0]) == pytest.approx((0.70 + 0.60) / 2)
 
 
-def test_chance_floor_drops_nothing_on_real_shaped_margins():
-    """Under the old chance floor every Pillar-0 teacher FP probe clears 0.52, so the guard
-    must be inert and the previously published numbers unchanged."""
-    s = summarize(_inverted_frame(), "teacher")
-    assert s.ret_mean.notna().all()
-
+# ── the entry point ────────────────────────────────────────────────────────
 
 def test_default_plot_models_draws_whatever_students_the_file_holds(tmp_path):
-    """The default used to name the pilot's two students, so on a seed replicate (teacher +
-    `s_rand_lr3e-5`) the stage exited non-zero AFTER writing its CSVs -- which fails any
-    afterok chain while the data looks complete."""
+    """The default used to name the pilot's two students, so on a seed replicate the stage
+    exited non-zero AFTER writing its CSVs -- which fails any afterok chain. Floor nets
+    come from the provenance in --figures-only mode."""
     from rsqr_eval.probe_rank_grid import main
     X, y = planted()
     rng = np.random.default_rng(1)
@@ -492,11 +457,154 @@ def test_default_plot_models_draws_whatever_students_the_file_holds(tmp_path):
             X + 0.60 * rng.standard_normal(X.shape),
         "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
         "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.40 * rng.standard_normal(X.shape),
+        "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape),
     }, y)
-    cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
+    cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher",
+                         ["rand_s0"])
     df, _ = sweep_grid(d, cells, ["planted"], [5, 40], teacher="teacher",
                        folds=5, repeats=1, seed=0, n_jobs=1)
     df.to_csv(tmp_path / "probe_rank_grid.csv", index=False)
+    (tmp_path / "probe_rank_grid_provenance.json").write_text(
+        json.dumps({"floor_models": ["rand_s0"]}))
     main(["--features", "unused.npz", "--out", str(tmp_path), "--figures-only"])
     assert (tmp_path / "fig_w4a4_s1_retention.png").exists()
-    assert (tmp_path / "probe_rank_grid_mean.csv").exists()
+    assert not list(tmp_path.glob("fig_*rand_s0*"))             # a floor is not a student
+    mean = pd.read_csv(tmp_path / "probe_rank_grid_mean.csv")
+    assert mean.ret_mean.notna().all() and "rand_s0" not in set(mean.model)
+
+
+def test_the_stage_reads_floor_nets_from_the_stamp_and_probes_every_config(tmp_path):
+    """No --floor-models and no --configs: the floor nets come from the features file's
+    `floor_models` stamp and every config in the file is probed (the D3 grid)."""
+    from rsqr_eval.probe_rank_grid import main
+    X, y = planted(n=200, d=20)
+    rng = np.random.default_rng(2)
+    cells = {"teacher|fp|fp|feat_teacher__fp": X,
+             "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
+                 X + 0.6 * rng.standard_normal(X.shape),
+             "teacher|w3a3|ptq_best|feat_teacher__w3a3__ptq_best":
+                 X + 0.9 * rng.standard_normal(X.shape),
+             "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
+             "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.3 * rng.standard_normal(X.shape),
+             "s1|w3a3|ptq_best|feat_s1__w3a3__ptq_best": X + 0.5 * rng.standard_normal(X.shape),
+             "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape)}
+    d = payload(cells, y)
+    d.update(names=np.array([f"s{i}" for i in range(len(y))]),
+             models=np.array(["teacher", "s1", "rand_s0"]),
+             configs=np.array(["fp", "w4a4", "w3a3"]), schemes=np.array(["ptq_best"]),
+             floor_models=np.array(["rand_s0"]), feature_set=np.array("holdout"))
+    np.savez(tmp_path / "features.npz", **d)
+    out = tmp_path / "rep"
+    main(["--features", str(tmp_path / "features.npz"), "--out", str(out),
+          "--conditions", "planted", "--ks", "5,full", "--repeats", "1", "--n-jobs", "1"])
+    probes = pd.read_csv(out / "probe_rank_grid.csv")
+    assert set(probes[probes.model == "s1"].config) == {"fp", "w4a4", "w3a3"}
+    assert set(probes[probes.model == "rand_s0"].config) == {"fp"}
+    prov = json.loads((out / "probe_rank_grid_provenance.json").read_text())
+    assert prov["floor_models"] == ["rand_s0"] and "raw" in prov["basis"]
+    mean = pd.read_csv(out / "probe_rank_grid_mean.csv")
+    assert mean.ret_mean.notna().all() and "rand_s0" not in set(mean.model)
+    assert (out / "fig_w3a3_s1_retention.png").exists()
+
+
+def test_a_stamped_floor_net_is_never_a_student_even_if_not_named(tmp_path):
+    """--floor-models naming only some of the stamped floor nets must not turn the others
+    into students."""
+    from rsqr_eval.probe_rank_grid import main
+    X, y = planted(n=200, d=20)
+    rng = np.random.default_rng(3)
+    cells = {"teacher|fp|fp|feat_teacher__fp": X,
+             "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
+                 X + 0.6 * rng.standard_normal(X.shape),
+             "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
+             "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.3 * rng.standard_normal(X.shape),
+             "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape),
+             "rand_s1|fp|fp|feat_rand_s1__fp": rng.standard_normal(X.shape)}
+    d = payload(cells, y)
+    d.update(names=np.array([f"s{i}" for i in range(len(y))]),
+             floor_models=np.array(["rand_s0", "rand_s1"]), feature_set=np.array("holdout"))
+    np.savez(tmp_path / "features.npz", **d)
+    out = tmp_path / "rep"
+    main(["--features", str(tmp_path / "features.npz"), "--out", str(out),
+          "--floor-models", "rand_s0", "--conditions", "planted", "--ks", "5",
+          "--repeats", "1", "--n-jobs", "1"])
+    mean = pd.read_csv(out / "probe_rank_grid_mean.csv")
+    assert not set(mean.model) & {"rand_s0", "rand_s1"}
+    assert not list(out.glob("fig_*rand_s1*"))
+
+
+
+# ── what the stage feeds the probes, and what its captions say ────────────────
+
+def _stage_file(path, floor=True, teacher_w4a4=True):
+    X, y = planted(n=200, d=20)
+    rng = np.random.default_rng(2)
+    cells = {"teacher|fp|fp|feat_teacher__fp": X,
+             "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
+             "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.3 * rng.standard_normal(X.shape)}
+    if teacher_w4a4:
+        cells["teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best"] = \
+            X + 0.6 * rng.standard_normal(X.shape)
+    if floor:
+        cells["rand_s0|fp|fp|feat_rand_s0__fp"] = rng.standard_normal(X.shape)
+    d = payload(cells, y)
+    d.update(names=np.array([f"s{i}" for i in range(len(y))]), feature_set=np.array("holdout"),
+             floor_models=np.array(["rand_s0"] if floor else [], dtype=str))
+    np.savez(path, **d)
+    return str(path)
+
+
+def _run_stage(tmp_path, monkeypatch, **kw):
+    from rsqr_eval import probe_rank_grid as prg
+    seen = []
+    monkeypatch.setattr(prg.figures, "_finish",
+                        lambda fig, path, caption, h_pad=None: seen.append((fig, path, caption)))
+    out = tmp_path / "o"
+    prg.main(["--features", _stage_file(tmp_path / "f.npz", **kw), "--out", str(out),
+              "--conditions", "planted", "--ks", "5,full", "--repeats", "1", "--n-jobs", "1"])
+    return out, seen
+
+
+def test_every_cell_is_a_full_rank_rotation_of_its_own_centred_features(monkeypatch):
+    """The input-level form of the k=D identity, which the near-ceiling AUROCs of the
+    planted data cannot pin: every cell's projection, with its own per-dimension scales
+    left alone, is a rotation of that cell's centred features in the teacher's basis."""
+    from rsqr_eval import probe_rank_grid as prg
+    d, y = two_model_payload()
+    rng = np.random.default_rng(9)
+    d["feat_s1__w4a4__ptq_best"] = d["feat_s1__w4a4__ptq_best"] * rng.uniform(0.2, 5.0, 40)
+    seen = []
+    monkeypatch.setattr(prg, "probe_curve", lambda P, X, *a, **k: seen.append((P, X)) or [])
+    cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
+    sweep_grid(d, cells, ["planted"], [5, 40], teacher="teacher", folds=5, repeats=1,
+               seed=0, n_jobs=1)
+    Vt, _ = spectrum.reference_basis(d["feat_teacher__fp"])
+    assert len(seen) == 3
+    for P, X in seen:
+        assert np.allclose(P @ Vt, X - X.mean(0), atol=1e-8)
+
+
+def test_without_floors_the_check_is_grid_wide_and_nothing_claims_retention(
+        tmp_path, monkeypatch, capsys):
+    out, seen = _run_stage(tmp_path, monkeypatch, floor=False)
+    assert "checked cells" not in capsys.readouterr().out    # unscoped: every cell
+    captions = [c for _, _, c in seen]
+    assert captions and not any("Signal retained" in c or "nan%" in c for c in captions)
+
+
+def test_captions_and_the_auroc_panel_carry_the_measured_floor(tmp_path, monkeypatch):
+    out, seen = _run_stage(tmp_path, monkeypatch)
+    df = pd.read_csv(out / "probe_rank_grid.csv")
+    fl = df[(df.model == "rand_s0") & (df.probe == RAW)].auc.mean()
+    auroc = [(f, c) for f, p, c in seen if p.endswith("auroc.png")]
+    assert auroc
+    for f, c in auroc:
+        assert f"({fl:.3f})" in c and "Retention floor" in c
+        assert any(np.allclose(ln.get_ydata(), fl) for ln in f.axes[0].lines)
+
+
+def test_a_config_the_teacher_lacks_is_skipped_not_crashed_on(tmp_path, monkeypatch, capsys):
+    out, seen = _run_stage(tmp_path, monkeypatch, teacher_w4a4=False)
+    assert "no teacher/w4a4 cell" in capsys.readouterr().out
+    assert not [p for _, p, _ in seen if "w4a4" in p]
+    assert "w4a4" in set(pd.read_csv(out / "probe_rank_grid.csv").config)

@@ -32,6 +32,11 @@ Two baselines are reported because they answer different questions:
 
 They coincide for the teacher's own cells.
 
+**rho_teacher_at_10 at W4A4, student minus teacher, is the pre-registered geometry
+endpoint** (METHOD D7; the verdict over replicates is computed by `seeds_report`). Every
+other quantity here is descriptive. Floor nets (the `floor_models` stamp, METHOD D6) are
+untrained controls, not models whose geometry is in question, and are left out.
+
 **The figure shows only rho against the reference FP** -- one panel per config, model as
 colour. lambda_k, r_k and the own-FP baseline are all still written to spectrum.csv, and
 spectrum_summary.csv digests them per cell; they are simply not plotted, because a single
@@ -58,18 +63,10 @@ from rsqr_eval._analysis import open_features                 # noqa: E402
 F32_REL = float(np.finfo(np.float32).eps) ** 2
 
 
-# Grouped by activation bits (fp > 8 > 6 > 4 > 3 > 2), then weight bits within each group,
-# which is how degradation actually orders on these towers -- activation precision dominates.
-# Unlike `analyze.CONFIG_ORDER`, this is ONLY an ordering: `draw` appends anything unlisted
-# rather than dropping it, so an unknown config is mis-placed but never silently lost. It
-# covers every config present in runs/ today, weight-only (`w*afp`) included.
-CONFIG_ORDER = ["fp",
-                "w8afp", "w4afp", "w2afp",
-                "w8a8", "w4a8", "w2a8",
-                "w6a6", "w4a6",
-                "w8a4", "w4a4", "w3a4", "w2a4",
-                "w4a3",
-                "w4a2", "w2a2"]
+# The shared ordering (D3 cells included). Here it is ONLY an ordering: `draw` appends
+# anything unlisted rather than dropping it, so an unknown config is mis-placed but never
+# silently lost.
+CONFIG_ORDER = figures.CONFIG_ORDER
 
 
 class Cell(NamedTuple):
@@ -215,8 +212,15 @@ def compute(features, reference, models, configs):
     """The expensive half: one SVD of the reference plus a projection per cell."""
     z = open_features(features)
     cells = load_cells(z)
+    odd = sorted({c.scheme for c in cells} - {"fp", "ptq_best"})
+    if odd:
+        sys.exit(f"[spectrum] schemes {odd} in {features}: only ptq_best is extracted "
+                 f"(METHOD D1), and mixing schemes would blend cells")
+    floors = {str(f) for f in z["floor_models"]} if "floor_models" in z.files else set()
     if models:
         cells = [c for c in cells if c.model in models]
+    else:
+        cells = [c for c in cells if c.model not in floors]
     if configs:
         cells = [c for c in cells if c.config in configs]
     ref = next((c for c in cells if c.model == reference and c.config == "fp"), None)
@@ -337,13 +341,13 @@ def main(argv=None):
                         "--models is a re-plot, not a recompute — no SVD, no features.npz.")
     p.add_argument("--out", required=True)
     p.add_argument("--reference", default="teacher")
-    p.add_argument("--models", nargs="*", default=None)
+    p.add_argument("--models", nargs="*", default=None,
+                   help="default: every model except the floor nets")
     p.add_argument("--configs", nargs="*", default=None)
     p.add_argument("--max-k", type=int, default=200,
                    help="highest component plotted, on a LINEAR x-axis (default 200 ~= 89%% "
                         "of the reference's variance). Pass a number >= D for the full "
                         "spectrum. The CSV always holds all D regardless.")
-    p.add_argument("--seed", type=int, default=1234)
     p.add_argument("--n-scans", type=int, default=0,
                    help="only for --from-csv on a CSV predating the n_scans column")
     _slurm.add_argument(p)

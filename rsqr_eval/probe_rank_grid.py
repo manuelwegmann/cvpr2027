@@ -1,21 +1,17 @@
 """Is the label information still inside the teacher's leading subspace after quantization?
 
-    python -m rsqr_eval.probe_rank_grid \
-        --features runs/pillar0_paper/grid_all/features.npz \
-        --out runs/pillar0_paper/grid_all/report/probe_rank_grid --submit
+    python -m rsqr_eval.probe_rank_grid --features runs/<rN>/grid/features.npz \
+        --out runs/<rN>/grid/report/probe_rank_grid
 
-**EXPLORATORY, not in `PROTOCOL.md`.** On the teacher alone (its teacher/fp cell, run on the
-pilot) k=10 components recover 94.8% of the full-feature probe on 29.1% of the variance.
-That is what licenses reading a small leading subspace at all; this stage reads every
-quantized cell through exactly that subspace.
+**Descriptive (METHOD D7).** The pre-registered geometry endpoint is rho@10 from
+`spectrum.py`; this arm is reported as mean ± s.d. across replicates.
 
-**One basis for every cell: the teacher's full-precision top-k.** The whole transform --
-divide by the teacher-FP per-dimension spreads, then project onto the teacher-FP components
--- is fixed and applied unchanged to every cell, so a given k means the same directions for
-the teacher and for a student and the two are commensurable. It is also the basis
-`spectrum.py`'s rho@k is defined in, so this arm and the geometry arm finally speak about the
-same space. Because there is one basis there is exactly one variance curve, and each figure
-is the teacher's curve with a second probe line added.
+**One basis for every cell: the teacher's full-precision top-k, unstandardised.** The
+teacher-FP principal components are computed once on the raw teacher-FP features -- the
+basis `spectrum.py`'s rho@k is defined in, so the two arms speak about the same space -- and
+every cell is projected onto them unchanged, so a given k means the same directions for the
+teacher and for a student and the two are commensurable. There is exactly one variance
+curve, and each figure is the teacher's curve with a second probe line added.
 
 **What this measures, which the project does not otherwise have:**
 
@@ -27,40 +23,24 @@ coordinates but keeps the information in the same k directions scores full marks
 deliberate -- it isolates subspace alignment from coordinate drift -- but it must be stated,
 or the numbers will be read as frozen-transfer numbers, which they are not.
 
-**Retention uses ONE common denominator: the teacher's full-precision probe on unprojected
-features, per condition.** Dividing each cell by its own anchor would send every line to 1.0
-at k=D by construction and turn the figure into "who concentrates signal into fewer
-dimensions", which is a different question. Against a common denominator both lines answer
-"how much of the ORIGINAL full-precision signal is recoverable here", which is the one being
-asked, and it matches how `fig3_fidelity` already references everything to teacher FP.
+**Every cell gets its own anchor row**: the same unscaled probe on its unprojected features
+(`_probe_rank.probe_curve`). Projecting onto all D components is a rotation of the cell's
+own centred features, so k=D reproduces that anchor exactly for every cell, and the
+tolerance check applies grid-wide.
 
-**Every cell still gets its own anchor row**, but the k=D identity holds only for the cell
-the map was built from. Rotation invariance survives the rotation; it does not survive two
-different scalings, and the anchor divides by the CELL's spreads while the map divides by the
-teacher's. Confirmed causally on `s_acc25_lr1e-4/w2a4`, `renal_hypodensities`: k=D through
-the teacher's scaling reads 0.6363 against a 0.6846 anchor, but k=D through the CELL's own
-scaling reads 0.6840 -- match the scaling on both sides and the identity holds to 0.0006.
-Across the grid the gap is 0.008 on teacher/fp and up to 0.035 on w2a4 cells, whose
-per-dimension spreads run 0.24-0.40x the teacher's and non-uniformly so. The tolerance
-therefore applies to the reference cell only; the grid-wide maximum is still reported, as a
-description of how far each cell's own coordinates have drifted from the teacher's rather
-than as a fault. To restore a grid-wide check, give every cell a second anchor probed through
-the SAME fixed scaling -- ~12% more compute, and then the identity is exact everywhere.
+**Retention uses ONE common denominator and the replicate's own floor** (METHOD D6, D7):
+for each (model, config, k), 100% is the teacher's full-precision anchor and 0% is the
+random-init floor nets' fp anchor, as a RATIO OF MEANS over the conditions:
+(mean_c AUC_k - mean_c floor) / (mean_c teacher-FP anchor - mean_c floor). Dividing each cell
+by its own anchor would send every line to 1.0 at k=D by construction; per-condition ratios
+are unusable because a condition's teacher margin over the floor can be near zero or
+negative. The floor nets are read from the features file's `floor_models` stamp (or
+`--floor-models`); without any, no retention is computed -- there is no chance-level
+fallback, because a random deep net probes well above chance.
 
-`teacher/fp` is always included. It supplies the retention denominator, and its rows are
-exactly the single-representation sweep (`_probe_rank.probe_curve` on the teacher's own
-standardized basis; tested).
-
-**Per student, never pooled.** CLAUDE.md records that `s_lr3e-5` is the best of the five on
-rho@10 and that `s_lr3e-6` disagrees with the ranking at 2 bits, so a pooled number lets one
-student carry another. One figure pair per (config, model), and the four-colour palette is
-never cycled.
-
-**Every model is PROBED; only the figures narrow.** `--plot-models` draws a subset, because
-five students across three configs is thirty near-identical pictures and the reader stops
-looking. The CSV, the mean table and the printed pivot always carry every model, so the
-evidence is complete and only the illustration is chosen. That choice is made after seeing
-the results, so it is selection: the captions say so, and any claim rests on the table.
+**Per student, never pooled**, and floor nets are never students. **Every model is PROBED;
+only the figures narrow**: `--plot-models` draws a subset, and the CSV, the mean table and
+the printed pivot always carry every model, so any claim rests on the table.
 """
 
 import argparse
@@ -71,8 +51,6 @@ from typing import Dict, List, Sequence
 
 import numpy as np
 import pandas as pd
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr_eval import _slurm, figures, probing, spectrum            # noqa: E402
 from rsqr_eval._analysis import check_conditions, load_features     # noqa: E402
@@ -119,9 +97,7 @@ def sweep_grid(payload, cells, conditions, ks, *, teacher, folds, repeats, seed,
     paired on identical splits.
     """
     T = np.asarray(payload[f"feat_{teacher}__fp"], dtype=np.float64)
-    sd = T.std(0)
-    sd = np.where(sd > 0, sd, 1.0)                    # the fixed scaling half of the map
-    Vt, eigenvalues = spectrum.reference_basis(T / sd)
+    Vt, eigenvalues = spectrum.reference_basis(T)     # raw teacher-FP basis (METHOD D7)
     cum_var = cumulative_variance(eigenvalues)
 
     labels = payload["labels"]
@@ -139,7 +115,7 @@ def sweep_grid(payload, cells, conditions, ks, *, teacher, folds, repeats, seed,
         X = np.asarray(payload[cell["key"]], dtype=np.float64)
         # Centred by its OWN mean inside `project`, as spectrum.py does, so this is a
         # statement about spread rather than translation.
-        P = spectrum.project(X / sd, Vt)
+        P = spectrum.project(X, Vt)
         for cond in conditions:
             m = masks[cond]
             rows.extend(probe_curve(P[m], X[m], ys[cond], fold_sets[cond], ks, cum_var,
@@ -161,81 +137,39 @@ def denominator(df: pd.DataFrame, teacher: str) -> pd.Series:
     return ref.set_index("condition")["auc"]
 
 
-def floor_series(df: pd.DataFrame, floor_models: Sequence[str], conditions) -> pd.Series:
-    """Per-condition floor for retention: chance, or an untrained-network control.
+def floor_anchor(df: pd.DataFrame, floor_models: Sequence[str]) -> pd.Series:
+    """Per-condition floor: the mean, over the floor nets, of their fp unprojected probe.
 
-    **Chance is the wrong floor and it inflates every retention number.** `(auc - 0.5)`
-    credits *learning* with everything above chance, but a randomly initialised deep net is
-    not a bag of noise -- its features are a structured nonlinear function of the input, and
-    a linear probe on them lands well above chance. Whatever the architecture gives for free
-    is not something quantization can destroy, so counting it as retained signal overstates
-    the result. CLAUDE.md carried this as the one control the project had never measured.
-
-    Naming `--floor-models` replaces 0.5 with the mean of those cells' full-precision
-    unprojected probes, per condition and averaged over seeds. One draw is a coin flip, not
-    a floor, which is why the mean over seeds is taken here rather than a single cell being
-    named.
-
-    Two consequences to read the figures with. The denominator SHRINKS, so every ratio's
-    noise grows by the same factor and a cell below the floor goes negative -- the 0-1 axis
-    is no longer guaranteed. And because both lines share the denominator, the
-    teacher-student ORDERING is untouched while their gap widens: this refines the reading,
-    it cannot overturn it.
+    A randomly initialised deep net is not a bag of noise -- its features are a structured
+    nonlinear function of the input, and a linear probe on them lands well above chance.
+    Whatever the architecture gives for free is not something quantization can destroy, so
+    it is the 0% of retention (METHOD D6). One draw is a coin flip, not a floor, which is why
+    the mean over the floor nets is taken.
     """
-    if not floor_models:
-        return pd.Series(0.5, index=pd.Index(list(conditions), name="condition"))
     ref = df[(df.model.isin(list(floor_models))) & (df.config == "fp") & (df.probe == RAW)]
     if ref.empty:
-        sys.exit(f"[probe_rank_grid] --floor-models {list(floor_models)} have no fp anchor "
+        sys.exit(f"[probe_rank_grid] floor nets {list(floor_models)} have no fp anchor "
                  f"rows; they must be probed for their probe to be a floor")
     return ref.groupby("condition").auc.mean()
 
 
-MIN_MARGIN = 0.02
-
-
-def usable_conditions(ref: pd.Series, fl: pd.Series, min_margin: float = MIN_MARGIN):
-    """`(kept, dropped, margin)` -- conditions whose learned margin can carry a ratio.
-
-    **A condition where the untrained control matches or beats the teacher has no learned
-    signal to retain, and its retention ratio is not merely noisy but SIGN-INVERTED.**
-    Measured on Pillar-0 against a 3-seed random Pillar-0: `gallstones` reads teacher 0.5806
-    against a random floor of 0.6189, so `ref - floor` is negative and every cell's ratio
-    there flips. Averaged in silently it drags the mean the wrong way, and the figure would
-    look fine. `fracture` is the near miss at 0.080, and `anasarca` -- the strongest
-    condition in the set -- still gives 87% of its AUROC to the architecture alone.
-
-    So conditions are dropped rather than clipped, and which ones is printed and put in the
-    caption. Under the chance floor this drops nothing: every teacher FP probe here clears
-    0.52.
-    """
-    margin = ref - fl
-    kept = margin[margin > min_margin].index
-    dropped = margin[margin <= min_margin]
-    return kept, dropped, margin
-
-
-def summarize(df: pd.DataFrame, teacher: str, floor_models: Sequence[str] = (),
-              min_margin: float = MIN_MARGIN) -> pd.DataFrame:
-    """Per (model, config, k): mean AUROC and retention across conditions.
-
-    Retention is each condition's own ratio against the COMMON teacher-FP denominator,
-    averaged after the ratio -- conditions weighted equally, as everywhere else here.
-    Conditions whose learned margin is too small to carry a ratio are excluded from the
-    retention columns (see `usable_conditions`) but still counted in `auc_mean`, which needs
-    no denominator.
-    """
+def summarize(df: pd.DataFrame, teacher: str, floor_models: Sequence[str] = ()) -> pd.DataFrame:
+    """Per (model, config, k): mean AUROC over conditions, and retention as a RATIO OF
+    MEANS over the same conditions, (mean AUC_k - mean floor) / (mean teacher-FP anchor -
+    mean floor). Without floor nets `ret_mean` is NaN: there is no chance fallback.
+    Floor nets themselves are not summarised."""
     ref = denominator(df, teacher)
-    pca = df[df.probe == PCA].copy()
-    fl = floor_series(df, floor_models, ref.index)
-    kept, _, _ = usable_conditions(ref, fl, min_margin)
-    lo = pca.condition.map(fl)
-    pca["ret"] = (pca.auc - lo) / (pca.condition.map(ref) - lo)
-    pca.loc[~pca.condition.isin(kept), "ret"] = np.nan
+    pca = df[(df.probe == PCA) & ~df.model.isin(list(floor_models))]
     g = pca.groupby(["model", "config", "k"])
-    out = g.agg(cum_var=("cum_var", "first"), auc_mean=("auc", "mean"),
-                ret_mean=("ret", "mean"), ret_min=("ret", "min"), ret_max=("ret", "max"))
-    return out.reset_index()
+    out = g.agg(cum_var=("cum_var", "first"), auc_mean=("auc", "mean")).reset_index()
+    if floor_models:
+        fl = floor_anchor(df, floor_models)
+        conds = pca.condition.unique()
+        f, t = float(fl.reindex(conds).mean()), float(ref.reindex(conds).mean())
+        out["ret_mean"] = (out.auc_mean - f) / (t - f)
+    else:
+        out["ret_mean"] = np.nan
+    return out
 
 
 def claim(s: pd.DataFrame, teacher: str, student: str, config: str) -> str:
@@ -300,8 +234,9 @@ def draw_pair(s, teacher, student, config, out, head, note, floor=None):
     """Both figures for one (config, student), on `_probe_rank.twin_axes`.
 
     `floor` is the retention denominator's lower end, averaged over conditions -- the
-    untrained control's unprojected probe, or `None` for chance. It does two things, and
-    both are about not lying in the axis furniture:
+    floor nets' unprojected probe -- or `None` when there are no floor nets, in which case
+    only the AUROC figure is drawn. It does two things, and both are about not lying in the
+    axis furniture:
 
       * the AUROC panel gets it as a labelled horizontal line, so the reader can see how
         much of every curve is what the architecture gives before any training. Without it
@@ -314,9 +249,7 @@ def draw_pair(s, teacher, student, config, out, head, note, floor=None):
     # measured against the AXIS HEIGHT, and the two-line spelling overran it and clipped
     # its own closing bracket at figsize (9, 5.2).
     retention_ylabel = (
-        f"probe signal retained\n(0 = random init,\n1 = {teacher} FP; both unprojected)"
-        if floor is not None else
-        f"probe signal retained above chance\n(vs {teacher} full-precision, unprojected)")
+        f"probe signal retained\n(0 = random init,\n1 = {teacher} FP; both unprojected)")
     floor_clause = (
         f"The dashed line is the untrained-network floor ({floor:.3f}), the same quantity "
         f"retention divides by. " if floor is not None else "")
@@ -337,6 +270,8 @@ def draw_pair(s, teacher, student, config, out, head, note, floor=None):
           # the label clear of the crossing works. It reaches the floor between k=10 and
           # k=20, so the label must end before that. The caption carries the full wording.
           hline_label=(f"random init ({floor:.3f})" if floor is not None else None))
+    if floor is None:
+        return                         # no floor nets, no retention (no chance fallback)
     _draw(s, teacher, student, config,
           os.path.join(out, f"fig_{config}_{student}_retention.png"),
           head + "Both lines share ONE denominator, so the vertical gap between them is a "
@@ -353,27 +288,26 @@ def main(argv=None):
     ap.add_argument("--features", action="append", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--teacher", default="teacher",
-                    help="supplies the basis, the scaling and the retention denominator")
+                    help="supplies the basis and the retention denominator")
     ap.add_argument("--models", default="",
                     help="comma-separated; default every model in the features file")
     ap.add_argument("--plot-models", default="all",
                     help="students to draw, comma-separated; 'all' (default) draws every "
                          "one. Every model is probed either way -- this narrows the figures "
-                         "only, because thirty near-identical panels get skimmed. The pilot "
-                         "report used 's_lr3e-5,s_acc25_lr1e-4', chosen after seeing the "
-                         "results, so the captions label any narrowing as selection. The "
-                         "default used to be that pair, which exits non-zero on any file "
-                         "without them (every seed replicate) after the CSVs are written.")
+                         "only, because thirty near-identical panels get skimmed. A narrower "
+                         "choice is made after seeing the results, so the captions label it "
+                         "as selection. Floor nets are never students.")
     ap.add_argument("--floor-models", default="",
-                    help="untrained-network control cells whose fp probe replaces CHANCE as "
-                         "the retention floor, comma-separated and averaged over them. "
-                         "Empty keeps 0.5, which credits learning with everything above "
-                         "chance and so overstates retention -- a random deep net probes "
-                         "well above chance. Their fp cells are forced into the grid.")
-    ap.add_argument("--configs", default="fp,w4a4,w2a4",
-                    help="one figure pair per (config, student). fp is the useful control: "
-                         "it shows how much of any gap is fine-tuning drift rather than "
-                         "quantization.")
+                    help="untrained-network floor nets whose fp probe is the 0%% of retention, "
+                         "comma-separated and averaged over them (METHOD D6). Default: the "
+                         "features file's `floor_models` stamp. Without any, retention is "
+                         "not computed (there is no chance fallback). Their fp cells are "
+                         "forced into the grid.")
+    ap.add_argument("--configs", default="all",
+                    help="'all' (default): every config in the file, i.e. the D3 grid; or a "
+                         "comma-separated list. One figure pair per (config, student); fp is "
+                         "the useful control: it shows how much of any gap is fine-tuning "
+                         "drift rather than quantization.")
     ap.add_argument("--scheme", default="ptq_best")
     ap.add_argument("--conditions", default="protocol15")
     ap.add_argument("--ks", default=DEFAULT_KS)
@@ -407,14 +341,22 @@ def main(argv=None):
             if m not in seen:
                 seen.add(m)
                 all_models.append(m)
+        stamped = [str(f) for f in d.get("floor_models", [])]
+        floor_models = ([x.strip() for x in args.floor_models.split(",") if x.strip()]
+                        or stamped)
+        # A stamped floor net is never a student, even when --floor-models names only some.
+        not_students = set(floor_models) | set(stamped)
         models = ([x.strip() for x in args.models.split(",") if x.strip()]
-                  or all_models)
+                  or [m for m in all_models if m not in not_students])
         missing = [m for m in models if m not in seen]
         if missing:
             sys.exit(f"[probe_rank_grid] models absent from the features file: {missing}")
 
-        configs = [c.strip() for c in args.configs.split(",") if c.strip()]
-        floor_models = [x.strip() for x in args.floor_models.split(",") if x.strip()]
+        # 'all' from the cells themselves: with several --features files the payload's own
+        # `configs` index is the first file's only.
+        configs = (list(dict.fromkeys(str(e).split("|")[1] for e in d["cells"]))
+                   if args.configs.strip().lower() == "all"
+                   else [c.strip() for c in args.configs.split(",") if c.strip()])
         absent = [m for m in floor_models if m not in seen]
         if absent:
             sys.exit(f"[probe_rank_grid] --floor-models absent from the features file: "
@@ -435,39 +377,44 @@ def main(argv=None):
 
         with open(os.path.join(args.out, "probe_rank_grid_provenance.json"), "w") as fh:
             json.dump({"features": list(args.features), "teacher": args.teacher,
-                       "basis": f"{args.teacher}/fp standardized",
-                       "models": list(models), "configs": configs, "scheme": args.scheme,
+                       "basis": f"{args.teacher}/fp (raw, unstandardised)",
+                       "models": list(models), "floor_models": list(floor_models),
+                       "configs": configs, "scheme": args.scheme,
                        "conditions": list(conditions), "ks": [int(k) for k in ks], "D": D,
                        "folds": args.folds, "repeats": args.repeats, "seed": args.seed,
                        "endpoint_gap_max": endpoint_gap(df, BY),
                        "cum_var_at_k": {str(int(k)): float(cum_var[k - 1]) for k in ks},
-                       "exploratory": True}, fh, indent=2)
+                       "descriptive": True}, fh, indent=2)
 
-    floor_models = [x.strip() for x in args.floor_models.split(",") if x.strip()]
-    fl = floor_series(df, floor_models, denominator(df, args.teacher).index)
+    if args.figures_only:
+        prov = os.path.join(args.out, "probe_rank_grid_provenance.json")
+        stamped = (json.load(open(prov)).get("floor_models", [])
+                   if os.path.exists(prov) else [])
+        floor_models = ([x.strip() for x in args.floor_models.split(",") if x.strip()]
+                        or stamped)
     ref = denominator(df, args.teacher)
-    kept, dropped, margin = usable_conditions(ref, fl)
-    floor_note = (
-        f"Retention floor: mean fp probe of {', '.join(floor_models)} "
-        f"({fl.mean():.4f} over conditions) instead of chance; the denominator is "
-        f"{(ref - fl).mean():.4f} against {(ref - 0.5).mean():.4f} above chance, so "
-        f"retention read {(ref - 0.5).mean() / (ref - fl).mean():.2f}x high before."
-        + ("" if dropped.empty else
-           f" EXCLUDED from retention, learned margin <= {MIN_MARGIN}: "
-           + ", ".join(f"{c} ({m:+.3f})" for c, m in dropped.items())
-           + f" -- {len(kept)}/{len(margin)} conditions carry it.")
-        if floor_models else
-        "Retention floor: CHANCE (0.5), which credits learning with everything above it "
-        "and so overstates retention; pass --floor-models for an untrained-network floor.")
+    if floor_models:
+        fl = floor_anchor(df, floor_models)
+        floor_note = (f"Retention floor: mean fp probe of {', '.join(floor_models)} "
+                      f"({fl.mean():.4f} over conditions); 100% is {args.teacher} FP "
+                      f"({ref.mean():.4f}); a ratio of means over the conditions.")
+    else:
+        fl = None
+        floor_note = ("No floor nets in the features file and no --floor-models: retention "
+                      "is not computed (there is no chance-level fallback, METHOD D6).")
     s = summarize(df, args.teacher, floor_models)
     s.to_csv(os.path.join(args.out, "probe_rank_grid_mean.csv"), index=False)
 
-    print("\n=== retention in the teacher-FP top-k subspace, mean over conditions ===")
-    piv = s.pivot_table(index=["config", "model"], columns="k", values="ret_mean")
+    if floor_models:
+        print("\n=== retention in the teacher-FP top-k subspace, ratio of means over "
+              "conditions ===")
+        piv = s.pivot_table(index=["config", "model"], columns="k", values="ret_mean")
+    else:
+        print("\n=== mean AUROC in the teacher-FP top-k subspace ===")
+        piv = s.pivot_table(index=["config", "model"], columns="k", values="auc_mean")
     print(piv.round(4).to_string())
 
-    reference = df[(df.model == args.teacher) & (df.config == "fp")]
-    note = diagnostics_note(df, BY, check=reference) + "  " + floor_note
+    note = diagnostics_note(df[~df.model.isin(list(floor_models))], BY) + "  " + floor_note
     print("\n" + note)
 
     # Floor cells are a reference, not students: they are what retention is measured
@@ -482,21 +429,28 @@ def main(argv=None):
                      f"as students: {unknown}")
         students = [m for m in students if m in wanted]
     print(f"[probe_rank_grid] drawing {len(students)} of "
-          f"{len(s.model.unique()) - 1 - len(floor_models)} students: "
+          f"{len(s.model.unique()) - 1} students: "
           f"{', '.join(students)}")
     for config in [c for c in s.config.unique()]:
+        if s[(s.model == args.teacher) & (s.config == config)].empty:
+            # The teacher is the reference line; a student-only config (possible in a
+            # merged file under --configs all) has nothing to draw against.
+            print(f"[probe_rank_grid] no {args.teacher}/{config} cell: no figures for "
+                  f"{config} (still in the CSVs)")
+            continue
         for student in students:
             if s[(s.model == student) & (s.config == config)].empty:
                 continue
-            head = (f"EXPLORATORY, not pre-registered. Every cell projected onto ONE fixed "
-                    f"map -- the standardized {args.teacher}-FP basis -- and probes refit "
+            head = (f"Descriptive (METHOD D7). Every cell projected onto ONE fixed basis -- "
+                    f"the raw {args.teacher}-FP principal components -- and probes refit "
                     f"on the leading k components, without a scaler on the components. "
                     f"Measures whether the label information is still inside that subspace; "
                     f"insensitive to rotation WITHIN it, so these are not frozen-transfer "
                     f"numbers. This pair is drawn from a larger grid and was chosen after "
                     f"seeing the results -- every model probed is in probe_rank_grid.csv, "
                     f"and claims rest on that table, not on this panel. "
-                    f"{claim(s[s.config == config], args.teacher, student, config)} ")
+                    + (f"{claim(s[s.config == config], args.teacher, student, config)} "
+                       if floor_models else ""))
             draw_pair(s, args.teacher, student, config, args.out, head, note,
                       floor=(float(fl.mean()) if floor_models else None))
     print(f"\n[probe_rank_grid] wrote {args.out}")

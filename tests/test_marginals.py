@@ -28,7 +28,7 @@ from rsqr_eval import marginals
 HOT = [7, 3, 11]                                  # planted high-variance columns, in order
 
 
-def _features(path, n=200, d=16, seed=0, schemes=("ptq_best",)):
+def _features(path, n=200, d=16, seed=0, schemes=("ptq_best",), floor=False):
     """Two models x {fp, w4a4}. Variance is planted in `HOT`, descending, in the TEACHER's
     FP cell only -- every other cell gets its variance planted in different columns, so a
     selector that ranked the wrong cell would return a different set."""
@@ -48,6 +48,9 @@ def _features(path, n=200, d=16, seed=0, schemes=("ptq_best",)):
     # two models still share a scale on the drawn dimensions, leaving `check_commensurable`
     # free to mean something.
     cell("teacher", "fp", "fp", HOT, 10.0, 0.1)
+    if floor:                                     # listed before the student on purpose
+        cell("rand_s0", "fp", "fp", [5, 6, 8], 10.0, 1.0)
+        payload["floor_models"] = np.array(["rand_s0"])
     for s in schemes:
         cell("teacher", "w4a4", s, HOT, 10.0, 0.1)
     cell("student", "fp", "fp", [1, 2, 4], 10.0, 1.0)
@@ -154,9 +157,9 @@ def test_default_student_is_the_first_non_teacher_model(tmp_path, capsys):
 
 def test_consistency_configs_prefer_the_standard_three_when_present():
     cells = [marginals.Cell("s", c, "fp" if c == "fp" else "ptq_best", f"k{c}")
-             for c in ("fp", "w8a8", "w6a6", "w4a4", "w2a4")]
+             for c in ("fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3")]       # the D3 grid
     assert marginals.resolve_consistency_configs(cells, "s", None) == \
-        ["w8a8", "w4a4", "w2a4"]
+        ["w8a8", "w4a4", "w3a4"]
     assert marginals.resolve_consistency_configs(cells, "s", ["w6a6"]) == ["w6a6"]
 
 
@@ -249,3 +252,16 @@ def test_all_configs_draws_one_figure_each_and_writes_the_summary(tmp_path):
     s = pd.read_csv(out / "marginals_summary.csv")
     assert set(s.model) == {"teacher", "student"}
     assert set(s.config) == {"fp", "w4a4"}
+
+
+def test_floor_nets_are_never_the_student_and_never_summarised(tmp_path, capsys):
+    """A stamped floor net (METHOD D6) sits before the student in the file, so the
+    default-student choice would pick it; it is an untrained control, not a model whose
+    marginals are in question."""
+    import pandas as pd
+    out = tmp_path / "report"
+    marginals.main(["--features", str(_features(tmp_path / "f.npz", floor=True)),
+                    "--out", str(out), "--n-dims", "3", "--ncol", "3"])
+    assert "using 'student'" in capsys.readouterr().out
+    summ = pd.read_csv(out / "marginals_summary.csv")
+    assert "rand_s0" not in set(summ.model)

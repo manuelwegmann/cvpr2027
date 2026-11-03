@@ -20,7 +20,7 @@
 # ── knobs ───────────────────────────────────────────────────────────────────
 #
 #   REPLICATES="2 3 4 5"   which to run; a replicate without features.npz is skipped
-#   CONFIGS=...            probe_rank_grid grid; default the full extract grid
+#   CONFIGS=all            probe_rank_grid grid; 'all' = every config in the file (D3)
 #   REPORT=0               per-replicate jobs only, no seeds_report job
 #
 # RESUMABLE: each step is left out when its own output already exists, and a replicate
@@ -34,7 +34,7 @@ R=$PWD
 D=${D:-$R/runs/pillar0_seeds}
 REPLICATES=${REPLICATES:-"1 2 3 4 5"}
 STUDENT=${STUDENT:-s_rand_lr3e-5}
-CONFIGS=${CONFIGS:-fp,w8a8,w6a6,w4a4,w2a4}
+CONFIGS=${CONFIGS:-all}
 REPORT=${REPORT:-1}
 # The random-init floor is per replicate (PROTOCOL §8.3): seeds_report reads
 # rN/randinit/report/probe_results.csv, written by examples/pillar0_seeds_floor.sh. Only
@@ -51,8 +51,9 @@ ACT="source $R/.venv/bin/activate && cd $R && export $THREADS &&"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
-# probe_rank_grid dominates: 2 models x 5 configs = 10 cells, against the pilot's 18 that
-# fit in _slurm.py's 8 h; 12 h leaves margin. Memory follows probe_rank_grid / spectrum.
+# probe_rank_grid dominates: 2 models x 6 configs + 3 floor fp cells = 15 cells, against
+# the pilot's 18 that fit in _slurm.py's 8 h; 12 h leaves margin. Memory follows
+# probe_rank_grid / spectrum. The floor nets come from the features file's stamp.
 ARM_RES="--mem=48G --cpus-per-task=32 --time=12:00:00"
 REP_RES="--mem=16G --cpus-per-task=4 --time=01:00:00"
 

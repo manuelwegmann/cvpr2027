@@ -6,8 +6,9 @@ Every other figure in this pipeline reduces a cell to a geometry statistic -- `a
 what the numbers in one coordinate of the final embedding actually look like, and how
 quantization moves them. That is all this stage does.
 
-It is **descriptive and exploratory** -- not in `PROTOCOL.md`, no endpoint, no label. It
-answers "what does the damage look like", not "is it significant".
+It is **descriptive** (METHOD D7: a descriptive arm, reported as mean ± s.d. over
+replicates) -- no endpoint, no label. It answers "what does the damage look like", not "is
+it significant". Floor nets (the `floor_models` stamp) are left out.
 
 `marginals_summary.csv` reduces the panels to two numbers per (model, config), median shift
 and SD ratio against the model's own FP (`summarize_marginals`). That is what
@@ -107,9 +108,10 @@ from rsqr_eval._analysis import open_features                 # noqa: E402
 QUANT_DASH = (0, (5, 3))
 GRID_POINTS = 512
 # Preferred configs for the consistency figure, in degradation order: an 8-bit cell that
-# should be near-lossless, the 4-bit cell the rest of the analysis turns on, and a 2-bit
-# cell past where both models break. Any absent from the file are skipped.
-CONSISTENCY_PREF = ["w8a8", "w4a4", "w2a4"]
+# should be near-lossless, the 4-bit cell the rest of the analysis turns on, and the
+# pre-registered secondary cell just below the training range (METHOD D3, D3b). Any absent
+# from the file are skipped.
+CONSISTENCY_PREF = ["w8a8", "w4a4", "w3a4"]
 # Inches of header reserved above the panels for the title and the legend. Absolute rather
 # than fractional so the spacing does not change with the number of rows.
 HEADER_IN = 1.05
@@ -433,7 +435,10 @@ def main(argv=None):
         return
 
     z = open_features(args.features)
-    cells = load_cells(z)
+    # Floor nets (METHOD D6) are untrained controls, not models whose marginals are in
+    # question: left out of everything here.
+    floors = {str(f) for f in z["floor_models"]} if "floor_models" in z.files else set()
+    cells = [c for c in load_cells(z) if c.model not in floors]
     present = list(dict.fromkeys(c.model for c in cells))
     student = args.student
     if student is None:

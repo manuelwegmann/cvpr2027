@@ -4,8 +4,9 @@ Three properties carry the whole reading of the figures, and each is cheap to pl
 
   * the k=D endpoint must reproduce an unrotated probe, which is what stops the far end of
     the curve being an artifact of the estimator rather than a statement about rank;
-  * the two estimators must not be swapped -- projections unscaled, anchor through the
-    published pipeline, on the unprojected features;
+  * neither row may go through a scaler -- projections and the anchor (on the unprojected
+    features) both use the unscaled probe (METHOD D7, question 6), so k=D is exactly a
+    rotation of the anchor;
   * the twin axes are pinned to their full ranges, so the gap between the curves is not
     an authored quantity.
 
@@ -90,24 +91,26 @@ def test_whitening_the_tail_is_what_breaks_the_endpoint():
 
 # ── the two estimators, and that they are not swapped ──────────────────────
 
-def test_projections_are_unscaled_and_the_anchor_is_not():
-    """On features whose per-dimension scales differ wildly the two estimators genuinely
-    disagree, so this pins which row was produced by which. A swap fails both assertions."""
+def test_both_rows_use_the_unscaled_probe():
+    """On features whose per-dimension scales differ wildly the unscaled and the
+    standardising estimator genuinely disagree, so this pins that the anchor is the
+    unscaled one (D7, question 6) and the projections too."""
     rng = np.random.default_rng(3)
     X, y = planted(n=400, d=40)
     X = X * rng.uniform(0.01, 100.0, size=X.shape[1])       # wreck the per-dim scales
     D = X.shape[1]
     folds = probing.folds_for(y, 5, 1, 0)
-    B = standardize(X)
-    Vt, eigenvalues = spectrum.reference_basis(B)
-    P = spectrum.project(B, Vt)
+    Vt, eigenvalues = spectrum.reference_basis(X)
+    P = spectrum.project(X, Vt)
 
     df = pd.DataFrame(probe_curve(P, X, y, folds, [D], cumulative_variance(eigenvalues),
                                   {"condition": "planted"}, 1))
 
-    want_raw, _ = probing.evaluate_cell(X, y, folds, estimator=probing.pipeline)
+    want_raw, _ = probing.evaluate_cell(X, y, folds, estimator=probing.unscaled)
     got_raw = df[df.probe == RAW].auc.iloc[0]
     assert got_raw == pytest.approx(want_raw["auc"], abs=1e-12)
+    scaled, _ = probing.evaluate_cell(X, y, folds, estimator=probing.pipeline)
+    assert scaled["auc"] != pytest.approx(want_raw["auc"], abs=1e-6)   # non-vacuous
 
     want_pca, _ = probing.evaluate_cell(P, y, folds, estimator=probing.unscaled)
     got_pca = df[(df.probe == PCA) & (df.k == D)].auc.iloc[0]
@@ -131,9 +134,8 @@ def test_fold_seeds_match_the_analyze_stage_scheme():
     # Non-vacuous: the two partitions really are different.
     assert not np.array_equal(right[0][0][1], wrong[0][0][1])
 
-    B = standardize(X)
-    Vt, _ = spectrum.reference_basis(B)
-    P = spectrum.project(B, Vt)[:, :10]
+    Vt, _ = spectrum.reference_basis(X)
+    P = spectrum.project(X, Vt)[:, :10]
     want, _ = probing.evaluate_cell(P, y, right, estimator=probing.unscaled)
     assert got == pytest.approx(want["auc"], abs=1e-12)
 

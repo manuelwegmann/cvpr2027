@@ -540,6 +540,18 @@ choice (2026-10-20).
     onto all components is a rotation, so the curve meets it exactly at k = D and the
     consistency check is exact. The headline D4 AUROC (standardised) is reported
     separately and unchanged.
+  - *Built 2026-11-03 (step 4, unit 3b), Pillar-0:* `probe_rank_grid` projects every cell
+    onto the raw teacher-FP basis (the one `spectrum` uses), anchors with the unscaled probe
+    (k = D now within ~6e-5 of the anchor for every cell, checked grid-wide), and computes
+    retention as a ratio of means against the replicate's floor nets from the
+    `floor_models` stamp; without floor nets there is no retention (no chance fallback)
+    and no margin filter. `spectrum` and `marginals` leave floor nets out; `marginals`'
+    consistency cells are w8a8 / w4a4 / w3a4. STL-10's `probe_rank_cls` follows in 3c.
+  - *Observed in the 3b review, not decided:* on l2-normed Pillar-0-like features the
+    unscaled probe selects C 3-4 decades higher than the standardised one, so the
+    C-grid endpoint pin rate may read nonzero at C = 1e4 (the top of D4's grid). Measured
+    as a plateau (1e2-1e4 within 0.003 AUROC), so harmless there; whether to extend the
+    grid upward for the unscaled probe is the user's call if real data pins.
   - **Decided 2026-10-21:** exactly one geometry endpoint is pre-registered (Pillar-0;
     for STL-10 it is descriptive, F2):
     - ρ@10 at W4A4, i.e. the mean correlation with the teacher-FP coordinates over the

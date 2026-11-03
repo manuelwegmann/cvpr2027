@@ -75,3 +75,45 @@ def test_summarize_keeps_the_sign_of_rho():
     X = rng.normal(size=(300, 16)) * (np.arange(1, 17) ** -1.0)
     flipped = _summary_for(X, -X)
     assert flipped["rho_teacher_at_10"] == pytest.approx(-1.0, abs=1e-9)
+
+
+# ── compute(): which cells the geometry arm reads (METHOD D1, D3, D6) ─────────
+
+def _spectrum_features(path, schemes=("ptq_best",), floor=True):
+    rng = np.random.default_rng(0)
+    X = rng.standard_normal((120, 8)) * np.linspace(3, 0.3, 8)
+    payload, cells = {}, []
+    for model, cfg, sch in [("teacher", "fp", "fp"), ("rand_s0", "fp", "fp"),
+                            ("s_a", "fp", "fp")] + [("teacher", "w4a4", s) for s in schemes]:
+        key = f"feat_{model}__{cfg}" + ("" if sch == "fp" else f"__{sch}")
+        payload[key] = (X + 0.1 * rng.standard_normal(X.shape)).astype(np.float32)
+        cells.append(f"{model}|{cfg}|{sch}|{key}")
+    payload.update(names=np.array([f"s{i}" for i in range(120)]),
+                   labels=np.zeros((120, 1), np.float32), label_names=np.array(["c"]),
+                   cells=np.array(cells), feature_set=np.array("holdout"))
+    if floor:
+        payload["floor_models"] = np.array(["rand_s0"])
+    np.savez(path, **payload)
+    return str(path)
+
+
+def test_compute_leaves_out_the_floor_nets_unless_asked_for(tmp_path):
+    f = _spectrum_features(tmp_path / "f.npz")
+    cells, _, _, _ = spectrum.compute(f, "teacher", None, None)
+    assert {c.model for c in cells} == {"teacher", "s_a"}
+    cells, _, _, _ = spectrum.compute(f, "teacher", ["teacher", "rand_s0"], None)
+    assert {c.model for c in cells} == {"teacher", "rand_s0"}
+
+
+def test_compute_refuses_a_file_with_another_scheme(tmp_path):
+    f = _spectrum_features(tmp_path / "f.npz", schemes=("ptq_best", "ptq_other"))
+    with pytest.raises(SystemExit, match="only ptq_best"):
+        spectrum.compute(f, "teacher", None, None)
+
+
+def test_the_config_order_is_the_shared_one_with_the_d3_cells():
+    from rsqr_eval import figures
+    assert spectrum.CONFIG_ORDER is figures.CONFIG_ORDER
+    order = figures.CONFIG_ORDER
+    assert [c for c in order if c in {"fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3"}] == \
+        ["fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3"]
