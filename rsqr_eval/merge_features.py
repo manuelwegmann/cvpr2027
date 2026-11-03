@@ -1,9 +1,9 @@
 """Merge feature files from separate extract runs into one features.npz.
 
     python -m rsqr_eval.merge_features \
-        --into runs/pillar0_paper/grid/features.npz \
-        --add  runs/pillar0_paper/randinit/features.npz \
-        --out  runs/pillar0_paper/grid_rand/features.npz
+        --into runs/<rN>/grid/features.npz \
+        --add  runs/<rN>/extra/features.npz \
+        --out  runs/<rN>/grid_merged/features.npz
 
 Why this exists: `extract` writes a fresh `features.npz` holding every model it was given,
 so adding one control model to a finished grid would mean re-extracting the models already
@@ -83,6 +83,11 @@ def merge(paths, allow_overwrite=False):
     payload["configs"] = np.array(list(dict.fromkeys(p[1] for p in parts)))
     payload["schemes"] = np.array(list(dict.fromkeys(p[2] for p in parts if p[2] != "fp")))
     payload["cells"] = np.array(cells)
+    # Floor nets (METHOD D6) stay floor nets in the merge: the union, in order, of every
+    # input's list, restricted to models that are still present.
+    floors = [str(f) for _, z in files if "floor_models" in z.files for f in z["floor_models"]]
+    payload["floor_models"] = np.array(
+        [f for f in dict.fromkeys(floors) if f in set(payload["models"])], dtype=str)
     return payload
 
 

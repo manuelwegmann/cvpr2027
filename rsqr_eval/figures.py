@@ -42,7 +42,7 @@ CONFIG_ORDER = ["fp",
                 "w8a8", "w4a8", "w2a8",
                 "w6a6", "w4a6",
                 "w8a4", "w4a4", "w3a4", "w2a4",
-                "w4a3",
+                "w4a3", "w3a3",
                 "w4a2", "w2a2"]
 
 # The teacher is a reference line, not a competitor: grey and dashed so the eye reads the

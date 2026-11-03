@@ -55,8 +55,10 @@ every unit. Read it first; the notes below are the background.**
 
 ### Background (2026-10-21)
 
-`METHOD.md` draft 2: every item is decided except three groups: A7, the data-talk items, and the
-14 open implementation questions (METHOD.md "Open implementation questions"). The first two:
+`METHOD.md` draft 2 (updated 2026-11-02): every item is decided except three groups: A7, the
+data-talk items, and the implementation questions still open (METHOD.md "Open
+implementation questions"; nine of the fourteen were decided 2026-11-02). STL-10's role is
+ablation and support for theory, reported descriptively (METHOD F0, F2). The first two:
 
 - **A7, Pillar-0 preprocessing: waiting on the user's supervisor.** The official pipeline
   (YalaLab/rave) became public and differs from the archive's reconstruction in windows,
@@ -75,9 +77,9 @@ Next, one unit per commit (the user commits):
 - step 5, portability.
 
 The per-file work list is `PORTING_trims.md`. Its line numbers are approximate; re-check
-them against the file. The 14 open implementation questions (end of `PORTING.md`,
-summarised in `METHOD.md` "Open implementation questions") are decided in METHOD.md before
-the code they touch. `fold_bn --bn-stats published` is kept until the user decides (see
+them against the file. The open implementation questions (full text at the end of
+`PORTING.md`, status in `METHOD.md` "Open implementation questions") are decided in
+METHOD.md before the code they touch. `fold_bn --bn-stats published` is kept until the user decides (see
 C6/A7).
 
 Testing (Hendrix, until `scripts/setup_env.sh` exists), the canonical command:

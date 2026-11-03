@@ -18,7 +18,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 
 from rsqr_eval import _slurm, probing, stats
-from rsqr_eval.labels import MISSING, PROTOCOL_15, counts, resolve_conditions
+from rsqr_eval.labels import MISSING, PROTOCOL_15, resolve_conditions
 
 
 # ── partition stamps: which scans, and which partition they came from ─────
@@ -137,6 +137,8 @@ def load_features(paths: Sequence[str], teacher: str,
             cells.append(entry)
 
     out["cells"] = np.array(cells)
+    floors = [str(f) for _, z in opened if "floor_models" in z.files for f in z["floor_models"]]
+    out["floor_models"] = np.array(list(dict.fromkeys(floors)), dtype=str)
     stamp = _stamp(base, "split_id")
     print(f"[analysis] merged {len(paths)} feature file(s) -> {len(cells)} cells "
           f"[{expect}, split_id {stamp or 'unstamped'}]")
@@ -262,10 +264,11 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
                  out, agreement_csvs, caption_ptq, label, curves=None):
     """The three figures and the tables behind them. Returns the printable lines.
 
-    Figure 1 is drawn over `figure_conditions` (`--figure-conditions`) and again over the
-    full `chosen` list, because the second is free from the same probe results and is the
-    unbiased reference the protocol asks to print alongside any narrower cut. By default
-    the two lists are the same.
+    Figure 1 is drawn over the full `chosen` list. When `figure_conditions`
+    (`--figure-conditions`) is a narrower subset it is drawn too, as fig1_auroc.png, with
+    the full list beside it as fig1_auroc_all<N>.png: the unbiased reference the protocol
+    asks to print alongside any narrower cut. By default the two lists are the same and
+    figure 1 is drawn once.
     """
     from rsqr_eval import figures
 
@@ -280,24 +283,32 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
         print(lines[-1])
 
     # ── figure 1: AUROC ────────────────────────────────────────────────
-    auc_fig = auc_pivot(df, order, figure_conditions, model_order)
-    emit(f"mean AUROC over {len(figure_conditions)} figure conditions ({scheme})",
-         auc_fig.round(4))
-    sd_fig = sd_pivot(curves["figure"], order, model_order) if curves else None
-    figures.series_lines(
-        auc_fig, title=f"Probe AUROC under quantization — {label}",
-        ylabel=f"mean AUROC over {n_cond(len(figure_conditions))}",
-        path=os.path.join(out, "fig1_auroc.png"), colors=colors, teacher=teacher,
-        hline=0.5, hline_label="chance", yerr=sd_fig, caption=caption_ptq + " " + _SD_NOTE)
-
+    # Drawn once over the primary list, and a second time only when a narrower
+    # --figure-conditions subset was asked for (the full list stays the unbiased reference).
+    subset = set(figure_conditions) != set(chosen)
     auc_all = auc_pivot(df, order, chosen, model_order)
-    emit(f"mean AUROC over all {len(chosen)} primary conditions ({scheme}) "
-         f"— unbiased reference", auc_all.round(4))
     sd_all = sd_pivot(curves["primary"], order, model_order) if curves else None
+    auc_fig, sd_fig = auc_all, sd_all
+    if subset:
+        auc_fig = auc_pivot(df, order, figure_conditions, model_order)
+        emit(f"mean AUROC over {len(figure_conditions)} figure conditions ({scheme})",
+             auc_fig.round(4))
+        sd_fig = sd_pivot(curves["figure"], order, model_order) if curves else None
+        figures.series_lines(
+            auc_fig, title=f"Probe AUROC under quantization — {label}",
+            ylabel=f"mean AUROC over {n_cond(len(figure_conditions))}",
+            path=os.path.join(out, "fig1_auroc.png"), colors=colors, teacher=teacher,
+            hline=0.5, hline_label="chance", yerr=sd_fig,
+            caption=caption_ptq + " " + _SD_NOTE)
+
+    emit(f"mean AUROC over all {len(chosen)} primary conditions ({scheme})"
+         + (" — unbiased reference" if subset else ""), auc_all.round(4))
     figures.series_lines(
-        auc_all, title=f"Probe AUROC under quantization — {label} (all {len(chosen)})",
+        auc_all, title=f"Probe AUROC under quantization — {label}"
+                       + (f" (all {len(chosen)})" if subset else ""),
         ylabel=f"mean AUROC over {n_cond(len(chosen))}",
-        path=os.path.join(out, f"fig1_auroc_all{len(chosen)}.png"), colors=colors,
+        path=os.path.join(out, f"fig1_auroc_all{len(chosen)}.png" if subset
+                          else "fig1_auroc.png"), colors=colors,
         teacher=teacher, hline=0.5, hline_label="chance", yerr=sd_all,
         caption=caption_ptq + " " + _SD_NOTE)
 
@@ -340,7 +351,17 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
     # carried one table. Any of the old matrices is a single .pivot() from here, and the
     # long form is what pandas/seaborn want anyway. NaN is meaningful and not padding:
     # DiD is undefined for the teacher and at fp, and drop is undefined at fp.
-    parts = {"auc": auc_fig, "auc_primary": auc_all, "auc_sd": sd_fig,
+    # The condition-mean of the nested AUROC (D4's primary estimator) per cell, where every
+    # primary condition carries one; the figures and the tables above use the swept `auc`.
+    nested = None
+    if "auc_nested" in df.columns:
+        sub = df[df.condition.isin(list(chosen))]
+        full = sub.groupby(["model", "config"]).auc_nested.apply(lambda s: s.notna().all())
+        nested = (sub.pivot_table(index="model", columns="config", values="auc_nested")
+                  .where(full.unstack()))
+        nested = nested.reindex(index=[m for m in model_order if m in nested.index],
+                                columns=[c for c in order if c in nested.columns])
+    parts = {"auc": auc_fig, "auc_primary": auc_all, "auc_nested": nested, "auc_sd": sd_fig,
              "drop_from_own_fp": drop, "did": did,
              "fidelity_cos": fid if not fid.empty else None}
     tidy = None
@@ -361,47 +382,12 @@ def write_report(df, *, chosen, figure_conditions, teacher, scheme, order, model
 
 # ── stages ─────────────────────────────────────────────────────────────────
 
-def select_conditions(d, teacher: str, args) -> dict:
-    """Probe the teacher's FP features only; keep the conditions it can actually do."""
-    labels = d["labels"]
-    names = [str(s) for s in d["label_names"]]
-    table = counts(labels, names)
-    eligible = table[(table.n_pos >= args.min_per_class)
-                     & (table.n_neg >= args.min_per_class)]
-    print(f"[analyze] {len(eligible)} conditions clear the count rule "
-          f"(>={args.min_per_class} per class)")
-
-    key = f"feat_{teacher}__fp"
-    if key not in d:
-        sys.exit(f"no {key} in the features file — cannot select conditions")
-
-    rows = []
-    for _, c in eligible.iterrows():
-        y_all = labels[:, int(c["index"])]
-        m = y_all != MISSING
-        y = y_all[m].astype(int)
-        fold_sets = probing.folds_for(y, args.folds, 1, args.seed + 1000 * int(c["index"]))
-        res, _ = probing.evaluate_cell(d[key][m], y, fold_sets)
-        rows.append({"condition": c["condition"], "n_pos": int(c.n_pos),
-                     "n_neg": int(c.n_neg), "teacher_fp_auc": res["auc"],
-                     "selected": bool(res["auc"] > args.signal_threshold)})
-        print(f"[analyze]   {c['condition']:32s} teacher FP {res['auc']:.4f}"
-              f"{'  <- selected' if rows[-1]['selected'] else ''}")
-
-    sel = pd.DataFrame(rows)
-    chosen = sel[sel.selected].condition.tolist()
-    print(f"[analyze] {len(chosen)}/{len(sel)} conditions carry teacher signal "
-          f"(> {args.signal_threshold})")
-    return {"threshold": args.signal_threshold, "teacher": teacher,
-            "selected": chosen, "all": sel.to_dict("records")}
-
-
 def _one_cell(X, y, fold_sets, cell, cond, args, seed):
     res, scores = probing.evaluate_cell(X, y, fold_sets)
     curve = res.pop("curve")
     row = dict(condition=cond, n_pos=int((y == 1).sum()), n_neg=int((y == 0).sum()),
                **cell, **res, **{f"auc_C{k}": v for k, v in curve.items()})
-    if args.stats and cell["config"] in nested_configs(args):
+    if args.stats and (nested_configs(args) is None or cell["config"] in nested_configs(args)):
         row["auc_nested"], row["auc_nested_sd"] = probing.nested_auc(
             X, y, fold_sets, args.inner_folds, seed)
     return row, scores
@@ -454,9 +440,6 @@ def add_common_args(ap, *, endpoint, conditions="protocol15"):
     ap.add_argument("--teacher", default="teacher")
     ap.add_argument("--scheme", default="ptq_best", help="scheme plotted in the main tables")
     ap.add_argument("--schemes", default="ptq_best")
-    ap.add_argument("--min-per-class", type=int, default=50)
-    ap.add_argument("--signal-threshold", type=float, default=0.60,
-                    help="only used by --conditions auto")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--inner-folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
@@ -464,23 +447,26 @@ def add_common_args(ap, *, endpoint, conditions="protocol15"):
     ap.add_argument("--n-jobs", type=int, default=0,
                     help="parallel workers over cells; 0 = all cores")
     ap.add_argument("--endpoint-config", default=endpoint,
-                    help="config anchoring the DiD confidence interval and paired tests")
-    ap.add_argument("--stats", action="store_true",
-                    help="add unbiased nested-CV AUROC, bootstrap CIs and paired tests")
-    ap.add_argument("--nested-configs", default="fp,w4a4,w2a4",
-                    help="configs that get the nested-CV AUROC under --stats (PROTOCOL §7: "
-                         "the primary estimator). fp and --endpoint-config are always "
-                         "included; a config absent from the grid is ignored.")
+                    help="the primary endpoint cell (METHOD D5)")
+    ap.add_argument("--secondary-config", default="w3a4",
+                    help="the pre-registered secondary cell (METHOD D3b)")
+    ap.add_argument("--stats", action=argparse.BooleanOptionalAction, default=True,
+                    help="nested-CV AUROC (D4's primary estimator), the endpoint statistics "
+                         "and endpoints.csv. On by default: the endpoints are "
+                         "pre-registered (D5). --no-stats for a quick look.")
+    ap.add_argument("--nested-configs", default="all",
+                    help="configs that get the nested-CV AUROC: 'all' (default; D5 reports "
+                         "absolute AUROC for every cell, and nested is the primary "
+                         "estimator) or a comma-separated list, to which fp and the "
+                         "endpoint and secondary cells are always added.")
     ap.add_argument("--conditions", default=conditions,
-                    help="'protocol15' (PROTOCOL.md §4), a comma-separated "
-                         "override, or 'auto' to re-select on teacher FP AUROC. 'auto' "
-                         "selects on the same scans the comparison is made on and so biases "
-                         "teacher-vs-student upward — the protocol forbids it for the "
-                         "primary endpoint, and it exists here for diagnostics only.")
-    ap.add_argument("--figure-conditions", default="protocol15",
-                    help="subset figure 1 is drawn over, intersected with --conditions "
-                         "(default protocol15, i.e. the full default list); the full "
-                         "--conditions set is always drawn alongside as the unbiased "
+                    help="'protocol15' or a comma-separated list. Conditions are frozen "
+                         "from label counts (METHOD A5); there is no selection on the test "
+                         "scans.")
+    ap.add_argument("--figure-conditions", default=None,
+                    help="subset figure 1 is drawn over, intersected with --conditions. "
+                         "Default: the --conditions list itself, drawn once; a narrower "
+                         "subset is drawn beside the full list, which stays the unbiased "
                          "reference")
     ap.add_argument("--agreement", action="append", default=None,
                     help="agreement.csv for the fidelity figure. Repeatable. Defaults to "
@@ -507,7 +493,15 @@ def run(args, *, stage, config_order, label, caption_ptq):
         if c["model"] not in seen:
             seen.add(c["model"])
             model_order.append(c["model"])
-    print(f"[{stage}] {len(model_order)} models: {', '.join(model_order)}")
+    # Floor nets (METHOD D6): fp-only untrained controls stamped by extract. They are
+    # probed with everything else but are never students; they enter only through
+    # signal retained.
+    floors = [f for f in (str(x) for x in d.get("floor_models", [])) if f in seen]
+    if args.teacher in floors:
+        sys.exit(f"[{stage}] the teacher {args.teacher!r} is listed as a floor net")
+    model_order = [m for m in model_order if m not in floors]
+    print(f"[{stage}] {len(model_order)} models: {', '.join(model_order)}"
+          + (f" | floor nets: {', '.join(floors)}" if floors else ""))
     if args.teacher not in seen:
         sys.exit(f"[{stage}] no model named {args.teacher!r} in the features")
 
@@ -523,15 +517,16 @@ def run(args, *, stage, config_order, label, caption_ptq):
 
     # ── 1. conditions ──────────────────────────────────────────────────
     if args.conditions.strip().lower() == "auto":
-        sel_blob = select_conditions(d, args.teacher, args)
-        chosen = sel_blob["selected"]
-    else:
-        chosen = check_conditions(resolve_conditions(args.conditions), d)
-        sel_blob = {"selected": chosen, "source": args.conditions, "reselected": False}
-        print(f"[{stage}] {len(chosen)} frozen conditions ({args.conditions}) — no "
-              f"selection performed on the test scans")
-    fig_conditions = [c for c in resolve_conditions(args.figure_conditions) if c in chosen]
+        sys.exit(f"[{stage}] --conditions auto is removed: it selected conditions on teacher "
+                 f"FP AUROC on the test scans, which METHOD A5 (label counts only) forbids")
+    chosen = check_conditions(resolve_conditions(args.conditions), d)
+    sel_blob = {"selected": chosen, "source": args.conditions, "reselected": False}
+    print(f"[{stage}] {len(chosen)} frozen conditions ({args.conditions}) — no "
+          f"selection performed on the test scans")
+    fig_conditions = (list(chosen) if args.figure_conditions is None else
+                      [c for c in resolve_conditions(args.figure_conditions) if c in chosen])
     sel_blob["figure_conditions"] = fig_conditions
+    sel_blob["floor_models"] = floors
     with open(os.path.join(args.out, "conditions.json"), "w") as fh:
         json.dump(sel_blob, fh, indent=2)
     if not chosen:
@@ -541,16 +536,22 @@ def run(args, *, stage, config_order, label, caption_ptq):
 
     # ── 2. probe ───────────────────────────────────────────────────────
     df, store = probe_grid(d, chosen, cells, args)
+    # Each row's role, so downstream readers (the cross-replicate report) need not infer it.
+    df.insert(df.columns.get_loc("model") + 1, "role",
+              np.where(df.model == args.teacher, "teacher",
+                       np.where(df.model.isin(floors), "floor", "student")))
     df.to_csv(os.path.join(args.out, "probe_results.csv"), index=False)
     np.savez_compressed(os.path.join(args.out, "oof_scores.npz"), **store)
 
     # ── 3. tables and figures ──────────────────────────────────────────
     order = [c for c in config_order if c in set(df.config)]
 
-    prim = df[(df.scheme == args.scheme) | (df.scheme == "fp")]
+    prim_all = df[(df.scheme == args.scheme) | (df.scheme == "fp")]
+    prim = prim_all[~prim_all.model.isin(floors)]
 
     # Per-repeat curves for the figure-1 error bars, from the scores already in memory.
-    prim_cells = [c for c in cells if c["scheme"] in (args.scheme, "fp")]
+    prim_cells = [c for c in cells if c["scheme"] in (args.scheme, "fp")
+                  and c["model"] not in floors]
     curves = {"primary": repeat_auc(store, prim_cells, chosen, args.repeats),
               "figure": repeat_auc(store, prim_cells, fig_conditions, args.repeats)}
 
@@ -565,19 +566,32 @@ def run(args, *, stage, config_order, label, caption_ptq):
                              agreement_csvs=agreements, caption_ptq=caption_ptq,
                              label=label, curves=curves)
 
-    # ── 4. optional paired statistics ──────────────────────────────────
-    if args.stats:
-        out_lines.append(stats_section(df, prim, chosen, fig_conditions, args))
+    if floors:
+        out_lines.append(signal_retained_section(prim_all, chosen, args.teacher, floors,
+                                                 order, model_order, args.out))
         print(out_lines[-1])
+
+    # ── 4. endpoint statistics ─────────────────────────────────────────
+    if args.stats:
+        text, endpoints = stats_section(df[~df.model.isin(floors)], prim, chosen,
+                                        fig_conditions, args)
+        out_lines.append(text)
+        print(out_lines[-1])
+        if len(endpoints):
+            endpoints.to_csv(os.path.join(args.out, "endpoints.csv"), index=False)
 
     with open(os.path.join(args.out, "summary.txt"), "w") as fh:
         fh.write("\n".join(out_lines) + "\n")
     print(f"\n[{stage}] wrote {args.out} (conditions.json, csv, figures, summary.txt)")
 
 
-def nested_configs(args) -> set:
-    """Configs whose cells get `auc_nested`: --nested-configs plus fp and the endpoint."""
-    return set(args.nested_configs.split(",")) | {"fp", args.endpoint_config}
+def nested_configs(args):
+    """Configs whose cells get `auc_nested`: None means every config ('all', the default);
+    otherwise --nested-configs plus fp, the endpoint and the secondary cell."""
+    if args.nested_configs.strip().lower() == "all":
+        return None
+    return (set(args.nested_configs.split(","))
+            | {"fp", args.endpoint_config, getattr(args, "secondary_config", None)}) - {None}
 
 
 def did_per_condition(wide: pd.DataFrame, conditions: Sequence[str], teacher: str,
@@ -602,50 +616,123 @@ def did_per_condition(wide: pd.DataFrame, conditions: Sequence[str], teacher: st
     return np.asarray(d)
 
 
-def did_line(student: str, d: np.ndarray) -> str:
-    """One printed endpoint row: mean, condition-bootstrap CI, sign and Wilcoxon tests."""
+def gap_per_condition(wide: pd.DataFrame, conditions: Sequence[str], teacher: str,
+                      student: str, config: str) -> np.ndarray:
+    """Per-condition quantized gap g_c = student q - teacher q (METHOD D5, the second
+    primary endpoint): is the quantized student better in absolute terms? Dropped the same
+    way as `did_per_condition`."""
+    g = []
+    for cond in conditions:
+        try:
+            t, s = wide.loc[(cond, teacher)], wide.loc[(cond, student)]
+        except KeyError:
+            continue
+        if config not in t.index:
+            continue
+        v = s[config] - t[config]
+        if np.isfinite(v):
+            g.append(float(v))
+    return np.asarray(g)
+
+
+def endpoint_stats(d: np.ndarray) -> dict:
+    """Mean, condition-bootstrap CI, sign and Wilcoxon tests of per-condition values."""
     mean, lo, hi = stats.bootstrap_mean_over_conditions(d)
     st, wl = stats.sign_test(d), stats.wilcoxon(d)
-    return (f"  {student:12s} DiD={mean:+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]  "
-            f"wins {st['n_pos']}/{st['n']}  sign p={st['p']:.3g}  wilcoxon p={wl['p']:.3g}")
+    return dict(mean=mean, ci_lo=lo, ci_hi=hi, n=st["n"], wins=st["n_pos"],
+                sign_p=st["p"], wilcoxon_p=wl["p"])
 
 
-def stats_section(df, prim, chosen, fig_conditions, args) -> str:
-    """Difference-in-differences with CIs and paired tests, on the primary conditions.
+def did_line(student: str, d: np.ndarray, name: str = "DiD") -> str:
+    """One printed endpoint row: mean, condition-bootstrap CI, sign and Wilcoxon tests."""
+    s = endpoint_stats(d)
+    return (f"  {student:12s} {name}={s['mean']:+.4f}  95% CI [{s['ci_lo']:+.4f}, "
+            f"{s['ci_hi']:+.4f}]  wins {s['wins']}/{s['n']}  sign p={s['sign_p']:.3g}  "
+            f"wilcoxon p={s['wilcoxon_p']:.3g}")
 
-    Printed twice per config: on `auc_nested` (PROTOCOL §7's primary estimator; C chosen
-    by inner CV, so it never sees the scores it is judged on) and on the swept `auc`
-    (C chosen on the reported scores; descriptive and optimistic). The CI resamples
-    conditions, not scans. `fig_conditions` is accepted for the caller's signature and
-    not used: a figure subset is not part of the protocol.
+
+def stats_section(df, prim, chosen, fig_conditions, args):
+    """Both D5 endpoints with CIs and paired tests, on the primary conditions.
+
+    Per config: the difference-in-differences and the quantized gap (student q - teacher
+    q), each on `auc_nested` (D4's primary estimator; C chosen by inner CV, so it never sees
+    the scores it is judged on) and on the swept `auc` (descriptive and optimistic). The
+    endpoint cell is the primary endpoint, the secondary cell the pre-registered secondary
+    (D3b); any other nested config is descriptive. The CI resamples conditions, not scans.
+    Returns (text, endpoints): `endpoints` is the same numbers, one row per (student,
+    config, estimator, endpoint), for `endpoints.csv` and the cross-replicate report.
+    `fig_conditions` is accepted for the caller's signature and not used: a figure subset
+    is not part of the protocol.
     """
-    lines = []
-    configs = [args.endpoint_config] + sorted(
-        c for c in nested_configs(args) if c not in ("fp", args.endpoint_config))
+    lines, rows = [], []
     students = [m for m in prim.model.unique() if m != args.teacher]
-    for col, tag in (("auc_nested", "nested C, PRIMARY estimator"),
-                     ("auc", "swept C, descriptive (optimistic)")):
+    secondary = getattr(args, "secondary_config", None)
+    role = {secondary: "secondary", args.endpoint_config: "primary"}   # primary wins a tie
+    for col, tag, est in (("auc_nested", "nested C, PRIMARY estimator", "nested"),
+                          ("auc", "swept C, descriptive (optimistic)", "swept")):
         if col not in prim.columns:
             continue
         wide = prim.pivot_table(index=["condition", "model"], columns="config", values=col)
+        want = nested_configs(args)
+        others = sorted(c for c in wide.columns if c not in ("fp", args.endpoint_config,
+                                                             secondary)
+                        and (want is None or c in want))
+        configs = list(dict.fromkeys(c for c in (args.endpoint_config, secondary) if c))
+        configs += others
         for cfg in configs:
             if cfg not in wide.columns or "fp" not in wide.columns:
                 continue
-            lines.append(f"\n=== difference-in-differences at {cfg}, {args.scheme}, {tag} "
-                         f"({len(chosen)} primary conditions) ===")
-            for student in students:
-                d = did_per_condition(wide, chosen, args.teacher, student, cfg)
-                if len(d):
-                    lines.append(did_line(student, d))
+            r = role.get(cfg, "descriptive")
+            for endpoint, fn, name, title in (
+                    ("did", did_per_condition, "DiD", "difference-in-differences"),
+                    ("gap", gap_per_condition, "GAP", "quantized gap (student - teacher)")):
+                block = []
+                for student in students:
+                    v = fn(wide, chosen, args.teacher, student, cfg)
+                    if len(v):
+                        block.append(did_line(student, v, name))
+                        rows.append(dict(student=student, config=cfg, role=r,
+                                         estimator=est, endpoint=endpoint,
+                                         **endpoint_stats(v)))
+                if block:
+                    lines.append(f"\n=== {title} at {cfg}, {args.scheme}, {tag} "
+                                 f"({len(chosen)} primary conditions) [{r}] ===")
+                    lines.extend(block)
     if not lines:
         return (f"\n[stats] neither fp nor --endpoint-config {args.endpoint_config!r} "
-                f"carries a DiD in this grid — skipping the paired tests")
+                f"carries a DiD in this grid — skipping the paired tests", pd.DataFrame())
     if "auc_nested" in df.columns:
         gap = (df.auc - df.auc_nested).dropna()
         if len(gap):
             lines.append(f"\n  optimism of the swept C over {len(gap)} cells: "
                          f"mean {gap.mean():+.4f} (quote auc_nested for absolute values)")
-    return "\n".join(lines)
+    return "\n".join(lines), pd.DataFrame(rows)
+
+
+def signal_retained_section(prim_all, chosen, teacher, floors, order, model_order, out):
+    """Signal retained (METHOD D6): 100 * (A - F) / (T - F), a ratio of MEANS over the
+    primary conditions, where A is a cell's mean AUROC, T the teacher's fp mean AUROC and F
+    the floor nets' mean fp AUROC (averaged over the floor nets too). The denominator is the
+    teacher's fp for every model, so a student can exceed 100. Per-condition ratios are not
+    used: their denominators can be near zero or negative. On `auc_nested` when every cell
+    carries it (the primary estimator), else on the swept `auc`, and says which. Writes
+    signal_retained.csv.
+    """
+    sub = prim_all[prim_all.condition.isin(list(chosen))]
+    col = ("auc_nested" if "auc_nested" in sub.columns and sub.auc_nested.notna().all()
+           else "auc")
+    piv = sub.pivot_table(index="model", columns="config", values=col)
+    floor = float(sub[sub.model.isin(floors) & (sub.config == "fp")][col].mean())
+    t_fp = float(piv.loc[teacher, "fp"])
+    sig = 100.0 * (piv - floor) / (t_fp - floor)
+    sig = sig.reindex(index=[m for m in model_order if m in sig.index],
+                      columns=[c for c in order if c in sig.columns])
+    long = sig.stack(future_stack=True).rename("signal_retained").reset_index()
+    long["estimator"], long["floor"], long["teacher_fp"] = col, floor, t_fp
+    long.to_csv(os.path.join(out, "signal_retained.csv"), index=False)
+    return (f"\n=== signal retained (%) above the random-init floor, {col} over "
+            f"{len(chosen)} primary conditions; floor {floor:.4f} ({len(floors)} nets), "
+            f"teacher fp {t_fp:.4f} ===\n" + sig.round(1).to_string())
 
 
 # ── partition-noise error bars ─────────────────────────────────────────────

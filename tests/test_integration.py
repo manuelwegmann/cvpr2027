@@ -2,7 +2,7 @@
 
 Builds a synthetic features.npz in exactly the layout `extract.py` writes, with a
 known RSQR-shaped effect: the teacher's signal collapses under "quantization" while the
-student's barely moves. Then runs the real condition-selection and probing code and checks
+student's barely moves. Then runs the real probing code and checks
 the planted difference comes back out with the right sign and roughly the right size.
 
 This exercises the parts most likely to be silently wrong — cell key parsing, label masking,
@@ -15,7 +15,7 @@ import argparse
 import numpy as np
 import pytest
 
-from rsqr_eval.analyze import probe_grid, select_conditions
+from rsqr_eval.analyze import probe_grid
 
 MODELS = ["teacher", "student"]
 CONFIGS = ["fp", "w4a4"]
@@ -70,8 +70,8 @@ def _build_npz(path, n_scans=500, dim=32, n_cond=6, seed=0):
 
 
 def _args(**kw):
-    base = dict(folds=5, inner_folds=3, repeats=2, seed=0, min_per_class=20,
-                signal_threshold=0.55, endpoint_config="w4a4", stats=False, n_jobs=2)
+    base = dict(folds=5, inner_folds=3, repeats=2, seed=0, endpoint_config="w4a4",
+                secondary_config="w3a4", nested_configs="all", stats=False, n_jobs=2)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -120,6 +120,18 @@ def test_endpoint_recovers_the_planted_effect(probed):
     assert (d > 0).all(), "every condition should favour the student"
 
 
+def test_the_quantized_gap_recovers_the_planted_effect(probed):
+    """D5's second endpoint, student W4A4 - teacher W4A4: the planted student holds its
+    signal where the teacher's collapses, so the gap is positive on every condition."""
+    from rsqr_eval._analysis import gap_per_condition
+    df, conditions, _, _ = probed
+    wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc")
+    g = gap_per_condition(wide, conditions, "teacher", "student", "w4a4")
+    assert len(g) == len(conditions) and g.mean() > 0.05 and (g > 0).all()
+    swapped = gap_per_condition(wide, conditions, "student", "teacher", "w4a4")
+    assert np.allclose(g, -swapped, atol=1e-12)
+
+
 def test_endpoint_sign_flips_when_the_roles_are_swapped(probed):
     """Guards against a sign error that would invert the conclusion."""
     df, conditions, _, _ = probed
@@ -147,12 +159,3 @@ def test_masked_labels_are_excluded(probed):
         assert 350 < len(y) < 460, f"{cond}: unexpected retained count {len(y)}"
         assert set(np.unique(y)) == {0, 1}, f"{cond}: labels must be binary after masking"
 
-
-def test_condition_selection_keeps_only_signal_bearing_conditions(probed):
-    """All planted conditions carry signal so all should survive; a threshold above every
-    planted AUROC should leave none. That it switches both ways is the check."""
-    _, conditions, _, d = probed
-    keep = select_conditions(d, "teacher", _args(signal_threshold=0.55))
-    assert set(keep["selected"]) == set(conditions)
-    none = select_conditions(d, "teacher", _args(signal_threshold=0.999))
-    assert none["selected"] == []

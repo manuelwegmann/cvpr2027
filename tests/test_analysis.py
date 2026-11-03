@@ -6,6 +6,7 @@ wrong and looks right is what costs a paper.
 """
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -17,14 +18,15 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rsqr_eval import _analysis, analyze
+from rsqr_eval import _analysis, analyze, stats
 from rsqr_eval.labels import PROTOCOL_15, resolve_conditions
 
 CONDS = ["atelectasis", "pleural_effusion"]
 
 
-def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0):
-    """A minimal stage-2 features file: `models_configs` is {model: [config, ...]}."""
+def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0, floors=()):
+    """A minimal stage-2 features file: `models_configs` is {model: [config, ...]};
+    `floors` are stamped as `floor_models`, as extract does for random-init nets."""
     rng = np.random.default_rng(seed)
     y = np.array([1, 0] * (n // 2), dtype=np.float32)
     labels = np.stack([y, y[::-1]], axis=1)
@@ -47,6 +49,7 @@ def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0):
     payload["models"] = np.array(list(models_configs))
     payload["configs"] = np.array(sorted({c for v in models_configs.values() for c in v}))
     payload["schemes"] = np.array(["fp", "ptq_best"])
+    payload["floor_models"] = np.array(list(floors), dtype=str)
     np.savez_compressed(path, **payload)
     return path
 
@@ -63,10 +66,15 @@ def test_named_set_resolves_and_overrides_still_parse():
 
 
 def test_figure_one_defaults_to_the_full_condition_list():
+    """No --figure-conditions means the --conditions list itself (None), so figure 1 is
+    drawn once rather than twice over the same conditions."""
     ap = argparse.ArgumentParser()
     _analysis.add_common_args(ap, endpoint="w4a4")
     args = ap.parse_args(["--features", "f.npz", "--out", "o"])
-    assert args.conditions == args.figure_conditions == "protocol15"
+    assert args.conditions == "protocol15" and args.figure_conditions is None
+    assert args.stats is True and args.nested_configs == "all"
+    assert args.secondary_config == "w3a4"
+    assert not hasattr(args, "signal_threshold") and not hasattr(args, "min_per_class")
 
 
 def test_a_retired_figure_set_name_exits_before_probing(tmp_path):
@@ -86,7 +94,7 @@ def test_a_retired_figure_set_name_exits_before_probing(tmp_path):
 
 # ── merging feature files ──────────────────────────────────────────────────
 
-GRID = ["fp", "w8a8", "w4a4", "w2a4"]
+GRID = ["fp", "w8a8", "w4a4", "w3a4", "w3a3"]           # within the METHOD D3 grid
 
 
 def test_two_files_merge_with_the_teacher_kept_once(tmp_path):
@@ -260,7 +268,7 @@ def test_a_merged_run_produces_all_three_figures(tmp_path):
 
 
 def _stats_run(tmp_path, *extra):
-    grid = ["fp", "w8a8", "w4a4", "w2a4"]
+    grid = ["fp", "w8a8", "w4a4", "w3a4", "w3a3"]
     f = _write_features(tmp_path / "f.npz", {"teacher": grid, "s_a": grid})
     _agreement(tmp_path / "agreement.csv",
                [dict(model=m, config=c, scheme="fp" if c == "fp" else "ptq_best",
@@ -278,16 +286,27 @@ def _stats_run(tmp_path, *extra):
             (tmp_path / "rep" / "summary.txt").read_text())
 
 
-def test_nested_auc_covers_the_protocol_endpoint_configs_by_default(tmp_path):
-    """PROTOCOL §7/§8: the nested AUROC is the primary estimator at fp, w4a4 AND w2a4
-    (the §8.3 secondary). Configs outside --nested-configs carry none, so a nested
-    average can never silently mix in swept cells."""
+def test_nested_auc_covers_every_config_by_default(tmp_path):
+    """D4/D5: nested AUROC is the primary estimator and absolute AUROC is reported for
+    every (model, cell), so by default every cell gets it, and both endpoints are printed
+    for every quantized config, labelled primary / descriptive."""
     df, summary = _stats_run(tmp_path)
+    assert df.auc_nested.notna().all()
+    for cfg in ("w8a8", "w4a4", "w3a4", "w3a3"):
+        for title in ("difference-in-differences", "quantized gap (student - teacher)"):
+            assert f"{title} at {cfg}, ptq_best, nested C, PRIMARY" in summary
+            assert f"{title} at {cfg}, ptq_best, swept C, descriptive" in summary
+    assert "nested C, PRIMARY estimator (2 primary conditions) [primary]" in summary
+    assert "[descriptive]" in summary
+
+
+def test_an_explicit_nested_list_still_covers_fp_and_the_endpoint(tmp_path):
+    """Configs outside an explicit --nested-configs carry no nested AUROC, so a nested
+    average can never silently mix in swept cells; fp and the endpoint always do."""
+    df, summary = _stats_run(tmp_path, "--nested-configs", "fp")
     has = df.groupby("config").auc_nested.apply(lambda s: s.notna().all())
-    assert has[["fp", "w4a4", "w2a4"]].all() and not df[df.config == "w8a8"].auc_nested.notna().any()
-    for cfg in ("w4a4", "w2a4"):
-        assert f"difference-in-differences at {cfg}, ptq_best, nested C, PRIMARY" in summary
-        assert f"difference-in-differences at {cfg}, ptq_best, swept C, descriptive" in summary
+    assert has[["fp", "w4a4", "w3a4"]].all()               # fp, endpoint, secondary
+    assert not df[df.config.isin(["w8a8", "w3a3"])].auc_nested.notna().any()
     # the figure-1 subset (--figure-conditions) never gets an endpoint
     assert not [l for l in summary.splitlines()
                 if "difference-in-differences" in l and "figure conditions" in l]
@@ -305,7 +324,11 @@ def test_nested_dids_are_computed_from_the_nested_column(tmp_path):
     line = next(l for l in section.splitlines() if l.split()[:1] == ["s_a"])
     printed = float(line.split("DiD=")[1].split()[0])
     assert abs(printed - d.mean()) <= 0.5e-4 + 1e-12
-    assert "at w2a4, ptq_best, nested" not in summary
+    # An explicit list: no endpoint line at all (either estimator) for an unlisted cell,
+    # while the secondary is always covered.
+    assert "at w8a8" not in summary
+    assert ("at w3a4, ptq_best, nested C, PRIMARY estimator (2 primary conditions) "
+            "[secondary]") in summary
 
 
 # ── a dead cell must not take down the summary for the healthy ones ───────────
@@ -370,3 +393,216 @@ def test_agreement_table_reports_each_cells_effective_rank():
     df = agreement_table(payload, cells)
     want = [effective_rank(payload[key].astype(np.float64)) for *_, key in cells]
     assert df.effective_rank.tolist() == pytest.approx(want, rel=1e-12)
+
+
+# ── D5 second endpoint, endpoints.csv, D6 floor nets, removed selection ──────
+
+def test_the_quantized_gap_is_student_minus_teacher_at_the_cell():
+    """D5's second endpoint: is the quantized student better in absolute terms? Each
+    model's fp plays no part, unlike the DiD."""
+    df = pd.DataFrame([
+        dict(condition="c1", model="teacher", config="fp", auc=0.80),
+        dict(condition="c1", model="teacher", config="w4a4", auc=0.70),
+        dict(condition="c1", model="s", config="fp", auc=0.60),
+        dict(condition="c1", model="s", config="w4a4", auc=0.56),
+        dict(condition="c2", model="teacher", config="fp", auc=0.90),
+        dict(condition="c2", model="teacher", config="w4a4", auc=0.50),
+    ])
+    wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc")
+    g = _analysis.gap_per_condition(wide, ["c1", "c2"], "teacher", "s", "w4a4")
+    assert g.tolist() == pytest.approx([-0.14])
+
+
+def test_endpoints_csv_carries_both_endpoints_with_their_roles(tmp_path):
+    df, summary = _stats_run(tmp_path)
+    ep = pd.read_csv(tmp_path / "rep" / "endpoints.csv")
+    assert set(ep.endpoint) == {"did", "gap"} and set(ep.estimator) == {"nested", "swept"}
+    assert set(ep.student) == {"s_a"}
+    assert ep.groupby("config").role.agg(set).to_dict() == {
+        "w4a4": {"primary"}, "w3a4": {"secondary"}, "w8a8": {"descriptive"},
+        "w3a3": {"descriptive"}}
+    wide = df.pivot_table(index=["condition", "model"], columns="config", values="auc_nested")
+    for endpoint, fn in (("did", _analysis.did_per_condition),
+                         ("gap", _analysis.gap_per_condition)):
+        row = ep[(ep.config == "w4a4") & (ep.estimator == "nested")
+                 & (ep.endpoint == endpoint)].iloc[0]
+        v = fn(wide, CONDS, "teacher", "s_a", "w4a4")
+        mean, lo, hi = stats.bootstrap_mean_over_conditions(v)
+        assert (row["mean"], row.ci_lo, row.ci_hi) == pytest.approx((v.mean(), lo, hi))
+        assert row["n"] == len(CONDS) and row.ci_lo < row.ci_hi
+
+
+def test_floor_nets_are_never_students_and_give_signal_retained(tmp_path):
+    """D6: a stamped floor net is probed at fp, kept out of every student table and
+    endpoint, and enters only as F in 100 * (A - F) / (T - F), a ratio of means."""
+    grid = ["fp", "w8a8", "w4a4"]
+    f = _write_features(tmp_path / "f.npz",
+                        {"teacher": grid, "s_a": grid, "rand_s0": ["fp"], "rand_s1": ["fp"]},
+                        floors=("rand_s0", "rand_s1"))
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args([
+        "--features", str(f), "--out", str(tmp_path / "rep"), "--conditions",
+        ",".join(CONDS), "--repeats", "1", "--folds", "3", "--inner-folds", "3",
+        "--n-jobs", "1"])
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    rep = tmp_path / "rep"
+    probes = pd.read_csv(rep / "probe_results.csv")
+    assert set(probes[probes.model.str.startswith("rand")].config) == {"fp"}
+    ep = pd.read_csv(rep / "endpoints.csv")
+    assert set(ep.student) == {"s_a"}
+    tidy = pd.read_csv(rep / "summary_by_cell.csv")
+    assert not tidy.model.str.startswith("rand").any()
+
+    sig = pd.read_csv(rep / "signal_retained.csv")
+    assert set(sig.model) == {"teacher", "s_a"} and set(sig.estimator) == {"auc_nested"}
+    m = probes.groupby(["model", "config"]).auc_nested.mean()
+    floor = probes[probes.model.str.startswith("rand")].auc_nested.mean()
+    t_fp = m[("teacher", "fp")]
+    for _, r in sig.iterrows():
+        want = 100 * (m[(r.model, r.config)] - floor) / (t_fp - floor)
+        assert r.signal_retained == pytest.approx(want)
+    assert sig[(sig.model == "teacher") & (sig.config == "fp")].signal_retained.iloc[0] \
+        == pytest.approx(100.0)
+    assert "signal retained" in (rep / "summary.txt").read_text()
+
+
+def test_conditions_auto_is_refused(tmp_path):
+    f = _write_features(tmp_path / "f.npz", {"teacher": ["fp", "w4a4"]})
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", "auto"])
+    with pytest.raises(SystemExit, match="label counts only"):
+        _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                      caption_ptq="test")
+    assert not (tmp_path / "rep" / "probe_results.csv").exists()
+
+
+@pytest.mark.parametrize("subset", [False, True])
+def test_figure_one_is_drawn_once_unless_a_subset_is_asked_for(tmp_path, subset):
+    grid = ["fp", "w4a4"]
+    f = _write_features(tmp_path / "f.npz", {"teacher": grid, "s_a": grid})
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", ",".join(CONDS), "--repeats", "1", "--folds", "3",
+                          "--n-jobs", "1", "--no-stats"]
+                         + (["--figure-conditions", CONDS[0]] if subset else []))
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    rep = tmp_path / "rep"
+    assert (rep / "fig1_auroc.png").exists()
+    assert (rep / f"fig1_auroc_all{len(CONDS)}.png").exists() == subset
+    assert ("figure conditions" in (rep / "summary.txt").read_text()) == subset
+
+
+def test_the_agreement_table_has_no_raw_cosine_columns():
+    """D8 / question 13: raw cosine saturates near 1 on features sharing a mean direction;
+    only the centred one is reported."""
+    from rsqr_eval.extract import agreement_table
+
+    payload, cells = _payload_with_one_dead_cell()
+    payload["feat_teacher__w3a4__ptq_best"] = payload["feat_teacher__fp"] * 0.9
+    cols = set(agreement_table(payload, cells).columns)
+    assert {"cos_centred_teacher_fp", "cos_centred_own_fp", "cka_teacher_fp"} <= cols
+    assert not cols & {"cos_teacher_fp", "cos_own_fp"}
+
+
+def test_a_floor_net_from_a_second_features_file_is_still_a_floor_net(tmp_path):
+    """Floor nets can arrive in their own file; merged with the grid they keep the role."""
+    grid = ["fp", "w4a4"]
+    a = _write_features(tmp_path / "a.npz", {"teacher": grid, "s_a": grid})
+    b = _write_features(tmp_path / "b.npz", {"teacher": grid, "rand_s0": ["fp"]},
+                        floors=("rand_s0",))
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(a), "--features", str(b),
+                          "--out", str(tmp_path / "rep"), "--conditions", ",".join(CONDS),
+                          "--repeats", "1", "--folds", "3", "--inner-folds", "3",
+                          "--n-jobs", "1"])
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    assert set(pd.read_csv(tmp_path / "rep" / "endpoints.csv").student) == {"s_a"}
+    assert (tmp_path / "rep" / "signal_retained.csv").exists()
+
+
+def test_the_secondary_cell_is_labelled_secondary(tmp_path):
+    """D3b: w3a4 is the pre-registered secondary cell, so its endpoints carry that role."""
+    grid = ["fp", "w8a8", "w4a4", "w3a4"]
+    f = _write_features(tmp_path / "f.npz", {"teacher": grid, "s_a": grid})
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", ",".join(CONDS), "--repeats", "1", "--folds", "3",
+                          "--inner-folds", "3", "--n-jobs", "1"])
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    ep = pd.read_csv(tmp_path / "rep" / "endpoints.csv")
+    roles = ep.groupby("config").role.agg(set).to_dict()
+    assert roles == {"w4a4": {"primary"}, "w3a4": {"secondary"}, "w8a8": {"descriptive"}}
+    assert "[secondary]" in (tmp_path / "rep" / "summary.txt").read_text()
+
+
+def test_outputs_carry_the_role_of_every_model(tmp_path):
+    """The cross-replicate report reads roles from here instead of inferring them, and
+    summary_by_cell carries the nested (primary-estimator) condition mean per cell."""
+    grid = ["fp", "w4a4"]
+    f = _write_features(tmp_path / "f.npz",
+                        {"teacher": grid, "s_a": grid, "rand_s0": ["fp"]}, floors=("rand_s0",))
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", ",".join(CONDS), "--repeats", "1", "--folds", "3",
+                          "--inner-folds", "3", "--n-jobs", "1"])
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    rep = tmp_path / "rep"
+    probes = pd.read_csv(rep / "probe_results.csv")
+    assert probes.groupby("model").role.agg(set).to_dict() == {
+        "teacher": {"teacher"}, "s_a": {"student"}, "rand_s0": {"floor"}}
+    assert json.loads((rep / "conditions.json").read_text())["floor_models"] == ["rand_s0"]
+    tidy = pd.read_csv(rep / "summary_by_cell.csv").set_index(["model", "config"])
+    want = probes[probes.model != "rand_s0"].groupby(["model", "config"]).auc_nested.mean()
+    for key, v in want.items():
+        assert tidy.loc[key, "auc_nested"] == pytest.approx(v)
+
+
+def test_the_endpoint_stays_primary_when_it_is_also_the_secondary(tmp_path):
+    df, summary = _stats_run(tmp_path, "--secondary-config", "w4a4")
+    ep = pd.read_csv(tmp_path / "rep" / "endpoints.csv")
+    assert set(ep[ep.config == "w4a4"].role) == {"primary"}
+    assert summary.count("difference-in-differences at w4a4, ptq_best, nested C") == 1
+
+
+def test_the_all_sentinel_is_case_insensitive(tmp_path):
+    df, _ = _stats_run(tmp_path, "--nested-configs", "ALL")
+    assert df.auc_nested.notna().all()
+
+
+def test_the_full_list_in_another_order_still_draws_figure_one_once(tmp_path):
+    grid = ["fp", "w4a4"]
+    f = _write_features(tmp_path / "f.npz", {"teacher": grid, "s_a": grid})
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", ",".join(CONDS), "--repeats", "1", "--folds", "3",
+                          "--n-jobs", "1", "--no-stats",
+                          "--figure-conditions", ",".join(CONDS[::-1])])
+    _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                  caption_ptq="test")
+    assert not (tmp_path / "rep" / f"fig1_auroc_all{len(CONDS)}.png").exists()
+
+
+def test_the_teacher_cannot_be_a_floor_net(tmp_path):
+    grid = ["fp", "w4a4"]
+    f = _write_features(tmp_path / "f.npz", {"teacher": grid, "s_a": grid},
+                        floors=("teacher",))
+    ap = argparse.ArgumentParser()
+    _analysis.add_common_args(ap, endpoint="w4a4")
+    args = ap.parse_args(["--features", str(f), "--out", str(tmp_path / "rep"),
+                          "--conditions", ",".join(CONDS), "--no-stats"])
+    with pytest.raises(SystemExit, match="floor net"):
+        _analysis.run(args, stage="analyze", config_order=analyze.CONFIG_ORDER, label="t",
+                      caption_ptq="test")

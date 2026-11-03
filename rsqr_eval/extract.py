@@ -1,20 +1,21 @@
 """Stage 2 — standardized features across the quantization grid, for any backbone.
 
-    python -m rsqr_eval.extract --model ctclip \
-        --split runs/rsqr_ctclip_w4-8a4-8_n2500/split.json \
-        --ckpt  teacher --ckpt s_rand=runs/paper/s_rand/checkpoint_best.pt \
-        --out   runs/paper --submit
+    python -m rsqr_eval.extract --model pillar0 --split runs/<rN>/ptq_split.json \
+        --ckpt teacher=runs/<rN>/T_star.pt --ckpt s_rand=runs/<rN>/<student>/checkpoint_best.pt \
+        --ckpt rand_s0=random@runs/<rN>/T_star.pt#0 --out runs/<rN>/grid
 
 Three stages in one GPU job, because they share the expensive thing — reading CT volumes:
 
-  E1  calibrate   activation histograms for every model, on the calib scans
+  E1  calibrate   activation histograms for every quantized model, on the calib scans
   E2  select      per (model, bit-config), the PTQ policy that best preserves that
                   model's OWN full-precision features, scored on the dev scans. Label-free
                   and test-free. This is what stops the baseline being a strawman: the
                   teacher gets the best PTQ an honest search finds, not a coded default.
   E3  extract     [N, D] features for every (model, config, scheme) over the test scans
 
-Every stage runs all models and all configs against each batch while it is resident.
+Floor nets (`name=random[@ref.pt][#seed]`, METHOD D6) skip E1 and E2 and get the fp cell
+only. Otherwise every stage runs all models and all configs against each batch while it
+is resident.
 Measured on this workload: caching (forward-only) and training (forward+backward) both ran
 at 1.05 s/scan, i.e. the job is entirely dataloader-bound and GPU work hides inside the
 data wait. One pass per config would cost roughly the config count in wall time for
@@ -45,11 +46,15 @@ from rsqr_eval import _slurm, labels as labels_mod, models   # noqa: E402
 from rsqr_eval.splits import (CALIB_SEED, assert_checkpoint_split,  # noqa: E402
                               resolve_and_persist, split_fingerprint)
 
-DEFAULT_CONFIGS = "fp,w8a8,w8a4,w6a6,w4a8,w4a4,w4a3,w4a2,w3a4,w2a8,w2a4,w2a2"
+# METHOD D3: w3a4 and w3a3 sit just below the training range [4, 8].
+DEFAULT_CONFIGS = "fp,w8a8,w6a6,w4a4,w3a4,w3a3"
 DEFAULT_SCHEMES = "ptq_best"
 
 # `--ckpt name=random[@ref.pt][#seed]` builds the backbone's architecture with untrained
 # weights instead of loading a checkpoint. See parse_random() for what `@ref.pt` is for.
+# Such a net is a FLOOR (METHOD D6): it is extracted at fp only, in the same job and file
+# as the grid, gets no calibration or policy search, and is listed in the payload's
+# `floor_models` so the analysis never treats it as a student.
 RANDOM_INIT = "random"
 
 
@@ -198,6 +203,32 @@ def _spread(X):
     return float(np.linalg.norm(X - mu, axis=1).mean() / max(np.linalg.norm(mu), 1e-12))
 
 
+def plan_cells(models, floors, configs, schemes, teacher="teacher"):
+    """Which cells each model gets: (model_configs, cells).
+
+    A floor net (METHOD D6) gets the fp cell only; every other model the whole grid, with
+    one cell per scheme for each quantized config. `configs` is [(tag, w_bits, a_bits)];
+    `cells` is [(model, config, scheme, key)], FP cells keyed without a scheme.
+    """
+    if teacher in floors:
+        raise ValueError(f"the teacher {teacher!r} cannot be a random-init floor net: it "
+                         f"would get the fp cell only, and analyze refuses it")
+    if floors and "fp" not in {t for t, _, _ in configs}:
+        raise ValueError("floor nets are extracted at fp, and the analysis compares them with "
+                         "the teacher's fp cell: include 'fp' in --configs")
+    model_configs = {m: ([c for c in configs if c[0] == "fp"] if m in floors else list(configs))
+                     for m in models}
+    cells = []
+    for m in models:
+        for tag, w, a in model_configs[m]:
+            if w is None and a is None:
+                cells.append((m, tag, "fp", f"feat_{m}__{tag}"))
+            else:
+                for sch in schemes:
+                    cells.append((m, tag, sch, f"feat_{m}__{tag}__{sch}"))
+    return model_configs, cells
+
+
 def agreement_table(payload, cells):
     """One row per (model, config, scheme), against teacher-FP and against own-FP.
 
@@ -239,14 +270,14 @@ def agreement_table(payload, cells):
                    spread=_spread(X))
         if teacher_fp is not None:
             t = teacher_fp.astype(np.float64)
-            row.update(cos_teacher_fp=mean_cosine(X, t),
-                       cos_centred_teacher_fp=mean_cosine(_centred(X), _centred(t)),
+            # No raw (uncentred) cosine: it saturates near 1 whenever the features share
+            # a mean direction (METHOD D8, question 13). The policy search keeps it.
+            row.update(cos_centred_teacher_fp=mean_cosine(_centred(X), _centred(t)),
                        cka_teacher_fp=linear_cka(X, t),
                        var_kept_teacher_fp=variance_kept(X, t))
         if own_fp is not None:
             o = own_fp.astype(np.float64)
-            row.update(cos_own_fp=mean_cosine(X, o),
-                       cos_centred_own_fp=mean_cosine(_centred(X), _centred(o)),
+            row.update(cos_centred_own_fp=mean_cosine(_centred(X), _centred(o)),
                        cka_own_fp=linear_cka(X, o),
                        var_kept_own_fp=variance_kept(X, o))
         row["n_nonfinite_rows"] = 0
@@ -278,9 +309,9 @@ def main():
     ap.add_argument("--ckpt", action="append", required=True,
                     help="'teacher', 'name=path/to/checkpoint_best.pt', or "
                          "'name=random[@ref.pt][#seed]' for an untrained "
-                         "same-architecture control (name the reference checkpoint "
-                         "whenever the models compared against it are BatchNorm-folded); "
-                         "repeatable")
+                         "same-architecture floor net, extracted at fp only (D6; name the "
+                         "reference checkpoint whenever the models compared against it "
+                         "are BatchNorm-folded); repeatable")
     ap.add_argument("--out", required=True)
     ap.add_argument("--labels", default=labels_mod.DEFAULT_LABELS)
     ap.add_argument("--configs", default=DEFAULT_CONFIGS)
@@ -361,11 +392,12 @@ def main():
             collate_fn=lambda items: (torch.stack([it[0] for it in items]),)), idx
 
     # ── models ────────────────────────────────────────────────────────────
-    nets = {}
+    nets, floors = {}, []
     for entry in args.ckpt:
         name, _, path = entry.partition("=")
         spec_rand = parse_random(path)
         if spec_rand is not None:
+            floors.append(name)
             ref, seed = spec_rand
             # build_model(ref) for the STRUCTURE only; randomize() discards the weights.
             m = randomize(backbone.build_model(ref), seed)
@@ -379,6 +411,12 @@ def main():
             m = backbone.build_model(path or None)
             print(f"[extract] {name}: {'student ' + path if path else 'pretrained backbone'}")
         nets[name] = m.to(device).eval()
+    # Floor nets get the fp cell only (D6); everything else gets the whole grid.
+    try:
+        model_configs, cells = plan_cells(list(nets), floors, configs, schemes)
+    except ValueError as e:
+        sys.exit(f"[extract] {e}")
+    quantized_nets = [n for n in nets if n not in floors]
 
     # Informational. A backbone computing a matmul outside rsqr.ptq.QUANTIZABLE modules and
     # SDPA no longer runs it silently in FP: the coverage guard (METHOD B1b) refuses it at
@@ -414,7 +452,7 @@ def main():
     calib_path = os.path.join(args.out, "calibration")
     os.makedirs(calib_path, exist_ok=True)
     calibs = {}
-    missing = [n for n in nets if not os.path.exists(f"{calib_path}/{n}.npz")]
+    missing = [n for n in quantized_nets if not os.path.exists(f"{calib_path}/{n}.npz")]
     if missing:
         loader, _ = make_loader(ptq_split["calib_names"])
         print(f"[extract] E1 calibrating {len(missing)} models on "
@@ -423,7 +461,7 @@ def main():
                                n_batches=-1, device=device)
         for n, c in fresh.items():
             c.save(f"{calib_path}/{n}.npz")
-    for n in nets:
+    for n in quantized_nets:
         calibs[n] = Calibration.load(f"{calib_path}/{n}.npz")
         require_p_ranges(calibs[n], f"{calib_path}/{n}.npz")
         print(f"[extract] E1 {n}: {len(calibs[n].hists)} layers calibrated "
@@ -440,7 +478,8 @@ def main():
         selected_blob = {"provenance": provenance(config=vars(args)), "selected": {}}
         print(f"[extract] E2 selecting PTQ policy on {len(ptq_split['dev_names'])} dev "
               f"scans (label-free, scored vs each model's own FP output)")
-        for mname, model in nets.items():
+        for mname in quantized_nets:
+            model = nets[mname]
             for tag, w, a in configs:
                 if w is None and a is None:
                     continue
@@ -481,18 +520,10 @@ def main():
     }[args.feature_set]
     test_loader, test_idx = make_loader(feature_names, cap=args.max_scans)
     names = [backbone.sample_name(dataset, i) for i in test_idx]
-    print(f"[extract] E3 extracting {len(nets)} models x {len(configs)} configs x "
-          f"{len(schemes)} schemes over {len(names)} {args.feature_set} scans")
-
-    # (model, config, scheme) -> key. FP is scheme-independent, so it is computed once.
-    cells = []
-    for mname in nets:
-        for tag, w, a in configs:
-            if w is None and a is None:
-                cells.append((mname, tag, "fp", f"feat_{mname}__{tag}"))
-            else:
-                for sch in schemes:
-                    cells.append((mname, tag, sch, f"feat_{mname}__{tag}__{sch}"))
+    print(f"[extract] E3 extracting {len(quantized_nets)} models x {len(configs)} configs x "
+          f"{len(schemes)} schemes"
+          + (f" + {len(floors)} floor nets at fp" if floors else "")
+          + f" over {len(names)} {args.feature_set} scans")
 
     def spec_for(mname, tag, w, a, scheme):
         if scheme == "ptq_best":
@@ -510,7 +541,7 @@ def main():
         x = batch[0].to(device, non_blocking=True)
         with torch.no_grad():
             for mname, model in nets.items():
-                for tag, w, a in configs:
+                for tag, w, a in model_configs[mname]:
                     if w is None and a is None:
                         acc[f"feat_{mname}__{tag}"].append(model(x).float().cpu())
                         continue
@@ -556,6 +587,9 @@ def main():
         # sets, which `names` cannot see. Carried into merges and checked by every
         # consumer, so cells from different replicates cannot be compared by accident.
         "split_id": np.array(split_id),
+        # The untrained floor nets (D6), fp only. Every analysis stage excludes them from
+        # the students; carried by merge_features.
+        "floor_models": np.array(floors, dtype=str),
     }
     for key, chunks in acc.items():
         payload[key] = torch.cat(chunks).numpy().astype(np.float32)
@@ -572,16 +606,16 @@ def main():
     df.to_csv(agree_csv, index=False)
     print(f"[extract] wrote {agree_csv}\n")
 
-    show = ["model", "config", "scheme", "spread", "cos_own_fp", "cos_centred_own_fp",
+    show = ["model", "config", "scheme", "spread", "cos_centred_own_fp",
             "cka_teacher_fp", "var_kept_teacher_fp", "effective_rank"]
     print(df[[c for c in show if c in df.columns]].to_string(index=False, float_format="%.4f"))
 
-    collapsed = df[(df.get("var_kept_teacher_fp", 1) < 0.25) | (df.effective_rank < 2.0)]
+    # Floor nets are untrained by design; their low variance is the point, not a warning.
+    collapsed = df[((df.get("var_kept_teacher_fp", 1) < 0.25) | (df.effective_rank < 2.0))
+                   & ~df.model.isin(floors)]
     if len(collapsed):
         print(f"\n[extract] WARNING: {len(collapsed)} cells look collapsed (variance kept "
-              f"< 0.25 or effective rank < 2). Their raw cosine is an artifact of the "
-              f"shared mean direction, not a preserved representation — expect "
-              f"chance-level probes:")
+              f"< 0.25 or effective rank < 2) — expect chance-level probes:")
         print(collapsed[["model", "config", "scheme"]].to_string(index=False))
 
 

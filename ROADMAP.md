@@ -1,7 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-10-30: R8 committed; R9 done, awaiting the user's commit. Step 3 (removals) is complete.**
+move. It is updated after every unit of work. **Last updated: 2026-11-02: step 4 units 1a, 1b and 2 committed (unit 2 = `2098bd8`); the record alignment after it awaits the user's commit; open questions 1, 3, 4, 6, 7, 8, 9, 10, 13 and the evaluation part of 11 decided; records aligned.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
@@ -20,7 +20,7 @@ Where the details live:
 | File | Holds |
 |---|---|
 | `METHOD.md` | every method decision (binding), the open implementation questions, a dated log |
-| `PORTING.md` | the approved keep/drop list, step-3 progress, the 14 open questions in full |
+| `PORTING.md` | the approved keep/drop list, step-3/4 progress, the 14 implementation questions in full (9 decided 2026-11-02) |
 | `PORTING_trims.md` | the per-file change list for steps 3-5 (line numbers approximate) |
 | `PROVENANCE.md` | the sha256 of every file copied from the archive |
 | `data/README.md` | what to download on Gefion and how; `data/checksums.sha256` |
@@ -29,15 +29,16 @@ Where the details live:
 ## Resume here
 
 1. Read this file, then `CLAUDE.md`.
-2. **Step 3 is complete.** Step 4: units 1a and 1b committed; unit 2 (training) is done
-   and awaits the user's commit. Next: unit 3 (evaluation), which needs the deferred open
-   questions 1, 3, 6, 9, 10, 11 and 13. Pending decisions: the guard's cost (PORTING.md,
+2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
+   unit 3a (Pillar-0 analysis) done, awaiting the user's commit. Next: 3b (geometry arms),
+   then 3c (STL-10); their questions were decided 2026-11-02 (Q11's fold_bn parts stay
+   open and do not touch them). Pending
+   decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 423 passed, 2 skipped, 0 failed** (after unit 2; the second
-   skip is a CUDA-only test).
-   The skip is in `tests/test_finetune.py` (needs the pilot's Pillar-0 split, not
-   ported); it is rewritten on a synthetic split in the step-4 QAT-arm unit.
+3. **Current test baseline: 442 passed, 2 skipped, 0 failed** (after unit 3a). The skips:
+   `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
+   a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
    Hendrix is Python 3.6 and must not be used):
    `cd /home/nlr950/Dir/rsqr_gefion && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 /home/nlr950/Dir/rsqr/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs`
@@ -45,9 +46,8 @@ Where the details live:
 
 ## Done
 
-- [x] **Method sheet:** `METHOD.md` draft 2. Everything is decided except A7, the
-  data-talk items and the 14 open implementation questions (METHOD "Open implementation
-  questions") (2026-10-20/21).
+- [x] **Method sheet:** `METHOD.md` draft 2 (2026-10-20/21; updated 2026-11-02). Everything
+  is decided except A7, the data-talk items and open questions 2 (STL-10 budget, data talk), 5 (QAT with an mse activation clip, QAT unit), 11 in part (`fold_bn --ckpt`, gate G3), 12 (`--bn-stats published`, with A7) and 14 (A7).
 - [x] **Data and model layout:** `data/README.md`; checksums verified 23/23 against Hendrix.
   No trained model is ported (2026-10-21).
 - [x] **Handover** for the Gefion agent: `CLAUDE.md` (2026-10-21).
@@ -119,8 +119,9 @@ Where the details live:
 - [x] **R8, the `protocol8` condition list removed:**
   - `PROTOCOL_8` and its `CONDITION_SETS` entry are gone from `labels.py`;
     `--figure-conditions` now defaults to `protocol15`, so by default figure 1 and its
-    "all 15" companion show the same conditions (whether to drop the duplicate is open
-    question 9); the figure-1 table is labelled "figure conditions";
+    "all 15" companion show the same conditions (whether to drop the duplicate goes with
+    the A5 admitted-list file in the evaluation unit; Q9 did not settle it); the figure-1
+    table is labelled "figure conditions";
   - a command still passing `protocol8` fails before any probing (`--conditions`: unknown
     condition; `--figure-conditions`: "disjoint");
   - fixes after review: help text, docstring wrap, `auc8`/`sd8` renamed, and a test that
@@ -143,12 +144,13 @@ Where the details live:
     grid test (the guard lived only in the deleted single-cell file), so a grid test now
     pins the anchor to the unprojected probe and catches it.
 
-  3/3 reviewers OK. 351 passed / 1 skipped (= 367 - 17 deleted + 1 new). *Awaiting
-  commit.*
+  3/3 reviewers OK. 351 passed / 1 skipped (= 367 - 17 deleted + 1 new). *Committed.*
 
 ## In progress
 
-- Nothing is running. Unit 2 is done and awaits the user's commit.
+- Nothing is running. Step 4 unit 3a (Pillar-0 analysis) is done (2026-11-03) and awaits the user's commit.
+- Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
+  PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -161,13 +163,20 @@ Where the details live:
 - [x] R8: the `protocol8` condition list (done 2026-10-30)
 - [x] R9: the temporary `embed.py`, `embed_cls.py`, `probe_rank.py`, with their tests trimmed (done 2026-10-30)
 - Deferred on purpose:
-  - log2 attention probabilities are removed together with the linear-P training build (step 4);
+  - [done in step 4 unit 1b] log2 attention probabilities are removed together with the linear-P training build;
   - `ctclip.py` is removed together with the own Merlin index (step 5).
 
-### Settle the 14 open questions (METHOD "Open implementation questions"; full text at the end of `PORTING.md`)
-- Decided 2026-11-02: Q4 (B4, ranges contain 0), Q7 (B8, fit validation bf16, decomp fp32), Q8 (F1, decomp on the holdout). Units 1 (quantizer) and 2 (training) are unblocked. The rest the user takes up later; recommendations were given 2026-11-02 (Q1 paired image bootstrap, Q3 mirror D4 + drop the qit head, Q5 percentile-only activation search for QAT, Q6 unscaled anchor, Q9 admit per holdout, Q10 floor in the grid job + BN recalibrated, Q11 remove auto selection, Q13 drop raw cosines).
-- [ ] Decide each in `METHOD.md` before the code it touches. Some depend on data size
-  (e.g. the STL-10 epoch budget) and stay open for the Gefion data talk.
+### Settle the open questions (METHOD "Open implementation questions"; full text at the end of `PORTING.md`)
+- Decided 2026-11-02 (all logged in METHOD):
+  - Q4 (B4: ranges widened to contain 0), Q7 (B8: fit validation bf16, decomposition probe
+    fp32), Q8 (F1: decomposition on the holdout);
+  - F0 (STL-10 is ablation / theory support), F2 (STL-10 descriptive, mean ± s.d.);
+  - Q1 (no within-replicate interval for STL-10), Q3 (STL-10 probes follow D4; qit head
+    removed), Q6 (PCA-probe reference = unstandardised probe on the unprojected features),
+    Q9 (splits unconditioned; admit a condition only if it passes on every holdout; one
+    list file), Q10 (floor in the grid job, Pillar-0 only; no STL-10 floor), Q11 evaluation
+    part (automatic condition selection removed), Q13 (raw cosine columns dropped).
+- [ ] Still open: open questions 2 (STL-10 budget, data talk), 5 (QAT with an mse activation clip, QAT unit), 11 in part (`fold_bn --ckpt`, gate G3), 12 (`--bn-stats published`, with A7) and 14 (A7). Each is decided in `METHOD.md` before the code it touches.
 
 ### Step 4, the METHOD changes (one unit each, with tests)
 - [x] Quantizer 1a: B2 weight grid, B4 integer zero-point (ranges contain 0), C3 percentile
@@ -176,16 +185,23 @@ Where the details live:
   silently-unquantized sites), B1b coverage guard (done 2026-11-02).
 - [x] Training (done 2026-11-02): C1b i.i.d. sampling, C5 early stopping on with parameters and observers in
   checkpoints, C7 precision in the cache key, C4 dropout/drop-path assert.
-- [ ] Evaluation: D5 second endpoint (quantized gap, "both required"), D3 new grid, D6
-  floor in the chain, D7 raw basis and ratio of means, F2 STL-10 endpoints and a
-  cross-replicate STL-10 report.
-- [ ] `seeds_report`: the D7 pre-registered ρ@10 verdict (student - teacher at W4A4, 95%
-  t-interval over replicates) and the D5 quantized gap.
+- [ ] Evaluation (unblocked 2026-11-02; 3a Pillar-0 analysis done 2026-11-03, 3b geometry arms and 3c STL-10 to go): D5 second endpoint (quantized gap, "both
+  required"; Pillar-0), D3 new grid, D6 floor in the grid's own extract job with a floor
+  role (Pillar-0 only), D7 raw basis, ratio of means and the unstandardised PCA-probe
+  reference (Q6), D8 raw cosine columns dropped (Q13), automatic condition selection
+  removed (Q11); STL-10 (F2, descriptive): `analyze_cls` follows D4 (5×5, 5 inner folds,
+  nested C) with qit's head removed (Q3), DiD / quantized gap at w4a4 and w3a4 and ρ@10
+  written per replicate, `probe_rank_cls` reporting accuracy against k with no retention, and a cross-replicate STL-10 report as mean ± s.d. with no
+  verdict, no within-replicate interval and no floor.
+- [ ] `seeds_report` (Pillar-0): the D7 pre-registered ρ@10 verdict (student - teacher at
+  W4A4, 95% t-interval over replicates), the D5 quantized gap and the "both required"
+  conjunctive verdict; the D6 floor read from the grid's own `probe_results.csv` (no
+  `--random-probe` / `--floor-dir`).
 - [ ] H: split stamps mandatory everywhere, no legacy unstamped path (`open_features`,
   `splits`, `assert_checkpoint_split`, `fit_head`, `finetune`; `merge_features` and
   `seeds_report` read through `open_features`).
 - [ ] QAT arm: B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
-  `tests/test_finetune.py:743` on a synthetic split.
+  `tests/test_finetune.py:772` on a synthetic split.
 - [ ] The missing tests: labels masking, train.py end to end, extract.py end to end, the
   sampler, the adapter asserts.
 
@@ -194,7 +210,8 @@ Where the details live:
 - [ ] Own Merlin scan index, **verified here against the archive's 5,042 names** (needs the
   Hendrix data, see below); then delete `ctclip.py`.
 - [ ] A5 admission step from label counts, writing one frozen condition-list file that every
-  stage reads (rule form: open question 9).
+  stage reads (rule form decided, Q9: splits unconditioned, admit a condition only if it
+  passes on every replicate's holdout; `splits.draw_replicates`' reject-the-draw rule goes).
 - [ ] `python -m rsqr_eval.check_data`.
 - [ ] Pillar-0 model code loaded from `data/checkpoints/` (no `~/.cache`).
 - [ ] STL-10 split CLI: a stamped `ptq_split.json` per replicate seed, written before training.
@@ -269,7 +286,7 @@ separate pass.
    leftovers. Then record the unit in `PORTING.md` -> "Step 3 progress" and here, and give
    the user a commit summary.
 
-**Done** = 0 failed, the same single skip, passed = the previous baseline minus the deleted
+**Done** = 0 failed, the same skips (two since unit 2), passed = the previous baseline minus the deleted
 tests (every change in the count explained), 3/3 reviews OK, the records updated, and the
 commit summary handed over.
 
@@ -377,8 +394,10 @@ commit summary handed over.
   supervisor. C6 (BatchNorm statistics) is tied to it.
 - **`fold_bn --bn-stats published`:** keep until A7 is decided, or remove now. Kept for now
   (C6/A7).
-- **The 14 open implementation questions** (METHOD "Open implementation questions"; full text
-  at the end of `PORTING.md`), decided in `METHOD.md` before the code they touch.
+- **The open implementation questions still open:** open questions 2 (STL-10 budget, data talk), 5 (QAT with an mse activation clip, QAT unit), 11 in part (`fold_bn --ckpt`, gate G3), 12 (`--bn-stats published`, with A7) and 14 (A7).
+- **From step 4 so far:** the coverage guard's cost (decide after the GPU smoke test;
+  PORTING.md "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s
+  precision (PORTING.md "Leftovers from unit 2").
 - **The record files at publish time** (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`,
   `PROVENANCE.md`, `ROADMAP.md`): keep as is, scrub the Hendrix paths, or move out.
 
@@ -410,3 +429,5 @@ commit summary handed over.
 | 2026-11-02 | Q4, Q7, Q8 decided (METHOD log). Step 4 unit 1a done (3/3 reviewers; `ActHistogram.mse` pre-clamp bug found by two reviewers and fixed; four pinning gaps closed); awaiting commit |
 | 2026-11-02 | Unit 1a handed over (commit not visible to Claude). Unit 1b done (3/3 reviewers; lazy attention observers in quantized passes, in-place GEMMs, nested guards fixed; 13 surviving mutants closed); guard cost flagged for the user; awaiting commit |
 | 2026-11-02 | Unit 1b committed. Unit 2 done (3/3 reviewers; validation check moved before the teacher pass; 10 surviving mutants closed); package-default grid and `_fp_fidelity` precision flagged for the user; awaiting commit |
+| 2026-11-02 | Unit-3 questions settled with the user: F0 (STL-10 is ablation / theory support), F2 (STL-10 descriptive), Q1, Q3, Q6, Q9, Q10, Q11 (evaluation part), Q13 (METHOD log). Records aligned and cross-checked by a consistency reviewer. |
+| 2026-11-03 | Unit 3a (Pillar-0 analysis) done after an overnight pause (3/3 reviewers, interrupted reviews re-run; role/teacher-floor fixes; 6 more surviving mutants closed); awaiting commit |

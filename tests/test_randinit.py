@@ -18,7 +18,7 @@ import torch.nn as nn
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr_eval import merge_features
-from rsqr_eval.extract import parse_random, randomize
+from rsqr_eval.extract import parse_random, plan_cells, randomize
 
 
 class _Net(nn.Module):
@@ -125,7 +125,7 @@ def test_ordinary_checkpoint_paths_are_not_mistaken_for_the_control(spec):
 
 # ── merge_features ─────────────────────────────────────────────────────────
 
-def _features(path, cells, names, seed=0):
+def _features(path, cells, names, seed=0, floors=None):
     rng = np.random.default_rng(seed)
     payload = {"names": np.array(names),
                "labels": np.zeros((len(names), 1), dtype=np.float32),
@@ -140,6 +140,8 @@ def _features(path, cells, names, seed=0):
     payload["models"] = np.array(sorted({m for m, _ in cells}))
     payload["configs"] = np.array(sorted({c for _, c in cells}))
     payload["schemes"] = np.array(["ptq_best"])
+    if floors is not None:
+        payload["floor_models"] = np.array(floors, dtype=str)
     np.savez_compressed(path, **payload)
     return path
 
@@ -174,3 +176,42 @@ def test_merge_refuses_a_duplicate_cell_unless_told_to_overwrite(tmp_path):
         merge_features.merge([str(a), str(b)])
     out = merge_features.merge([str(a), str(b)], allow_overwrite=True)
     assert np.array_equal(out["feat_teacher__fp"], np.load(b)["feat_teacher__fp"])
+
+
+def test_merge_keeps_floor_nets_flagged(tmp_path):
+    """D6: a floor net stays a floor net through a merge (the union, in order), and a file
+    without the stamp contributes none."""
+    names = [f"scan{i}" for i in range(6)]
+    a = _features(tmp_path / "a.npz", [("teacher", "fp"), ("rand_s0", "fp")], names, 0,
+                  floors=["rand_s0"])
+    b = _features(tmp_path / "b.npz", [("rand_s1", "fp")], names, 1, floors=["rand_s1"])
+    c = _features(tmp_path / "c.npz", [("s_a", "fp")], names, 2)
+    out = merge_features.merge([str(a), str(b), str(c)])
+    assert list(out["floor_models"]) == ["rand_s0", "rand_s1"]
+
+
+# ── the extract cell plan (D6) ──────────────────────────────────────────────
+
+GRID = [("fp", None, None), ("w8a8", 8, 8), ("w4a4", 4, 4)]
+
+
+def test_floor_nets_get_the_fp_cell_only():
+    model_configs, cells = plan_cells(["teacher", "s_a", "rand_s0"], ["rand_s0"], GRID,
+                                      ["ptq_best"])
+    assert [c[0] for c in model_configs["rand_s0"]] == ["fp"]
+    assert [c[0] for c in model_configs["s_a"]] == ["fp", "w8a8", "w4a4"]
+    assert [c for c in cells if c[0] == "rand_s0"] == [("rand_s0", "fp", "fp", "feat_rand_s0__fp")]
+    assert ("teacher", "w4a4", "ptq_best", "feat_teacher__w4a4__ptq_best") in cells
+    assert len(cells) == 3 + 3 + 1
+
+
+def test_a_grid_without_fp_is_refused_when_there_are_floor_nets():
+    with pytest.raises(ValueError, match="include 'fp'"):
+        plan_cells(["teacher", "rand_s0"], ["rand_s0"], GRID[1:], ["ptq_best"])
+    _, cells = plan_cells(["teacher"], [], GRID[1:], ["ptq_best"])      # no floor: fine
+    assert len(cells) == 2
+
+
+def test_a_floor_net_named_teacher_is_refused_before_any_gpu_work():
+    with pytest.raises(ValueError, match="cannot be a random-init floor net"):
+        plan_cells(["teacher"], ["teacher"], GRID, ["ptq_best"])

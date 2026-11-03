@@ -4,10 +4,11 @@
 #   bash examples/pillar0_seeds_extract.sh            # print the chain, submit nothing
 #   bash examples/pillar0_seeds_extract.sh --submit   # queue it
 #
-# One extract job per replicate, covering that replicate's teacher AND student in a single
-# pass, followed by an afterok analyze job that writes its tables. Per replicate this
-# produces the PROTOCOL.md §8.1 per-replicate endpoint: the W4A4 difference-in-differences,
-# ptq_best, refit, over the 15 primary conditions.
+# One extract job per replicate, covering that replicate's teacher, student AND the three
+# random-init floor nets (METHOD D6, fp only) in a single pass, followed by an afterok
+# analyze job that writes its tables. Per replicate this produces both METHOD D5 endpoints
+# (DiD and quantized gap) at w4a4 (primary) and w3a4 (secondary), nested AUROC for every
+# cell, signal retained above the floor, and endpoints.csv for the cross-replicate report.
 #
 # ── why one job per replicate, and never one job across replicates ──────────
 #
@@ -25,8 +26,8 @@
 # ── knobs ───────────────────────────────────────────────────────────────────
 #
 #   REPLICATES="2 3 4 5"   which to run; a replicate with no trained student is skipped
-#   CONFIGS=...            default matches the pilot's grid_all table
-#   (the random-init floor is examples/pillar0_seeds_floor.sh, a separate fp-only job)
+#   CONFIGS=...            default is the METHOD D3 grid
+#   FLOOR=0                leave out the three random-init floor nets (on by default, D6)
 #   ANALYZE=0              extract only, no endpoint job
 #
 # RESUMABLE: a replicate whose grid/features.npz exists is skipped.
@@ -39,8 +40,8 @@ R=$PWD
 D=${D:-$R/runs/pillar0_seeds}
 REPLICATES=${REPLICATES:-"1 2 3 4 5"}
 STUDENT=${STUDENT:-s_rand_lr3e-5}
-CONFIGS=${CONFIGS:-fp,w8a8,w6a6,w4a4,w2a4}
-SCHEMES=${SCHEMES:-ptq_best}
+CONFIGS=${CONFIGS:-fp,w8a8,w6a6,w4a4,w3a4,w3a3}
+FLOOR=${FLOOR:-1}
 X_GPU=${X_GPU:-a40}
 ANALYZE=${ANALYZE:-1}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
@@ -87,14 +88,18 @@ for r in $REPLICATES; do
   [ -f "$RD/T_star.pt" ] || { echo "missing $RD/T_star.pt"; exit 1; }
 
   CKPTS="--ckpt teacher=$RD/T_star.pt --ckpt $STUDENT=$RD/$STUDENT/checkpoint_best.pt"
+  # Floor nets: untrained, T*'s architecture (BatchNorm folded), extracted at fp only.
+  [ "$FLOOR" = 1 ] && for s in 0 1 2; do
+    CKPTS="$CKPTS --ckpt rand_s$s=random@$RD/T_star.pt#$s"
+  done
 
   J_X=$(submit "seedx_r$r" "" "$X_RES" \
     "python -u -m rsqr_eval.extract --model pillar0 --split $RD/ptq_split.json \
-$CKPTS --configs $CONFIGS --schemes $SCHEMES --feature-set holdout --out $RD/grid")
+$CKPTS --configs $CONFIGS --feature-set holdout --out $RD/grid")
 
   [ "$ANALYZE" = 1 ] && submit "seeda_r$r" "$J_X" "$CPU_RES" \
     "python -u -m rsqr_eval.analyze --features $RD/grid/features.npz \
---out $RD/grid/report --stats --nested-configs fp,w4a4,w2a4" >/dev/null
+--out $RD/grid/report" >/dev/null
 done
 
 if [ "$DRY" = 1 ]; then

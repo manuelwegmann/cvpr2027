@@ -1,9 +1,10 @@
 # RSQR method sheet
 
-**Draft 2, 2026-10-21 (updated later the same day).** All items are decided except A7
-(Pillar-0 preprocessing, pending the user's supervisor), the items marked
-`OPEN (data talk)`, and the 14 implementation questions listed under "Open implementation
-questions" below (from PORTING.md; each is decided here before the code it touches).
+**Draft 2, 2026-10-21; updated 2026-11-02.** All items are decided except A7 (Pillar-0
+preprocessing, pending the user's supervisor), the items marked `OPEN (data talk)`, and
+the implementation questions still open under "Open implementation questions" below
+(2, 5, 11 in part, 12, 14; the other nine were decided 2026-11-02). Each is decided here
+before the code it touches.
 Draft 1 was 2026-10-20. This sheet is the single source for every choice that changes
 *what is measured*. Code in this repo must not implement a choice that is not written here.
 A change is made here first, dated, and then in code. PROTOCOL v2 is derived from this
@@ -71,6 +72,8 @@ choice (2026-10-20).
 - **A1.** The STL-10 backbones are where the method has headroom (the archive's W4A4 DiD
   was +0.141 for ResNet18 and +0.406 for ViT, measured against the same strong PTQ).
   Pillar-0 is the medical backbone. Merlin, CT-CLIP and nnFoundation are dropped (G).
+  STL-10's role is ablation and support for theory, reported descriptively (F0, F2); the
+  pre-registered endpoints are Pillar-0's.
 - **A2.** The archive's 5,042 scans are *the Merlin scans downloaded on that machine* that
   also have a report and a label row. No code filter produces that number:
   `rsqr_eval/models/ctclip.py:32-37` hardcodes the CT-CLIP data paths, and CT-CLIP's
@@ -84,9 +87,12 @@ choice (2026-10-20).
   on the holdout, `-1` masked; the 15-condition list was frozen on the 5,042 universe
   (`rsqr_eval/labels.py:66-75`). *Decided 2026-10-21:* pre-register the rule, apply it on
   every replicate's holdout, and freeze the list from label counts alone, before any
-  feature exists. The rule's form (reject a replicate draw that starves a condition vs
-  admit only conditions that pass on every holdout) is still open: question 9 below. Re-run the `-1` label audit (`audit_labels.py`) on the full set: in the archive,
-  49.1% of atelectasis `-1` rows contained affirmative findings.
+  feature exists. **Rule form decided 2026-11-02 (question 9):** replicate splits are
+  drawn purely at random (no draw is rejected); a condition is admitted only if it passes
+  on every replicate's holdout; the admitted list is written once to a single file that
+  every stage reads. The archive instead rejected a draw that starved a frozen condition
+  (`splits.draw_replicates`). Re-run the `-1` label audit (`audit_labels.py`) on the full
+  set: in the archive, 49.1% of atelectasis `-1` rows contained affirmative findings.
 - **A7. Pillar-0 preprocessing: the official pipeline is public now (found 2026-10-21).**
   The archive reconstructed it (`rsqr_eval/models/pillar0.py:151-235`) because
   `rad-vision-engine` was unpublished. It now exists as YalaLab's **rave**
@@ -296,10 +302,12 @@ choice (2026-10-20).
     0.03 floor check compares across precisions.
   - **Decided 2026-10-21:** train in bf16; every number that is reported or gated is
     computed in fp32, including the QAT arm's step-0, validation and holdout passes.
-  - **Decided 2026-11-02 (open question 7):** two exceptions and one inclusion for
+  - **Decided 2026-11-02 (open question 7):** one exception and one inclusion for
     `rsqr.fit`. Its validation loss stays **bf16**: it only selects the checkpoint, is
     never reported, and is computed in the precision training runs in (disclosed). The
-    decomposition probe runs in **fp32**, because its values become a figure.
+    decomposition probe runs in **fp32**, because its values become a figure. Still the
+    user's call: `_fp_fidelity` (the per-epoch `val_fp_cos` in results.json, a training
+    diagnostic) runs in bf16 on CUDA.
 - **B9.** Every activation range comes from the *FP* model; there is no sequential
   calibration through already-quantized layers. All calib scans are used, with 2048-bin
   histograms.
@@ -434,8 +442,8 @@ choice (2026-10-20).
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
 | D4 | Probe: standardise + balanced logistic regression, 5×5 CV, nested C primary | `AGREED` keep 2026-10-21 | keep |
 | D5 | Two primary endpoints at W4A4: DiD, and student − teacher quantized AUROC; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21 (both required); n replicates `OPEN (data talk)` | fix |
-| D6 | Random-init floor: 3 untrained nets per replicate | `AGREED` 2026-10-21 | build into the chain |
-| D7 | Geometry arms: one pre-registered endpoint (ρ@10 at W4A4), rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21 | fix |
+| D6 | Random-init floor: 3 untrained nets per replicate (Pillar-0 only) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02 | build into the chain |
+| D7 | Geometry arms: one pre-registered endpoint (ρ@10 at W4A4; Pillar-0, STL-10 descriptive), rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21 | fix |
 | D8 | Agreement statistics, trimmed | `AGREED` 2026-10-21 | fix |
 
 - **D1.** The archive extracts three schemes:
@@ -466,6 +474,8 @@ choice (2026-10-20).
   - One cell more than before.
 - **D3b.** Pre-registration needs exactly one secondary cell. **Decided 2026-10-21: w3a4.**
   It lowers only the weights, as W2A4 did, so the archive's reading carries over.
+  *Built 2026-11-03 (step 4, unit 3a):* `extract`'s default grid is D3; `analyze
+  --secondary-config w3a4` labels that cell `secondary` in the summary and endpoints.csv.
 - **D4.**
   - `StandardScaler` → `LogisticRegression(class_weight="balanced")`, C grid 1e-7…1e4
     (12 values), 5 folds × 5 repeats with folds shared across cells
@@ -475,8 +485,9 @@ choice (2026-10-20).
   - No 1-SE rule.
   - The scaler is an invertible affine map, so it changes only the L2 prior. Measured
     effect < 0.01, no consistent sign.
-- **D5. Endpoints (decided 2026-10-21).** Two primary endpoints, both at W4A4, `ptq_best`,
-  nested AUROC, averaged over the admitted conditions (A5), per replicate:
+- **D5. Endpoints (decided 2026-10-21; Pillar-0 — STL-10 reports the same quantities
+  descriptively, F2).** Two primary endpoints, both at W4A4, `ptq_best`, nested AUROC,
+  averaged over the admitted conditions (A5), per replicate:
   1. **DiD** = (teacher FP − teacher W4A4) − (student FP − student W4A4): does the student
      *lose less*?
   2. **Quantized gap** = student W4A4 − teacher W4A4: is the quantized student *better* in
@@ -488,6 +499,13 @@ choice (2026-10-20).
   verdict is still reported separately.
   Within-replicate condition bootstrap, sign test and Wilcoxon are reported beside them.
 
+  *Built 2026-11-03 (unit 3a), per replicate:* `analyze` prints both endpoints at every
+  quantized cell, each labelled primary (w4a4) / secondary (w3a4) / descriptive, on nested
+  and swept C, and writes them to `endpoints.csv` (mean, condition-bootstrap CI, n, wins,
+  sign and Wilcoxon p) for the cross-replicate report. Nested AUROC is computed for every
+  cell by default and its condition mean is in `summary_by_cell.csv`; the statistics are on
+  by default (`--no-stats` to skip).
+
   **Absolute AUROC** is reported for every (model, cell) pair (mean ± s.d. over
   replicates). Caveat, stated with it: masking the `-1` labels leaves an easier population,
   so absolute AUROC is optimistic. The gaps between models on the same scans do not suffer
@@ -496,8 +514,17 @@ choice (2026-10-20).
   is a structured nonlinear function that a probe can use.
   - In the archive, the pilot's three random nets scored 0.657 against Pillar-0's ~0.80.
   - *Decided 2026-10-21:* `random@T_star.pt#{0,1,2}`, extracted at fp in the same job as
-    each replicate's grid, and part of the standard chain rather than an add-on. Its place
-    in the chain and the STL-10 BN treatment are still open: question 10 below.
+    each replicate's grid, and part of the standard chain rather than an add-on.
+  - *Decided 2026-11-02 (question 10):* the floor nets live in the grid's own
+    `features.npz` with a floor role, so no analysis treats them as students. Pillar-0
+    only: STL-10 has no floor and no signal retained (F0).
+  - *Built 2026-11-03 (unit 3a):* `extract --ckpt rand_sK=random@T_star.pt#K` nets get the
+    fp cell only, no calibration or policy search, and are stamped `floor_models` (carried
+    by merges); `analyze` excludes them from students and figures, marks every row's
+    `role` in probe_results.csv, lists them in conditions.json and writes
+    `signal_retained.csv` per replicate. `examples/pillar0_seeds_extract.sh` adds the
+    three floor nets to every replicate's grid job. The geometry arms and `seeds_report`
+    read them in later units.
   - "Signal retained" = 100 · (AUROC − floor) / (teacher-FP AUROC − floor), as a ratio of
     means over conditions.
 - **D7. Geometry arms** (ρ_k, PCA-truncated probes, marginals).
@@ -508,7 +535,13 @@ choice (2026-10-20).
       margin filter, while the seed report uses a *ratio of means*.
   - **Decided 2026-10-21:** the unstandardised teacher-FP basis and the ratio of means
     everywhere.
-  - **Decided 2026-10-21:** exactly one geometry endpoint is pre-registered:
+  - **Decided 2026-11-02 (question 6):** the PCA-truncated probe's 100% reference is the
+    same unstandardised probe (`probing.unscaled`) on the unprojected features. Projecting
+    onto all components is a rotation, so the curve meets it exactly at k = D and the
+    consistency check is exact. The headline D4 AUROC (standardised) is reported
+    separately and unchanged.
+  - **Decided 2026-10-21:** exactly one geometry endpoint is pre-registered (Pillar-0;
+    for STL-10 it is descriptive, F2):
     - ρ@10 at W4A4, i.e. the mean correlation with the teacher-FP coordinates over the
       teacher's top 10 principal components;
     - student minus teacher, per replicate;
@@ -519,6 +552,9 @@ choice (2026-10-20).
 - **D8.** Keep `cos_centred`, CKA, `spread`, `var_kept` and `effective_rank`
   (participation ratio). Drop the two RankMe variants, which disagree with
   `effective_rank` by orders of magnitude depending on α and only invite confusion.
+  *Decided 2026-11-02 (question 13):* also drop the raw `cos_teacher_fp` / `cos_own_fp`
+  columns, which saturate near 1 when features share a mean direction and which nothing
+  reads; the policy search (D2) keeps raw cosine internally.
 
 ---
 
@@ -590,8 +626,17 @@ choice (2026-10-20).
 
 | ID | Decision | Status | Code |
 |---|---|---|---|
-| F1 | STL-10 ResNet18 + ViT-B/16: 5 seed replicates, the full analysis set, plus decomposition tracking | `AGREED` 2026-10-21 | keep `analyze_cls`, `probe_rank_cls`, `decomp` |
-| F2 | STL-10 endpoints mirror Pillar-0's (D5, D7) in top-1 accuracy | `AGREED` 2026-10-21 | — |
+| F1 | STL-10 ResNet18 + ViT-B/16: 5 seed replicates, the full analysis set, plus decomposition tracking | `AGREED` 2026-10-21 | keep `decomp`; fix `analyze_cls` (Q3), `probe_rank_cls` (D7) |
+| F2 | STL-10 reports the same quantities as Pillar-0 (D5, D7) in top-1 accuracy, **descriptively**: mean ± s.d. over replicates, no pre-registered verdict | `AGREED` 2026-10-21; made descriptive 2026-11-02 (F0) | fix |
+
+- **F0. STL-10's role (the user, 2026-11-02).** STL-10 is used only as an ablation, or to
+  underline theoretical results that would be too expensive to replicate on Pillar-0, such
+  as the loss-decomposition tracking. Consequences decided the same day: no
+  within-replicate interval (mean ± s.d. over replicates only, open question 1) and no
+  random-init floor / signal retained (question 10). **F2 is descriptive** (confirmed by
+  the user 2026-11-02): the STL-10 quantities are reported as mean ± s.d. over replicates
+  with no pre-registered verdict, no t-interval rule and no "both required". The probes
+  follow D4 exactly (question 3).
 
 - The archive has, for STL-10:
   - the multiclass siblings `analyze_cls` / `probe_rank_cls` (top-1 accuracy instead of AUROC);
@@ -602,14 +647,22 @@ choice (2026-10-20).
   Pillar-0, in the multiclass form, plus the decomposition tracking.
   - The 8,000-image test split is the fixed holdout.
   - A replicate re-draws calib/dev/train from the 5,000 training images and the training seed.
-  - This makes "the method works where there is headroom" a claim with error bars.
-- **F2 (agreed 2026-10-21):** the STL-10 endpoints are the same as Pillar-0's, with top-1 accuracy of
-  a multinomial probe in place of AUROC:
-  - DiD and student − teacher quantized accuracy at W4A4 (both primary, both required);
-  - w3a4 (secondary);
-  - ρ@10 student − teacher at W4A4;
-  - the same t-interval rule over replicates.
-  - The random-init floor (D6) applies too.
+  - This makes "the method works where there is headroom" a descriptive claim with error
+    bars (F0).
+- **F2 (agreed 2026-10-21, made descriptive 2026-11-02):** STL-10 reports the same
+  quantities as Pillar-0, with top-1 accuracy of a multinomial probe in place of AUROC,
+  all as mean ± s.d. over replicates with no pre-registered verdict:
+  - DiD and student − teacher quantized accuracy at W4A4;
+  - the same two at w3a4;
+  - ρ@10 student − teacher at W4A4.
+  - No within-replicate interval (question 1), no random-init floor or signal retained
+    (question 10). The STL-10 PCA-truncated probes (`probe_rank_cls`) report top-1
+    accuracy against k only, with no retention (not even above chance 1/K), decided by the
+    user 2026-11-02.
+  - The probe follows D4 exactly: 5 folds × 5 repeats, 5 inner folds, nested C primary,
+    swept C descriptive (question 3). qit's gradient-trained head is removed (G).
+  - *Archive, for comparison:* `analyze_cls` used 1 repeat and 3 inner folds for its
+    logistic probe, and trained qit's head alongside it.
 - The decomposition tracking stays descriptive: one figure per backbone, from replicate 1.
   Whether to run it on all replicates is a cost question for the data talk.
   - **Decided 2026-11-02 (open question 8):** its moments are measured on the 8,000-image
@@ -637,6 +690,9 @@ choice (2026-10-20).
 | `protocol8` condition subset (was the `--figure-conditions` default; removed in R8, the default is now `protocol15`) | Retired in the archive protocol; A5 replaces the frozen lists. |
 | Frozen-basis transfer (`embed.py`, `embed_cls.py`) and t-SNE, PCA filter, probe diagnostics | Not in the paper's analysis set. |
 | Merlin, CT-CLIP, nnFoundation CNN/ViT adapters and their probes/benchmarks | A1. |
+| Automatic condition selection (`--conditions auto`, `select_conditions`, `--signal-threshold`, `--min-per-class`) | Selects on teacher FP AUROC on the test scans, which A5 (label counts only) forbids. Added 2026-11-02 (open question 11). |
+| Random-init floor, signal retained, and PCA-probe retention (above chance) for STL-10 | Not STL-10 quantities under F0; `probe_rank_cls` reports accuracy against k only. Added 2026-11-02 (open question 10). |
+| qit's gradient-trained probe head in `analyze_cls` | Existed only for comparison with qit's published STL-10 numbers, which F0 does not need; D4's logistic probe is the one convention. Added 2026-11-02 (open question 3). |
 
 ---
 
@@ -659,28 +715,34 @@ These don't change what is measured; they make sure it is measured on the right 
 Raised while planning the trims; the full text is at the end of PORTING.md. Each one is
 decided here, dated and logged, before the code it touches is changed.
 
-1. F2: the within-replicate statistic for STL-10 (D5's condition bootstrap, sign test and
-   Wilcoxon do not apply to one multiclass task).
+1. ~~F2: the within-replicate statistic for STL-10.~~ Decided 2026-11-02: none; STL-10
+   reports mean ± s.d. over replicates only (F2).
 2. F1/F2: the STL-10 training budget (epochs, early-stopping values).
-3. F2 vs D4: whether STL-10 probes mirror D4's 5×5 CV, and whether `analyze_cls`'s qit
-   gradient head is removed.
+3. ~~F2 vs D4: the STL-10 probe design.~~ Decided 2026-11-02: STL-10 probes follow D4
+   exactly (5 folds × 5 repeats, 5 inner folds, nested C primary, swept C descriptive);
+   `analyze_cls`'s qit gradient head is removed (G).
 4. ~~B4: what happens when a range excludes 0.~~ Decided 2026-11-02: ranges are widened to contain 0 (B4).
 5. E7 vs D2: QAT for a cell whose selected activation policy is mse has no observer
    definition.
-6. D7: the anchor estimator for the PCA-truncated probe under the raw basis.
+6. ~~D7: the anchor estimator.~~ Decided 2026-11-02: the same unstandardised probe on the
+   unprojected features, so k = D reproduces it exactly (D7).
 7. ~~B8 scope.~~ Decided 2026-11-02: `rsqr.fit` validation stays bf16, the decomp probe moves to fp32 (B8).
 8. ~~F1: the decomposition probe set.~~ Decided 2026-11-02: the 8000-image STL-10 holdout (F1).
-9. A5: the rule form (reject the draw vs admit per holdout), and the single frozen-list
-   file every stage reads.
-10. D6: the floor's place in the chain, and the BN treatment of a floor net for STL-10
-    ResNet18.
+9. ~~A5: the rule form.~~ Decided 2026-11-02: splits drawn purely at random; a condition
+   is admitted only if it passes on every replicate's holdout; the admitted list is written
+   once to one file every stage reads (A5).
+10. ~~D6: the floor's place and STL-10 BN.~~ Decided 2026-11-02: the floor nets are
+    extracted at fp in the grid's own extract job, with a floor role; STL-10 gets no floor
+    (signal retained is not an STL-10 quantity), so the BN question is moot (D6).
 11. Removals not yet in G. BN-live training and the weight-only mode were decided
-    2026-10-21 (now in G, unit R4). Still open: `--conditions auto` / `select_conditions`
-    / `--signal-threshold` / `--min-per-class`; `fold_bn --ckpt`; and what fold_bn gate G3
-    (`--expect-features`) takes as input once `extract --recalibrate-bn` is gone.
+    2026-10-21 (now in G, unit R4). `--conditions auto` / `select_conditions` /
+    `--signal-threshold` / `--min-per-class` decided 2026-11-02: removed (G). Still open:
+    `fold_bn --ckpt`; and what fold_bn gate G3 (`--expect-features`) takes as input once
+    `extract --recalibrate-bn` is gone.
 12. C6 vs G: `fold_bn --bn-stats published`. G no longer removes it (2026-10-21); keep or
     remove is the user's decision with C6/A7.
-13. D8: whether the raw `cos_teacher_fp` / `cos_own_fp` agreement columns are dropped.
+13. ~~D8: the raw cosine columns.~~ Decided 2026-11-02: dropped from `agreement.csv`
+    (D8); the policy search keeps raw cosine internally.
 14. A7, if the official preprocessing is adopted: no code home yet for a rave-equivalent
     pipeline.
 
@@ -735,7 +797,7 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-10-21 | E7 | Each QAT arm keeps its own best PTQ policy, differences disclosed. |
 | 2026-10-21 | D5 | Two primary endpoints (DiD; student − teacher W4A4 AUROC); absolute AUROC reported for every pair. |
 | 2026-10-21 | E8 | QAT endpoint kept: paired bootstrap, frozen_gap/qat_added, t-interval, ceiling on r1, run-length flag. |
-| 2026-10-21 | F2 | STL-10 endpoints mirror Pillar-0 in top-1 accuracy (both primaries, w3a4, rho@10, floor). |
+| 2026-10-21 | F2 | STL-10 endpoints mirror Pillar-0 in top-1 accuracy (both primaries, w3a4, rho@10, floor). (superseded 2026-11-02: descriptive, no floor) |
 | 2026-10-21 | D5 | The two primary endpoints combine as 'both required'. |
 | 2026-10-21 | B5 | Archive-behaviour note corrected: training silently used log2 P and unquantized not-ready layers; the build must refuse both. |
 | 2026-10-21 | G | BN-live training and the weight-only training mode removed. |
@@ -744,3 +806,13 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-02 | B4 (Q4) | Every activation range is widened to contain 0; z always in [0, 2^b − 1]. For P this makes lo = 0. |
 | 2026-11-02 | B8 (Q7) | `rsqr.fit` validation loss stays bf16 (selection only, disclosed); the decomposition probe runs fp32. |
 | 2026-11-02 | F1 (Q8) | The decomposition tracking measures on the 8000-image STL-10 holdout (basis still from the train rows). |
+| 2026-11-02 | F0 | STL-10's role: ablation, or support for theoretical results too expensive on Pillar-0 (e.g. the decomposition tracking). |
+| 2026-11-02 | F2 (Q1) | No within-replicate interval for STL-10; mean ± s.d. over replicates only. |
+| 2026-11-02 | D7 (Q6) | PCA-probe reference = the unstandardised probe on the unprojected features; k = D reproduces it exactly. |
+| 2026-11-02 | A5 (Q9) | Splits drawn purely at random; admit a condition only if it passes on every replicate's holdout; one admitted-list file read by every stage. |
+| 2026-11-02 | D6 (Q10) | Floor nets extracted at fp in the grid's own job with a floor role (Pillar-0); STL-10 gets no floor or signal retained. |
+| 2026-11-02 | G (Q11) | `--conditions auto`, `select_conditions`, `--signal-threshold`, `--min-per-class` removed: they select on test-scan AUROC, which A5 forbids. |
+| 2026-11-02 | D8 (Q13) | Raw `cos_teacher_fp` / `cos_own_fp` dropped from `agreement.csv`. |
+| 2026-11-02 | F2 | STL-10 reporting is descriptive: mean ± s.d. over replicates, no pre-registered verdict (follows F0). |
+| 2026-11-02 | F2 vs D4 (Q3) | STL-10 probes follow D4 exactly (5×5, 5 inner folds, nested C primary); qit's gradient head removed. |
+| 2026-11-02 | F2, D7 | STL-10 PCA-truncated probes report accuracy against k only; no retention, not even above chance. |
