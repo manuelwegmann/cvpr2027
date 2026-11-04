@@ -104,14 +104,14 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `examples/pillar0_seeds_report.sh`  (keep-trim)
 
 - **[DONE 3b]** CONFIGS default fp,w8a8,w6a6,w4a4,w2a4 -> D3 grid (fp,w8a8,w6a6,w4a4,w3a4,w3a3)
-- RANDOM_PROBE default `runs/pillar0_paper/grid_all/report/randinit_probe.csv` (the pilot's floor, not ported, made by a one-off script that was never in the repo) and the `--random-probe` pass-through: remove. D6 makes the per-replicate floor mandatory
+- **[DONE 3d]** RANDOM_PROBE default `runs/pillar0_paper/grid_all/report/randinit_probe.csv` (the pilot's floor, not ported, made by a one-off script that was never in the repo) and the `--random-probe` pass-through: remove. D6 makes the per-replicate floor mandatory
 - **[DONE 3b]** probe_rank_grid: add `--floor-models rand_s0,rand_s1,rand_s2` once the floor nets are merged into grid/features.npz (D6), so retention stops using the 0.5 chance floor
 - **[DONE 3b]** Comments: 'probe_rank_grid dominates: 2 models x 5 configs = 10 cells, against the pilot's 18' -> size for 6 configs (+ floor). 'PROTOCOL §8.3' -> v2
 - `--plot-models $STUDENT` is fine. Keep `--label Pillar-0`
 - Resources (--mem=48G --cpus-per-task=32 --time=12:00:00) and logs/paper -> Gefion CPU partition/account
-- **Reviewer, missing:** The seeds_report call never passes --secondary-config. seeds_report.py:603 defaults it to w2a4, and that cell is not in the D3 grid. Pass --secondary-config w3a4, or change the default. seeds_report.py:447 also hardcodes annotate=("w4a4","w2a4"). (D3b)
+- **[DONE 3d]** **Reviewer, missing:** The seeds_report call never passes --secondary-config. seeds_report.py:603 defaults it to w2a4, and that cell is not in the D3 grid. Pass --secondary-config w3a4, or change the default. seeds_report.py:447 also hardcodes annotate=("w4a4","w2a4"). (D3b)
 - **Reviewer, missing:** probe_rank_grid is run without --conditions, so it falls back to 'protocol15' (probe_rank_grid.py:378), the archive's frozen 15 on the 5,042 universe. Pass the A5 list frozen in step 0, or replace the default. (A5, G (protocol8/frozen lists))
-- *Depends on dropped:* runs/pillar0_paper/grid_all/report/randinit_probe.csv (pilot artifact, not ported)
+- **[DONE 3d]** *Depends on dropped:* runs/pillar0_paper/grid_all/report/randinit_probe.csv (pilot artifact, not ported)
 - **[SUPERSEDED by Q10, 2026-11-02: the floor comes from the grid's own report; --floor-dir goes]** *Depends on dropped:* seeds_report --floor-dir randinit expects files written by examples/pillar0_seeds_floor.sh (dropped), so the extract chain must now produce rN/randinit/report/probe_results.csv
 
 ## `examples/resnet18_stl10.py`  (drop)
@@ -205,8 +205,8 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/_analysis.py`  (keep-trim)
 
-- open_features: make a missing `feature_set` (and `split_id`) stamp fatal instead of a warning; remove `_UNSTAMPED_WARNED` (H: no legacy-unstamped path).
-- assert_same_partition: a missing stamp is currently skipped (`if value is None: continue`); make it fatal (H).
+- **[DONE H]** open_features: make a missing `feature_set` (and `split_id`) stamp fatal instead of a warning; remove `_UNSTAMPED_WARNED` (H: no legacy-unstamped path).
+- **[DONE H]** assert_same_partition: a missing stamp is currently skipped (`if value is None: continue`); make it fatal (H).
 - **[DONE 3a]** add_common_args: `--schemes` default 'ptq_best,ptq_naive,dynamic_minmax' -> ptq_best only (D1); `--scheme` can become fixed.
 - [Q9 decided 2026-11-02; the protocol8 half done in R8; the figure-1 duplicate goes with the A5 list file in the evaluation unit] `--conditions` default 'protocol15' and `--figure-conditions` default 'protocol8': replace both with the A5 admitted-condition list from label counts (G: protocol8; A5). Drop the second Figure 1 over the descriptive subset in write_report, the 'figure_conditions' plumbing and `_SD_NOTE` references to it, or set it equal to the full list.
 - **[DONE 3a]** **[Q11 decided 2026-11-02: remove]** Remove `--conditions auto`, `select_conditions` and `--signal-threshold`. They select on teacher FP AUROC on the test scans, which A5 ('label counts only') forbids.
@@ -256,7 +256,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `rsqr_eval/analyze_ft.py`  (keep-trim)
 
 - The arm is in the paper and pre-registered (METHOD E header). Remove the 'EXPLORATORY, not in PROTOCOL.md' label from the module docstring and the printed table header.
-- H/no legacy: `load_run` falls back to `blob['floor']` (Stage-0 file) when `auc_frozen` is absent ('runs from before that measurement existed'). Require `auc_frozen`.
+- **[DONE H]** H/no legacy: `load_run` falls back to `blob['floor']` (Stage-0 file) when `auc_frozen` is absent ('runs from before that measurement existed'). Require `auc_frozen`.
 - Docstring example `--runs runs/pillar0_ft/qat_w2a4_*` (E2: W4A4 only).
 - Arm naming: `'teacher' if 'T_star' in init` relies on the T* filename. Keep it, but it depends on fold_bn keeping that filename.
 
@@ -277,7 +277,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `rsqr_eval/decomp.py`  (keep-trim)
 
 - **[DONE 3c]** DEFAULT_CELLS = ('fp','w8a8','w6a6','w4a6','w4a4','w2a4') (line 65) becomes the D3 grid ('fp','w8a8','w6a6','w4a4','w3a4','w3a3'). The comment says it 'lines up cell-for-cell with runs/stl10/resnet18_stock/grid': reword it (see notes, it measures under the training quantizer, not ptq_best).
-- **[DEFERRED to the H unit (no legacy files), 3c]** load() legacy fallback 'Files written before the holdout option' (lines 227-228): remove, since no archive npz is ported.
+- **[DONE H]** **[DEFERRED to the H unit (no legacy files), 3c]** load() legacy fallback 'Files written before the holdout option' (lines 227-228): remove, since no archive npz is ported.
 - parse_cell's weight-only 'w4afp' form (lines 71-78) is unused by the new grid. Harmless, optional to drop.
 - Docstring paths/numbers tied to archive runs (398 val rows, runs/stl10/...): update when rerun.
 - **[DONE U2 per Q7: the probe runs in fp32]** **Reviewer, missing:** B8: every reported number is computed in fp32. decomp's measurements come from rsqr.fit._probe_context.make_forward, which runs under bf16 autocast whenever use_amp is on (rsqr/fit.py:376-410). The targets are the bf16 teacher cache (cache[ctx.probe_pos]), or on the holdout path the bf16 untrained-student forward. The decomposition figure is a reported F1 result, so either the probe forward and its teacher targets move to fp32 (a change in rsqr/fit.py _probe_context, which decomp depends on), or METHOD.md must state that B8 exempts this descriptive figure. (B8; Q7)
@@ -302,7 +302,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - **[DONE 3a]** **[Q13 decided 2026-11-02: drop them]** D8's keep-list omits the raw `cos_teacher_fp` / `cos_own_fp` columns. Decide whether they go too (strict reading of D8) or stay as context.
 - **[DONE 3a]** **[Q10 decided 2026-11-02: yes, same job, floor role; Pillar-0 only]** D6: the floor nets ('rand_sK=random@T_star.pt#K') must be extractable at fp in the same job as the grid without E2 policy search over every cell. Today every --ckpt model gets every config, and E2 runs select_policy per (model, config). Needs a per-model config restriction (new code).
 - B1b: replace or extend the printed 'quantization scope' parameter count with the coverage guard (hard error if any GEMM escapes quantization). The guard itself belongs in rsqr.ptq.
-- Optional: accept only a derived (stamped) ptq_split.json and drop `--n-calib/--n-dev/--split-seed`. Their defaults (64/128) disagree with fold_bn's (256/256), and the archive notes 'the derived file cannot be wrong' (A3, H).
+- **[not done in H, optional: base splits now need an explicit seed matching their own]** Optional: accept only a derived (stamped) ptq_split.json and drop `--n-calib/--n-dev/--split-seed`. Their defaults (64/128) disagree with fold_bn's (256/256), and the archive notes 'the derived file cannot be wrong' (A3, H).
 - `--labels` default `labels_mod.DEFAULT_LABELS` is an absolute CT-CLIP path; route it through the new data path resolver (data/README).
 - Trim docstring/comments that cite CT-CLIP / Merlin / dynamic_minmax incidents (agreement_table NaN comment, the 'l2-normed CLIP latents' note, docstring example `--model ctclip`).
 - **Reviewer, wrong:** "Always use linear: drop set_attention_prob_quantizer, keep the check that calibration carries '::p' ranges as an unconditional assert". ResNet18 has no attention, so its Calibration never holds a '::p' key (ptq.py records them only in the SDPA spy). An unconditional assert would break STL-10 ResNet18 extraction, which A1/F1 keep. The check must apply only to models with attention sites.
@@ -328,21 +328,21 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - **[DONE 1a]** C3: `observer_tails()` converts a two-sided PTQ pX into the observer's one-sided (p_low, p_high) because `EMAPercentileObserver` takes one-sided tails. When C3 changes the observer to two-sided pX semantics, rewrite or delete `observer_tails` in the same commit, or the clip is converted twice.
 - D2/E7 interplay: `observer_tails()` exits on `a_policy == 'mse'`. The D2 search can select mse activation clips (346 selected cells across the archive's grids), so a QAT cell whose selected policy is mse cannot run. See notes; this needs a METHOD decision, not a silent fix (Q5).
 - E5 (OPEN, data talk): validation is hardcoded as calib ∪ dev in `resolve(...)` (l.491). Make it configurable once E5 is decided.
-- H: `head_meta()` returns split_id '' for unstamped heads, and the check `if head_split and want_split and ...` skips when either is empty. Require both. Remove `--init pretrained`, which bypasses `assert_checkpoint_split`; its own help says it is 'not a valid arm of this comparison'.
+- **[head stamp DONE H; `--init pretrained` KEPT: pretrained weights carry no split, and head / --ptq-dir / scan sets are still checked]** H: `head_meta()` returns split_id '' for unstamped heads, and the check `if head_split and want_split and ...` skips when either is empty. Require both. Remove `--init pretrained`, which bypasses `assert_checkpoint_split`; its own help says it is 'not a valid arm of this comparison'.
 - E3 (early stopping mandatory): `--patience 0` disables early stopping and the help text advertises it. Remove it or keep it only if the user says so. The archive kept the flag at the user's call, so ask before removing it.
 - Docstring: Stage 2 is described as `--w-bits 2 --a-bits 4`, plus the W2A4 v1 history (E2 is W4A4 only), the qit references and the '835 train scans / 105 steps' comment. Text only.
 - The `hasattr(backbone, 'build_labels')` branch only serves STL-10/CIFAR backbones. The QAT arm is Pillar-0 only (E), so it is harmless; keep it or remove it.
-- **Reviewer, missing:** H: --ptq-dir (ptq_selected.json + calibration/) is never checked against --split. extract writes $OUT/ptq_split.json beside them, so finetune should refuse a ptq-dir whose ptq_split.json split_id differs from --split. Also, assert_checkpoint_split (splits.py:315-333, called at finetune l.466) only WARNS when no split file sits beside the init checkpoint. H says there is no legacy-unstamped path, so that warning must become fatal (the change is in splits.py, but finetune is the caller that depends on it). (H)
+- **[DONE H]** **Reviewer, missing:** H: --ptq-dir (ptq_selected.json + calibration/) is never checked against --split. extract writes $OUT/ptq_split.json beside them, so finetune should refuse a ptq-dir whose ptq_split.json split_id differs from --split. Also, assert_checkpoint_split (splits.py:315-333, called at finetune l.466) only WARNS when no split file sits beside the init checkpoint. H says there is no legacy-unstamped path, so that warning must become fatal (the change is in splits.py, but finetune is the caller that depends on it). (H)
 - **Reviewer, missing:** Text: docstring l.33-39 (the 40GB-card / GPU-architecture rationale), l.75 'PROTOCOL.md §3' (PROTOCOL v2 will renumber), and the l.587-588 '835 train scans' comment. Text only, but they are archive-specific claims. (A9)
 - **Reviewer, wrong:** "The `hasattr(backbone, 'build_labels')` branch only serves STL-10/CIFAR backbones ... keep it or remove it.". tests/_fixtures/tiny_backbone.py (a kept fixture) defines build_labels, and all finetune end-to-end tests go through this branch. Removing it breaks them.
-- **Reviewer, wrong:** "Remove `--init pretrained`, which bypasses assert_checkpoint_split". Defensible under H, but incomplete as listed: every finetune test uses '--init pretrained' with the tiny backbone, which has no checkpoint or split file. The trim must include building a stamped tiny checkpoint plus a ptq_split.json fixture, or the kept test suite breaks.
+- **[moot: --init pretrained kept, H]** **Reviewer, wrong:** "Remove `--init pretrained`, which bypasses assert_checkpoint_split". Defensible under H, but incomplete as listed: every finetune test uses '--init pretrained' with the tiny backbone, which has no checkpoint or split file. The trim must include building a stamped tiny checkpoint plus a ptq_split.json fixture, or the kept test suite breaks.
 
 ## `rsqr_eval/fit_head.py`  (keep-trim)
 
-- H (no legacy-unstamped path): `head_split_id` falls back to `load_ptq_split(args.split).get('split_id')` when the holdout features.npz has no `split_id`, and otherwise writes `split_id=''`. Make a missing stamp on either feature file fatal and always write a non-empty split_id into head_*.npz.
+- **[DONE H]** H (no legacy-unstamped path): `head_split_id` falls back to `load_ptq_split(args.split).get('split_id')` when the holdout features.npz has no `split_id`, and otherwise writes `split_id=''`. Make a missing stamp on either feature file fatal and always write a non-empty split_id into head_*.npz.
 - Docstring/help: example paths `runs/pillar0_paper/...`, `runs/pillar0_ft/stage0_fit`, the '2500-scan holdout / 2030-scan train pool' sizes (A3 is OPEN, data talk) and the 'W2A4' example (E2 is W4A4 only). Text only.
 - After D1 the cell keys carry only `ptq_best` (plus `fp`); `cell_config()`/`cell_model()` split on '__' and keep working, but `--cells` defaults to every cell in both files. With D6 the holdout grid also holds `rand_s{0,1,2}` cells; they drop out of the intersection because the fit-partition extract lacks them. No code change needed, but worth a test.
-- **Reviewer, missing:** H: compare the --split file's split_id with the feature files' split_id. Today args.split is used only for train_names (l.163) and as a fallback stamp (l.137-138); a --split from another replicate is caught only indirectly, if its train_names happen to overlap this holdout (l.167-169). Make a mismatch, or a missing stamp on the split, fatal. (H)
+- **[DONE H]** **Reviewer, missing:** H: compare the --split file's split_id with the feature files' split_id. Today args.split is used only for train_names (l.163) and as a fallback stamp (l.137-138); a --split from another replicate is caught only indirectly, if its train_names happen to overlap this holdout (l.167-169). Make a mismatch, or a missing stamp on the split, fatal. (H)
 
 ## `rsqr_eval/fold_bn.py`  (keep-trim)
 
@@ -353,7 +353,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - Replace the ad-hoc `--submit`/`--sbatch` handling (its own argparse plus `_slurm.submit`) with `_slurm.add_argument/handle` like every other stage, or with whatever the cluster-profile rewrite provides.
 - Docstring: delete the Merlin narrative (BN amplification, 155 layers, merlin example command); keep the G0/G1/G2 rationale.
 - `--model` loads `rsqr_eval.models.<name>` via importlib (computed name) and needs `backbone.fold_batchnorm`. Restrict it to pillar0, or document that only Pillar-0 has BN to fold (STL-10 ResNet keeps published BN, C6).
-- **Reviewer, missing:** `--split-seed` defaults to CALIB_SEED, with help text 'the default reproduces every run before seed replication existed'. fold_bn is the stage that derives each replicate's calib/dev from the base split. examples/pillar0_seeds.sh:115 has to remember to pass --split-seed $SEED. Make it required or read it from split.json's 'seed'. (C8, H)
+- **[DONE H]** **Reviewer, missing:** `--split-seed` defaults to CALIB_SEED, with help text 'the default reproduces every run before seed replication existed'. fold_bn is the stage that derives each replicate's calib/dev from the base split. examples/pillar0_seeds.sh:115 has to remember to pass --split-seed $SEED. Make it required or read it from split.json's 'seed'. (C8, H)
 - **Reviewer, missing:** G2 is not fully fatal. The code prints 'FAIL — check the conv/BN pairing' when 1-cos >= 1e-6 (line 295) but raises only when max rel diff >= 1e-2 (line 296), so a printed G2 FAIL still writes T_star.pt. METHOD C6 says G2 is fatal: make the printed FAIL criterion the one that raises, or have the user agree a single threshold. (C6)
 - *Depends on dropped:* rsqr_eval._analysis.open_features (G3 only; disappears with G3)
 - *Depends on dropped:* rsqr.ptq.collect_bn_stats and bn_modules: must SURVIVE the ptq.py trims even though extract's --recalibrate-bn (their other caller) is removed
@@ -364,7 +364,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 - Module docstring, the `EXPLORATORY` constant and the summary.txt header say 'EXPLORATORY ... not pre-registered'. METHOD E makes the arm pre-registered, so reword these and state the replication rule as the pre-registered verdict.
 - Pilot and archive-specific text: `runs/pillar0_ft/v3`, the r4 99.5 vs 99.9 example, 'user's call 2026-10-02'.
-- H: the split-provenance check is a path-substring test (`f'/{rep}/' not in split`). Replace it with a split_id comparison (finetune results.json should then record split_id). Optional hardening.
+- **[DEFERRED to the QAT-arm unit, H]** H: the split-provenance check is a path-substring test (`f'/{rep}/' not in split`). Replace it with a split_id comparison (finetune results.json should then record split_id). Optional hardening.
 
 ## `rsqr_eval/labels.py`  (keep-trim)
 
@@ -392,8 +392,8 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/merge_features.py`  (keep-trim)
 
-- Load inputs through `_analysis.open_features` instead of `np.load(p, allow_pickle=True)` (H).
-- STAMPS (`feature_set`, `split_id`) must be present on every input, and a missing one is fatal. Remove the 'files written before stamping' tolerance and the 'merged file will not carry one either' warning (H).
+- **[DONE H]** Load inputs through `_analysis.open_features` instead of `np.load(p, allow_pickle=True)` (H).
+- **[DONE H]** STAMPS (`feature_set`, `split_id`) must be present on every input, and a missing one is fatal. Remove the 'files written before stamping' tolerance and the 'merged file will not carry one either' warning (H).
 - Docstring example paths (runs/pillar0_paper/randinit) and the grid_all history comment.
 
 ## `rsqr_eval/models/__init__.py`  (keep-trim)
@@ -502,17 +502,17 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/seeds_report.py`  (keep-trim)
 
-- H: check() (line 134) and densities() (line 532) call np.load on features.npz directly. Route both through _analysis.open_features. The missing split_id case (lines 137-139) must be fatal, not a WARNING (H: no legacy-unstamped path).
-- D5: add the second primary endpoint, the quantized gap (student W4A4 - teacher W4A4, nested AUROC, mean over the admitted conditions), per replicate with mean ± s.d. and a 95% t-interval. Add the conjunctive verdict: 'replicated' only if both lower bounds are > 0. verdict_lines/endpoint_rows compute DiD only. Also report absolute AUROC for every (model, cell); the nested arm partly covers this.
-- D7: add the pre-registered geometry verdict. rho_teacher_at_10 at w4a4, student minus teacher per replicate, with a t-interval that must exclude 0. Today rho@10 appears only as mean ± s.d. labelled EXPLORATORY (lines 453-456, 706).
-- D3b: --secondary-config default 'w2a4' (line 603) becomes w3a4. Same for annotate=('w4a4','w2a4') (line 447).
-- D6: remove the provisional --random-probe / --random-label fallback (pilot floor; lines 282-296, 609-615, 661-675) and the chance-floor fig_retention_k branch (lines 513-520). The per-replicate floor is mandatory. Also, METHOD D6 extracts the 3 random nets in the SAME job as each replicate's grid, so replicate_floors (lines 252-279), which reads a separate <rN>/randinit/report/probe_results.csv, should read the floor models from the grid's own report/probe_results.csv.
-- D3: densities.cfgs_of (line 557) keeps only configs listed in figures.CONFIG_ORDER, so w3a3 (absent from that list) is SILENTLY DROPPED from the density figures. Fix figures.CONFIG_ORDER, or append unlisted configs as elsewhere.
-- A5: '15 primary conditions' is hardcoded in captions and section titles (lines 438, 443-446, 696, 702). Take the count from conditions.json.
+- **[DONE H]** **[DEFERRED to the H unit, 3d]** H: check() (line 134) and densities() (line 532) call np.load on features.npz directly. Route both through _analysis.open_features. The missing split_id case (lines 137-139) must be fatal, not a WARNING (H: no legacy-unstamped path).
+- **[DONE 3d]** D5: add the second primary endpoint, the quantized gap (student W4A4 - teacher W4A4, nested AUROC, mean over the admitted conditions), per replicate with mean ± s.d. and a 95% t-interval. Add the conjunctive verdict: 'replicated' only if both lower bounds are > 0. verdict_lines/endpoint_rows compute DiD only. Also report absolute AUROC for every (model, cell); the nested arm partly covers this.
+- **[DONE 3d]** D7: add the pre-registered geometry verdict. rho_teacher_at_10 at w4a4, student minus teacher per replicate, with a t-interval that must exclude 0. Today rho@10 appears only as mean ± s.d. labelled EXPLORATORY (lines 453-456, 706).
+- **[DONE 3d]** D3b: --secondary-config default 'w2a4' (line 603) becomes w3a4. Same for annotate=('w4a4','w2a4') (line 447).
+- **[DONE 3d]** D6: remove the provisional --random-probe / --random-label fallback (pilot floor; lines 282-296, 609-615, 661-675) and the chance-floor fig_retention_k branch (lines 513-520). The per-replicate floor is mandatory. Also, METHOD D6 extracts the 3 random nets in the SAME job as each replicate's grid, so replicate_floors (lines 252-279), which reads a separate <rN>/randinit/report/probe_results.csv, should read the floor models from the grid's own report/probe_results.csv.
+- **[DONE 3d]** D3: densities.cfgs_of (line 557) keeps only configs listed in figures.CONFIG_ORDER, so w3a3 (absent from that list) is SILENTLY DROPPED from the density figures. Fix figures.CONFIG_ORDER, or append unlisted configs as elsewhere.
+- **[DONE 3d]** A5: '15 primary conditions' is hardcoded in captions and section titles (lines 438, 443-446, 696, 702). Take the count from conditions.json.
 - Docstring/PROTOCOL § references (§7, §8.1-8.3, pillar0_seeds_floor.sh, pilot) to be renumbered for PROTOCOL v2.
-- **Reviewer, missing:** D5 says the within-replicate condition bootstrap, sign test and Wilcoxon are reported beside both primary endpoints. endpoint_rows/verdict_lines (lines 206-228, 342-370) compute only the bootstrap CI and a win count. Add stats.sign_test and stats.wilcoxon p-values per replicate, for the DiD and for the new quantized-gap endpoint. analyze's per-replicate did_line covers the DiD only, never the gap. (D5)
-- **Reviewer, missing:** Remove the --floor-dir argument (lines 605-608) and the docstring section on <rN>/randinit and examples/pillar0_seeds_floor.sh (lines 38-43). Under D6 the floor nets live in the same grid, so that directory layout no longer exists. (D6)
-- *Depends on dropped:* Lines 609-615 reference the pilot's randinit_probe.csv, an artifact made by a one-off script not in the repo (archive CLAUDE.md). The new repo removes this fallback.
+- **[DONE 3d]** **Reviewer, missing:** D5 says the within-replicate condition bootstrap, sign test and Wilcoxon are reported beside both primary endpoints. endpoint_rows/verdict_lines (lines 206-228, 342-370) compute only the bootstrap CI and a win count. Add stats.sign_test and stats.wilcoxon p-values per replicate, for the DiD and for the new quantized-gap endpoint. analyze's per-replicate did_line covers the DiD only, never the gap. (D5)
+- **[DONE 3d]** **Reviewer, missing:** Remove the --floor-dir argument (lines 605-608) and the docstring section on <rN>/randinit and examples/pillar0_seeds_floor.sh (lines 38-43). Under D6 the floor nets live in the same grid, so that directory layout no longer exists. (D6)
+- **[DONE 3d]** *Depends on dropped:* Lines 609-615 reference the pilot's randinit_probe.csv, an artifact made by a one-off script not in the repo (archive CLAUDE.md). The new repo removes this fallback.
 
 ## `rsqr_eval/spectrum.py`  (keep-trim)
 
@@ -523,13 +523,13 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/splits.py`  (keep-trim)
 
-- load_ptq_split: a file without `split_id` is accepted as legacy. Make it fatal (H).
-- assert_checkpoint_split: unknown (no training_split.json or ptq_split.json beside the checkpoint) only warns. Make it fatal (H).
+- **[DONE H]** load_ptq_split: a file without `split_id` is accepted as legacy. Make it fatal (H).
+- **[DONE H]** assert_checkpoint_split: unknown (no training_split.json or ptq_split.json beside the checkpoint) only warns. Make it fatal (H).
 - **[Q9 decided 2026-11-02: no draw is rejected; admit a condition only if it passes on every holdout; one list file]** CLI `--conditions protocol15` gate and MIN_POS/MIN_NEG=50 constants: replace with the A5 rule (threshold OPEN, data talk). Note that the archive rule REJECTS a whole draw when a frozen condition starves, while A5 reads as 'admit the conditions that pass on every replicate holdout'. PROTOCOL v2 must say which of the two applies.
 - CLI `--universe` reads names out of an existing split file ('the base split.json ... was deleted with the CT-CLIP run directories'). Feed it the new Merlin universe file from the own index (A2).
 - make_ptq_split / resolve_split defaults n_calib=64, n_dev=128 disagree with fold_bn (256/256). Make them explicit (A3, data talk).
 - Docstring/CLI example paths (runs/pillar0_paper) and the 'CT backbones' wording.
-- **Reviewer, missing:** CALIB_SEED = 20260813 is the default seed of make_ptq_split, resolve_split and (through the callers) resolve_and_persist. It is a legacy constant: the docstring says it 'reproduces every run before seed replication'. Make the calib/dev carve seed required, or take it from the base split's own 'seed' field, so a replicate cannot silently be carved with the wrong seed. tests/test_seed_replication.py:142 references splits.CALIB_SEED. (C8, H (no legacy path))
+- **[DONE H]** **Reviewer, missing:** CALIB_SEED = 20260813 is the default seed of make_ptq_split, resolve_split and (through the callers) resolve_and_persist. It is a legacy constant: the docstring says it 'reproduces every run before seed replication'. Make the calib/dev carve seed required, or take it from the base split's own 'seed' field, so a replicate cannot silently be carved with the wrong seed. tests/test_seed_replication.py:142 references splits.CALIB_SEED. (C8, H (no legacy path))
 
 ## `rsqr_eval/train.py`  (keep-trim)
 
@@ -538,7 +538,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - **[DONE U2]** Flip `--early-stopping` from opt-in (default off, line 79) to on by default, e.g. `--no-early-stopping` as an escape hatch (C5). Window and patience values follow A4/C5 (data talk).
 - **[DONE U2, in rsqr.fit]** Add precision (bf16 vs fp32 teacher pass) to `teacher_cache_key`, or have rsqr.fit add it (C7). The key today hashes checkpoint, model name and ordered names; rsqr.fit adds seed and order. Precision is in neither.
 - `--lr` default 1e-5 matches no agreed value (C2: 3e-5 for Pillar-0, 1e-4 for STL-10). Make it required or set it per backbone.
-- `--seed` default 42 ('reproduces every run made before seeds were exposed'): make the replicate seed required (C8). This is a legacy-compat default.
+- **[DONE H]** `--seed` default 42 ('reproduces every run made before seeds were exposed'): make the replicate seed required (C8). This is a legacy-compat default.
 - `--a-bits fp` (weight-only student, `a_bits=None`) only served the s_wonly controls, and E9 does not run them. Remove it: METHOD G lists the weight-only training mode since 2026-10-21 (unit R4).
 - **[DONE 3c]** `--decomp-cells` help names the old grid (w4a6, w2a4). The real default lives in decomp.DEFAULT_CELLS and should become the D3 grid (fp,w8a8,w6a6,w4a4,w3a4,w3a3).
 - Optional: make `--ckpt` required for Pillar-0 (T*, C6). Without it the pretrained backbone becomes the teacher, which the help text itself calls the defect T* removes.
@@ -574,7 +574,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - test_nested_dids_are_computed_from_the_nested_column: 'at w2a4' -> 'at w3a4' [D3b]
 - Add the D5 quantized-gap endpoint (student W4A4 - teacher W4A4) to the summary asserts once _analysis prints it [D5]; the both-required verdict is cross-replicate and is asserted in seeds_report's tests, not here
 - _payload_with_one_dead_cell + test_agreement_table_survives_a_non_finite_cell + test_agreement_table_is_unchanged_when_every_cell_is_finite: rename scheme `dynamic_minmax` -> `ptq_best` in the keys and the `df.scheme ==` filters (pure fixture label) [D1]. **Partly done in R2:** renamed to `ptq_naive`, not `ptq_best`, because the fixture already holds a live `w8a8__ptq_best` cell that the `df.scheme ==` / `!=` filters would then also match. R3 removes `ptq_naive` and must re-convert it again
-- _write_features fixture: add `feature_set='holdout'` and `split_id` stamps, because load_features goes through open_features, and an unstamped file becomes fatal [H]
+- **[DONE H]** _write_features fixture: add `feature_set='holdout'` and `split_id` stamps, because load_features goes through open_features, and an unstamped file becomes fatal [H]
 - *Depends on dropped:* rsqr_eval.analyze_wonly (module import, line 19)
 - *Depends on dropped:* rsqr_eval.labels.PROTOCOL_8 (G protocol8)
 - **[DONE R2]** *Depends on dropped:* transitively rsqr._quant via rsqr_eval.extract (function-level import of agreement_table) until extract.py is trimmed
@@ -595,7 +595,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `tests/test_bn_fold_published.py`  (keep-trim)
 
 - **ON HOLD until the user decides (C6/A7).** Delete test_fold_bn_stage_runs_end_to_end_with_published_stats (`--bn-stats published`) [was G]. C6 may revisit published statistics together with A7, so note it for possible return
-- test_fold_bn_stage_still_runs_the_recalibrated_default: drop `assert meta['bn_stats'] == 'recalibrated'` if the bn_stats field goes with the flag (ON HOLD with the flag, C6/A7). The ptq_split.json it writes is unstamped: write it with splits.write_ptq_split so it carries split_id [H, no legacy-unstamped path]
+- **[split now written stamped, H; the bn_stats part stays ON HOLD]** test_fold_bn_stage_still_runs_the_recalibrated_default: drop `assert meta['bn_stats'] == 'recalibrated'` if the bn_stats field goes with the flag (ON HOLD with the flag, C6/A7). The ptq_split.json it writes is unstamped: write it with splits.write_ptq_split so it carries split_id [H, no legacy-unstamped path]
 - Docstrings: reword 'published stats' (Merlin) wording. test_fold_published_is_exact tests generic fold algebra (stats=None = the module's own buffers) and stays
 - Optional: rename the file to test_bn_fold.py, since it no longer tests the published-stats remedy
 - *Depends on dropped:* fold_bn `--bn-stats published` branch (now kept, ON HOLD until the user decides, C6/A7)
@@ -612,7 +612,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `tests/test_finetune.py`  (keep-trim)
 
-- _write_split and _tiny_split write unstamped split JSON. Write them via splits.write_ptq_split so they carry split_id, because the legacy unstamped path goes [H]
+- **[DONE H]** _write_split and _tiny_split write unstamped split JSON. Write them via splits.write_ptq_split so they carry split_id, because the legacy unstamped path goes [H]
 - test_resume_scores_without_retraining_and_reproduces_the_run: its premise (rescore uses END-of-training observer ranges) reverses. Rescore must use the selected step's saved ranges [E6]
 - Delete or rewrite test_feature_set_fit_is_exactly_the_complement_of_the_holdout. It reads archive `runs/pillar0_paper/ptq_split.json` and hardcodes 2030+256+256+2500, so in the new repo it always skips (the one skip in the current baseline). Decided 2026-10-21: rewrite it on a synthetic split in the step-4 QAT-arm unit; sizes are A3, still open
 - test_observer_tails_reproduce_the_two_sided_percentile: keep. Update its docstring/asserts once the observer default itself becomes two-sided p99.9 (0.05% per tail); if observer_tails moves into rsqr.ptq, re-point the import [C3]
@@ -648,7 +648,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `tests/test_ft_seeds_report.py`  (keep-trim)
 
 - test_aggregates_match_planted_values: the `'EXPLORATORY' in text` assert changes once ft_seeds_report labels the arm as pre-registered (METHOD E header: in the paper, so pre-registered)
-- Optional: `split` in the results.json fixture is a bare path string; if ft_seeds_report moves to split_id stamps (H), add one
+- **[DEFERRED to the QAT-arm unit, H]** Optional: `split` in the results.json fixture is a bare path string; if ft_seeds_report moves to split_id stamps (H), add one
 
 ## `tests/test_integration.py`  (keep-trim)
 
@@ -666,7 +666,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - test_pick_cell_prefers_ptq_best_when_several_schemes_exist and test_pick_cell_refuses_an_ambiguous_choice: delete if pick_cell loses multi-scheme handling under D1; otherwise rewrite the fixture schemes as neutral names (not ptq_naive/dynamic_minmax) [D1]. **Partly done in R2:** the fixture now uses `ptq_naive`/`ptq_other`; R3 removes `ptq_naive`, so it needs re-converting, and the choice depends on whether R3 takes the optional pick_cell trim (marginals.py above)
 - **[DONE 3b]** test_consistency_configs_prefer_the_standard_three_when_present: update the expected ['w8a8','w4a4','w2a4'] to marginals.CONSISTENCY_PREF under the D3 grid (e.g. w8a8,w4a4,w3a4/w3a3) [D3]
 - test_full_precision_is_solid_and_quantized_is_dashed: w2a4/w4afp configs are only labels, so this is optional
-- _features fixture: add `feature_set='holdout'` + `split_id` stamps, because marginals.main reads through open_features and an unstamped file becomes fatal [H]
+- **[DONE H]** _features fixture: add `feature_set='holdout'` + `split_id` stamps, because marginals.main reads through open_features and an unstamped file becomes fatal [H]
 
 ## `tests/test_merlin_l2.py`  (drop)
 
@@ -729,35 +729,35 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 - Drop `embed` from the import on line 20 [G]
 - Delete _labelled_features and test_controls_land_where_their_construction_says_they_must (embed --controls) [G frozen-basis transfer]
-- _features fixture: add `feature_set` + `split_id` stamps. Once merge_features reads through open_features, unstamped inputs are fatal [H]
+- **[DONE H]** _features fixture: add `feature_set` + `split_id` stamps. Once merge_features reads through open_features, unstamped inputs are fatal [H]
 - Optional: the 'w2a4' cell in test_merge_unions_cells_and_preserves_values is only a label [D3]
 - *Depends on dropped:* rsqr_eval.embed
 - **[DONE R2]** *Depends on dropped:* transitively rsqr._quant via rsqr_eval.extract until extract.py is trimmed
 
 ## `tests/test_seed_replication.py`  (keep-trim)
 
-- test_a_legacy_checkpoint_warns_rather_than_fails: invert, so an unstamped checkpoint is fatal [H: no legacy-unstamped path]
-- test_an_unstamped_file_warns_and_still_loads: invert, so open_features on an unstamped file is fatal [H]
+- **[DONE H]** test_a_legacy_checkpoint_warns_rather_than_fails: invert, so an unstamped checkpoint is fatal [H: no legacy-unstamped path]
+- **[DONE H]** test_an_unstamped_file_warns_and_still_loads: invert, so open_features on an unstamped file is fatal [H]
 - test_an_unkeyed_cache_is_refused_by_a_keyed_run: delete the final line `_fit(tmp_path / 'c', teacher_cache_path=str(cache)) # legacy contract still honoured`, and assert that an unkeyed run also refuses [C7 keyless fallback dropped]
-- _derived/_write write unstamped derived splits (test_universe_is_recovered_from_a_derived_split, test_a_derived_split_is_used_as_is_whatever_seed_is_passed, test_the_old_silent_reuse_now_fails_loudly etc.). If resolve_split/universe_names start requiring the stamp, write them via splits.write_ptq_split [H]
+- **[DONE H]** _derived/_write write unstamped derived splits (test_universe_is_recovered_from_a_derived_split, test_a_derived_split_is_used_as_is_whatever_seed_is_passed, test_the_old_silent_reuse_now_fails_loudly etc.). If resolve_split/universe_names start requiring the stamp, write them via splits.write_ptq_split [H]
 - test_nothing_in_the_package_seeds_python_random: keep. It globs rsqr/*.py, so it still covers BitWidthSampler wherever it moves when _quant.py is dropped [C8]
 - Add a C7 precision-in-key test beside the cache tests (see new_code_needed)
 - **[DONE R2]** *Depends on dropped:* transitively rsqr._quant via rsqr.fit (BitWidthSampler) until the sampler is moved out of _quant.py
 
 ## `tests/test_seeds_report.py`  (keep-trim)
 
-- CONFIGS/NESTED/drop tables: w2a4 -> w3a4 (and add w3a3) [D3, D3b]
-- test_verdict_is_the_protocol_t_interval: rewrite for the two primary endpoints (DiD AND quantized gap student-teacher W4A4, both lower bounds > 0 = REPLICATED) plus the rho@10 geometry verdict. The '§8.3 secondary' section becomes w3a4. 'PROVISIONAL, 4 of 5' depends on n replicates (open, data talk) [D5, D3b, D7]
-- test_no_verdict_without_the_nested_auroc: w2a4 -> w3a4 [D3b]
-- test_random_floor_is_the_mean_over_nets_on_the_report_conditions and test_random_floor_refuses_missing_conditions: these test the --random-probe pilot CSV ('PILOT holdout'). No pilot exists in the new repo and D6 makes the per-replicate floor standard, so delete them, or keep only if --random-probe survives
-- test_signal_retained_is_a_ratio_of_means_against_teacher_fp: drive it from per-replicate floors (_floor) instead of --random-probe [D6]
-- test_a_floor_missing_for_one_replicate_falls_back: with the floor in the standard chain, a missing floor should be an error, not a PROVISIONAL fallback to the pilot [D6]
-- _replicate fixture: features.npz holds only split_id. Once seeds_report reads through open_features (H fix), write a valid stamped features file (names/cells/feature_set/split_id)
+- **[DONE 3d]** CONFIGS/NESTED/drop tables: w2a4 -> w3a4 (and add w3a3) [D3, D3b]
+- **[DONE 3d]** test_verdict_is_the_protocol_t_interval: rewrite for the two primary endpoints (DiD AND quantized gap student-teacher W4A4, both lower bounds > 0 = REPLICATED) plus the rho@10 geometry verdict. The '§8.3 secondary' section becomes w3a4. 'PROVISIONAL, 4 of 5' depends on n replicates (open, data talk) [D5, D3b, D7]
+- **[DONE 3d]** test_no_verdict_without_the_nested_auroc: w2a4 -> w3a4 [D3b]
+- **[DONE 3d]** test_random_floor_is_the_mean_over_nets_on_the_report_conditions and test_random_floor_refuses_missing_conditions: these test the --random-probe pilot CSV ('PILOT holdout'). No pilot exists in the new repo and D6 makes the per-replicate floor standard, so delete them, or keep only if --random-probe survives
+- **[DONE 3d]** test_signal_retained_is_a_ratio_of_means_against_teacher_fp: drive it from per-replicate floors (_floor) instead of --random-probe [D6]
+- **[DONE 3d]** test_a_floor_missing_for_one_replicate_falls_back: with the floor in the standard chain, a missing floor should be an error, not a PROVISIONAL fallback to the pilot [D6]
+- **[DONE H]** **[DEFERRED to the H unit, 3d]** _replicate fixture: features.npz holds only split_id. Once seeds_report reads through open_features (H fix), write a valid stamped features file (names/cells/feature_set/split_id)
 - _replicate spectrum_summary 'ptq_naive' filter rows: keep as a robustness fixture or drop under D1 (optional)
 - test_replicate_name: example paths runs/pillar0_seeds/... are only labels (optional)
-- **Reviewer, missing:** The _with_features fixture (used by test_density_figures_across_replicates) is a second unstamped features writer. It writes split_id only, with no feature_set and no names/labels, so it needs the same stamped-file fix as _replicate once seeds_report goes through open_features. The same test also asserts fig_marginals_density_w2a4.png and loops over w8a8/w4a4/w2a4; that loop follows marginals.CONSISTENCY_PREF and must move to the D3 grid. (H, D3)
-- **Reviewer, missing:** test_per_replicate_floor_is_used_with_the_nested_auroc also passes `--random-probe` (line 309), not only the tests listed. If --random-probe goes under D6, it must be dropped here as well. (D6)
-- *Depends on dropped:* seeds_report --random-probe pilot-floor path (pilot artifacts are not ported; D6)
+- **[DONE H]** **[D3 part DONE 3d; stamped-file part DEFERRED to the H unit]** **Reviewer, missing:** The _with_features fixture (used by test_density_figures_across_replicates) is a second unstamped features writer. It writes split_id only, with no feature_set and no names/labels, so it needs the same stamped-file fix as _replicate once seeds_report goes through open_features. The same test also asserts fig_marginals_density_w2a4.png and loops over w8a8/w4a4/w2a4; that loop follows marginals.CONSISTENCY_PREF and must move to the D3 grid. (H, D3)
+- **[DONE 3d]** **Reviewer, missing:** test_per_replicate_floor_is_used_with_the_nested_auroc also passes `--random-probe` (line 309), not only the tests listed. If --random-probe goes under D6, it must be dropped here as well. (D6)
+- **[DONE 3d]** *Depends on dropped:* seeds_report --random-probe pilot-floor path (pilot artifacts are not ported; D6)
 
 ## `tests/test_spectral.py`  (keep-trim)
 

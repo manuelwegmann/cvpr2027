@@ -51,10 +51,9 @@ def load_run(d):
         "s_quant": blob["logits_quant"], "s_fp": blob["logits_fp"],
         "auc_quant": float(blob["auc_quant"]), "auc_fp": float(blob["auc_fp"]),
         # The frozen head scored IN the run, on the run's own GPU and quantizer, is the
-        # baseline. Stage 0's number is kept only as the reproduction reference; runs from
-        # before that measurement existed fall back to it.
-        "floor": (float(blob["auc_frozen"]) if "auc_frozen" in blob.files
-                  else float(blob["floor"])),
+        # baseline. Stage 0's number is kept only as the reproduction reference; there is
+        # no fallback to it (METHOD H).
+        "floor": float(blob["auc_frozen"]),
         "stage0_floor": float(blob["floor"]),
         "stop_reason": meta.get("stop_reason"), "best_step": meta.get("best_step"),
         # How much training this arm actually received. Early stopping sets it per arm, so

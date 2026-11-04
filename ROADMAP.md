@@ -30,13 +30,12 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a (Pillar-0 analysis), 3b (geometry arms) and 3c (STL-10) done, awaiting the
-   user's commit. Next: the seeds_report unit (Pillar-0 cross-replicate report; leftovers
-   in PORTING.md under 3a/3b). Q11's fold_bn parts stay open. Pending
+   units 3a-3d committed; unit H (split stamps mandatory) done, awaiting the user's commit.
+   Next: the QAT arm, then the missing tests. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 466 passed, 2 skipped, 0 failed** (after unit 3c). The skips:
+3. **Current test baseline: 506 passed, 2 skipped, 0 failed** (after unit H). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -148,9 +147,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Step 4 unit 3a (Pillar-0 analysis) is done (2026-11-03) and awaits the user's commit.
-- Step 4 unit 3b (geometry arms) is done (2026-11-03) and awaits the user's commit, together with 3a if 3a is not yet committed.
-- Step 4 unit 3c (STL-10) is done (2026-11-03) and awaits the user's commit, together with 3a/3b if not yet committed.
+- Nothing is running. Step 4 units 3a-3d are committed. Unit H (split stamps mandatory, no legacy path) is done (2026-11-04) and awaits the user's commit.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -195,11 +192,11 @@ Where the details live:
   nested C) with qit's head removed (Q3), DiD / quantized gap at w4a4 and w3a4 and ρ@10
   written per replicate, `probe_rank_cls` reporting accuracy against k with no retention, and a cross-replicate STL-10 report as mean ± s.d. with no
   verdict, no within-replicate interval and no floor.
-- [ ] `seeds_report` (Pillar-0): the D7 pre-registered ρ@10 verdict (student - teacher at
+- [x] `seeds_report` (Pillar-0, unit 3d, 2026-11-04): the D7 pre-registered ρ@10 verdict (student - teacher at
   W4A4, 95% t-interval over replicates), the D5 quantized gap and the "both required"
   conjunctive verdict; the D6 floor read from the grid's own `probe_results.csv` (no
   `--random-probe` / `--floor-dir`).
-- [ ] H: split stamps mandatory everywhere, no legacy unstamped path (`open_features`,
+- [x] H (done 2026-11-04): split stamps mandatory everywhere, no legacy unstamped path (`open_features`,
   `splits`, `assert_checkpoint_split`, `fit_head`, `finetune`; `merge_features` and
   `seeds_report` read through `open_features`).
 - [ ] QAT arm: B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
@@ -435,3 +432,5 @@ commit summary handed over.
 | 2026-11-03 | Unit 3a (Pillar-0 analysis) done after an overnight pause (3/3 reviewers, interrupted reviews re-run; role/teacher-floor fixes; 6 more surviving mutants closed); awaiting commit |
 | 2026-11-03 | Unit 3b (geometry arms) done (3/3 reviewers; raw basis + unscaled anchor exact on every cell; floor-net retention; edge cases and a pre-existing figure crash fixed; 34 mutants, every reachable one caught); C-grid pin-rate observation recorded for the user; awaiting commit |
 | 2026-11-03 | Unit 3c (STL-10) done (3/3 reviewers; analyze_cls on D4 with qit's head removed, endpoints.csv, probe_rank_cls raw basis / accuracy only, new seeds_report_cls; duplicate-replicate and stale --figures-only holes fixed; 86 mutants, every reachable one caught); awaiting commit |
+| 2026-11-04 | Unit 3d (seeds_report) done after an overnight pause (3/3 reviewers; real producers -> report cross-checked exactly; missing-conditions.json and unknown-student holes fixed; 38 mutants, every reachable one caught); D7 one-sided reading confirmed by the user 11-04; awaiting commit |
+| 2026-11-04 | Unit H (split stamps mandatory) done (3/3 reviewers, two resumed after a usage limit; stamped inputs unchanged bit for bit; copied-policy, missing-features and seed-consistency holes closed; 58 mutants, every reachable one caught); awaiting commit |

@@ -4,10 +4,12 @@ What would make the report plausible and wrong, and is planted here:
 
   * the spread must be the SAMPLE s.d. over replicates (ddof=1) -- ddof=0 understates it by
     sqrt(n/(n-1)), 12% at n=5, silently;
-  * the §8.2 verdict must be the t-interval PROTOCOL.md fixed, checked against scipy;
+  * the verdicts must be the t-intervals METHOD fixes, checked against scipy: D5's DiD AND
+    quantized gap (both required) and D7's rho@10, on the nested estimator only;
   * the same replicate passed twice must be refused, since it halves the spread and reads
     as agreement;
-  * a missing replicate must shrink `n`, not be filled or crash.
+  * a missing replicate must shrink `n`, not be filled or crash;
+  * the floor is each replicate's own (METHOD D6), never a fallback.
 """
 
 import json
@@ -21,40 +23,62 @@ from scipy import stats
 
 from rsqr_eval import seeds_report
 
-CONFIGS = ["fp", "w8a8", "w4a4", "w2a4"]
+T_LABEL = "95% t-interval (df=3):"
+
+CONFIGS = ["fp", "w8a8", "w4a4", "w3a4", "w3a3"]
 STUDENT = "s_rand_lr3e-5"
 # Planted W4A4 DiDs, one per replicate.
 DID = {"r1": 0.010, "r2": 0.012, "r3": 0.014, "r4": 0.011}
-NESTED = ("fp", "w4a4", "w2a4")
+DROP = {"fp": 0.0, "w8a8": 0.001, "w4a4": 0.012, "w3a4": 0.030, "w3a3": 0.050}
+FLOORS = ["rand_s0", "rand_s1", "rand_s2"]
+NESTED_CONFIGS = ("w8a8", "w4a4", "w3a4", "w3a3")
 
 
-def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CONFIGS):
+def _nested_auc(model, c, did, student_fp):
+    """Condition-mean nested AUROC. The student's FP differs from the teacher's, so its
+    DiD (= did) and its quantized gap (= did + student_fp - 0.80) are different numbers."""
+    if model == "teacher":
+        return 0.80 - DROP[c]
+    return student_fp - DROP[c] + (did if c != "fp" else 0.0)
+
+
+def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CONFIGS,
+               student_fp=0.795, rho_gap=0.1, floor_models=FLOORS, nested=NESTED_CONFIGS):
     d = root / rep / "grid"
     (d / "report" / "spectrum").mkdir(parents=True)
     (d / "report" / "probe_rank_grid").mkdir(parents=True)
     (d / "report" / "marginals").mkdir(parents=True)
-    np.savez(d / "features.npz", split_id=np.array(split_id or f"sid_{rep}"))
+    np.savez(d / "features.npz", split_id=np.array(split_id or f"sid_{rep}"),
+             feature_set=np.array("holdout"))
     with open(d / "report" / "conditions.json", "w") as fh:
-        json.dump({"selected": list(conditions)}, fh)
+        json.dump({"selected": list(conditions), "floor_models": list(floor_models)}, fh)
+    i = int(rep[1:]) if rep[1:].isdigit() else 0
+    floor = 0.65 + 0.01 * i                 # per replicate, so a shared floor is detectable
 
-    rows = []
+    rows, sig = [], []
     for m in ("teacher", STUDENT):
+        a_fp = _nested_auc(m, "fp", did, student_fp)
         for c in configs:
-            drop = {"fp": np.nan, "w8a8": 0.001, "w4a4": 0.012, "w2a4": 0.030}[c]
-            if m == STUDENT and c != "fp":
-                drop = drop - did
-            rows.append({"model": m, "config": c, "auc": 0.85, "auc_primary": 0.80 - (
-                0 if np.isnan(drop) else drop), "auc_sd": 0.002, "drop_from_own_fp": drop,
-                "did": (did if (m == STUDENT and c != "fp") else np.nan),
-                "fidelity_cos": 1.0})
+            a = _nested_auc(m, c, did, student_fp)
+            rows.append({"model": m, "config": c, "auc": a + 0.02,
+                         # swept sits above nested by a config-dependent amount, so a
+                         # drop taken from the wrong column is a different number
+                         "auc_primary": a + 0.017 + 0.002 * CONFIGS.index(c),
+                         "auc_nested": a, "auc_sd": 0.002,
+                         "drop_from_own_fp": (a_fp - a) if c != "fp" else np.nan,
+                         "did": np.nan, "fidelity_cos": 1.0})
+            sig.append({"model": m, "config": c,
+                        "signal_retained": 100 * (a - floor) / (0.80 - floor),
+                        "estimator": "auc_nested", "floor": floor, "teacher_fp": 0.80})
     pd.DataFrame(rows).to_csv(d / "report" / "summary_by_cell.csv", index=False)
-    _probe_results(d, did, conditions, configs)
+    pd.DataFrame(sig).to_csv(d / "report" / "signal_retained.csv", index=False)
+    _endpoints(d, did, student_fp, [c for c in configs if c in nested])
 
     ss, sp, pg, mg = [], [], [], []
     for m in ("teacher", STUDENT):
         for c in configs:
             scheme = "fp" if c == "fp" else "ptq_best"
-            rho = 1.0 if (m, c) == ("teacher", "fp") else 0.9 + did
+            rho = (1.0 if c == "fp" else 0.8) if m == "teacher" else 0.8 + rho_gap + did
             ss.append({"model": m, "config": c, "scheme": scheme,
                        "rho_teacher_at_10": rho, "rho_own_at_10": rho})
             # a row under another scheme that must be filtered out
@@ -72,29 +96,27 @@ def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CON
     pd.DataFrame(pg).to_csv(d / "report/probe_rank_grid/probe_rank_grid_mean.csv",
                             index=False)
     pd.DataFrame(mg).to_csv(d / "report/marginals/marginals_summary.csv", index=False)
-    # the unprojected teacher-FP anchor `pc_signal` divides by
-    pd.DataFrame([{"condition": c, "model": "teacher", "config": "fp", "scheme": "fp",
-                   "probe": "raw", "k": 1152, "auc": 0.80} for c in conditions]).to_csv(
-        d / "report/probe_rank_grid/probe_rank_grid.csv", index=False)
     return str(d)
 
 
-def _probe_results(d, did, conditions, configs, nested=NESTED):
-    """Per-condition table. Nested DiD per condition is did -/+ 0.002 (mean `did`); the
-    swept one is did + 0.001 + the same spread, so a report reading the wrong column is
-    off by 0.001. Swept AUROCs sit 0.017 above nested, as measured on r1."""
+def _endpoints(d, did, student_fp, nested):
+    """analyze's endpoints.csv: nested DiD = did and gap = did + student_fp - 0.80 at every
+    quantized cell; the swept values sit 0.001 above, so a report reading the wrong
+    estimator is off by 0.001."""
     rows = []
-    for i, cond in enumerate(conditions):
-        dc = did + (0.002 if i % 2 else -0.002)
-        for m in ("teacher", STUDENT):
-            for c in configs:
-                drop = {"fp": 0.0, "w8a8": 0.001, "w4a4": 0.012, "w2a4": 0.030}[c]
-                nest = 0.80 - drop + (dc if (m == STUDENT and c != "fp") else 0.0)
-                swept = nest + 0.017 + (0.001 if (m == STUDENT and c != "fp") else 0.0)
-                rows.append({"condition": cond, "model": m, "config": c,
-                             "scheme": "fp" if c == "fp" else "ptq_best", "auc": swept,
-                             "auc_nested": nest if c in nested else np.nan})
-    pd.DataFrame(rows).to_csv(d / "report" / "probe_results.csv", index=False)
+    for c in [c for c in CONFIGS if c != "fp"]:
+        for est in ("nested", "swept"):
+            if est == "nested" and c not in nested:
+                continue
+            for ep, v in (("did", did), ("gap", did + student_fp - 0.80)):
+                v += 0.001 if est == "swept" else 0.0
+                rows.append({"student": STUDENT, "config": c,
+                             "role": {"w4a4": "primary", "w3a4": "secondary"}.get(
+                                 c, "descriptive"),
+                             "estimator": est, "endpoint": ep, "mean": v,
+                             "ci_lo": v - 0.002, "ci_hi": v + 0.002, "n": 2, "wins": 2,
+                             "sign_p": 0.5, "wilcoxon_p": 0.5})
+    pd.DataFrame(rows).to_csv(Path(d) / "report" / "endpoints.csv", index=False)
 
 
 def _run(tmp_path, dirs, *extra):
@@ -104,51 +126,120 @@ def _run(tmp_path, dirs, *extra):
     return out, pd.read_csv(out / "seeds_summary.csv")
 
 
-def _dirs(tmp_path, reps=DID):
-    return [_replicate(tmp_path, r, v) for r, v in reps.items()]
+def _dirs(tmp_path, reps=DID, **kw):
+    return [_replicate(tmp_path, r, v, **kw) for r, v in reps.items()]
 
 
 def test_mean_and_sample_sd_over_replicates(tmp_path):
     out, agg = _run(tmp_path, _dirs(tmp_path))
-    row = agg[(agg.metric == "did") & (agg.config == "w4a4")].iloc[0]
     v = np.array(list(DID.values()))
+    row = agg[(agg.metric == "did_nested") & (agg.config == "w4a4")].iloc[0]
     assert row["mean"] == pytest.approx(v.mean())
     assert row["sd"] == pytest.approx(v.std(ddof=1))
     assert row["n"] == len(v)
+    gap = agg[(agg.metric == "gap_nested") & (agg.config == "w4a4")].iloc[0]
+    assert gap["mean"] == pytest.approx(v.mean() - 0.005)
+    swept = agg[(agg.metric == "did") & (agg.config == "w4a4")].iloc[0]
+    assert swept["mean"] == pytest.approx(v.mean() + 0.001)
+    drop = agg[(agg.metric == "drop_from_own_fp_nested") & (agg.model == STUDENT)
+               & (agg.config == "w4a4")].iloc[0]
+    assert drop["mean"] == pytest.approx(0.012 - v.mean())
     # an unfiltered scheme_b row would drag this to ~-4
     rho = agg[(agg.metric == "rho_teacher_at_10") & (agg.model == STUDENT)
               & (agg.config == "w4a4")].iloc[0]
     assert rho["mean"] == pytest.approx(0.9 + v.mean())
 
 
-def test_verdict_is_the_protocol_t_interval(tmp_path):
-    out, _ = _run(tmp_path, _dirs(tmp_path))
-    v = np.array(list(DID.values()))
+def _interval(v):
+    v = np.asarray(v)
     half = stats.t.ppf(0.975, len(v) - 1) * v.std(ddof=1) / np.sqrt(len(v))
+    return f"[{v.mean() - half:+.4f}, {v.mean() + half:+.4f}]"
+
+
+def _section(text, head):
+    return text.split(head)[1].split("\n===")[0]
+
+
+def test_both_primary_endpoints_and_their_conjunction(tmp_path):
+    """METHOD D5: DiD AND gap at w4a4, each with its t-interval and lower-bound call, then
+    'both required'. Each replicate's own endpoints.csv row is quoted, swept beside."""
+    out, _ = _run(tmp_path, _dirs(tmp_path))
     text = (out / "summary.txt").read_text()
-    assert f"[{v.mean() - half:+.4f}, {v.mean() + half:+.4f}]" in text
-    assert "REPLICATED" in text and "NOT REPLICATED" not in text
-    assert "PROVISIONAL, 4 of 5" in text
-    # each replicate's own condition-bootstrap CI is quoted beside it, from NESTED AUROC,
-    # with the swept DiD (off by +0.001 in the fixture) shown for reference only
-    assert "r1  DiD +0.0100   condition-bootstrap 95% CI [+0.0080, +0.0120]" in text
-    assert "(swept C: +0.0110)" in text
-    w2 = text.split("§8.3 secondary")[1]
-    assert "r1  DiD +0.0100" in w2 and "no verdict" not in w2
+    prim = _section(text, "METHOD D5 primary endpoints at w4a4")
+    v = np.array(list(DID.values()))
+    assert f"DiD {T_LABEL} {_interval(v)}" in prim
+    assert f"GAP {T_LABEL} {_interval(v - 0.005)}" in prim
+    assert ("r1  DiD +0.0100   condition-bootstrap 95% CI [+0.0080, +0.0120]   wins 2/2   "
+            "sign p=0.5   Wilcoxon p=0.5   (swept C: +0.0110)") in prim
+    assert "DiD: lower bound > 0: yes" in prim and "GAP: lower bound > 0: no" not in prim
+    assert ("both required (DiD AND gap lower bounds > 0): REPLICATED  -- PROVISIONAL, "
+            "4 of 5 replicates") in prim
+
+
+def test_the_conjunction_fails_when_only_the_did_replicates(tmp_path):
+    """A student whose FP sits 0.02 above the teacher's loses less (DiD > 0) but is not
+    better quantized (gap = did - 0.02 < 0): both required means NOT REPLICATED."""
+    out, _ = _run(tmp_path, _dirs(tmp_path, student_fp=0.78))
+    prim = _section((out / "summary.txt").read_text(), "METHOD D5 primary endpoints")
+    assert "DiD: lower bound > 0: yes" in prim and "GAP: lower bound > 0: no" in prim
+    assert "both required (DiD AND gap lower bounds > 0): NOT REPLICATED" in prim
+
+
+def test_the_rho_verdict_is_a_t_interval_that_must_exclude_zero(tmp_path):
+    out, agg = _run(tmp_path, _dirs(tmp_path))
+    v = 0.1 + np.array(list(DID.values()))
+    r = agg[(agg.metric == "rho_diff_at_10") & (agg.config == "w4a4")].iloc[0]
+    assert (r["mean"], r["sd"]) == pytest.approx((v.mean(), v.std(ddof=1)))
+    rho = _section((out / "summary.txt").read_text(), "METHOD D7 geometry endpoint")
+    assert f"rho@10 diff {T_LABEL} {_interval(v)}" in rho
+    assert "interval excludes 0: REPLICATED (student above teacher)" in rho
+
+
+def test_a_rho_interval_below_zero_is_not_called_replicated(tmp_path):
+    out, _ = _run(tmp_path, _dirs(tmp_path, rho_gap=-0.2))
+    rho = _section((out / "summary.txt").read_text(), "METHOD D7 geometry endpoint")
+    assert "EXCLUDES 0 WITH THE STUDENT BELOW THE TEACHER" in rho
+    assert "REPLICATED (student above" not in rho
+
+
+def test_a_verdict_is_called_on_the_lower_bound_not_the_mean(tmp_path):
+    """gap = rho diff = did - 0.0115 per replicate: mean +0.00025 > 0, lower bound < 0. A
+    rule read off the mean would call both replicated."""
+    out, agg = _run(tmp_path, _dirs(tmp_path, student_fp=0.7885, rho_gap=-0.0115))
+    text = (out / "summary.txt").read_text()
+    assert _row_mean(agg, "gap_nested") > 0 and _row_mean(agg, "rho_diff_at_10") > 0
+    prim = _section(text, "METHOD D5 primary endpoints")
+    assert "GAP: lower bound > 0: no" in prim
+    assert "both required (DiD AND gap lower bounds > 0): NOT REPLICATED" in prim
+    assert "interval excludes 0: NOT REPLICATED" in _section(text, "METHOD D7 geometry endpoint")
+
+
+def _row_mean(agg, metric, config="w4a4"):
+    return float(agg[(agg.metric == metric) & (agg.config == config)].iloc[0]["mean"])
+
+
+def test_the_planned_number_of_replicates_is_not_provisional(tmp_path):
+    out, _ = _run(tmp_path, _dirs(tmp_path, dict(DID, r5=0.013)))
+    text = (out / "summary.txt").read_text()
+    assert "PROVISIONAL" not in text
+    assert "both required (DiD AND gap lower bounds > 0): REPLICATED\n" in text
+
+
+def test_the_secondary_cell_is_w3a4_and_carries_no_decision_rule(tmp_path):
+    out, _ = _run(tmp_path, _dirs(tmp_path))
+    sec = _section((out / "summary.txt").read_text(), "D3b secondary cell w3a4")
+    assert "r1  DiD +0.0100" in sec and "GAP" in sec and T_LABEL in sec
+    assert "REPLICATED" not in sec and "lower bound" not in sec
 
 
 def test_no_verdict_without_the_nested_auroc(tmp_path):
-    """The verdict is defined on nested AUROC (PROTOCOL §7). A replicate analysed before
-    --nested-configs included w2a4 has none there: say so, never fall back to swept."""
-    dirs = _dirs(tmp_path)
-    for d, (rep, v) in zip(dirs, DID.items()):
-        _probe_results(Path(d), v, ("a", "b"), CONFIGS, nested=("fp", "w4a4"))
+    """The verdicts are defined on nested AUROC (METHOD D4). A replicate whose
+    endpoints.csv has no nested row at w3a4 says so, never falls back to swept."""
+    dirs = _dirs(tmp_path, nested=("w8a8", "w4a4"))
     out, agg = _run(tmp_path, dirs)
-    w2 = (out / "summary.txt").read_text().split("§8.3 secondary")[1]
-    assert "no verdict" in w2
-    nested = agg[agg.metric == "did_nested"]
-    assert set(nested.config) == {"w4a4"}
-    assert nested["mean"].iloc[0] == pytest.approx(np.mean(list(DID.values())))
+    sec = _section((out / "summary.txt").read_text(), "D3b secondary cell w3a4")
+    assert "no nested estimate" in sec and "r1  DiD" not in sec
+    assert set(agg[agg.metric == "did_nested"].config) == {"w8a8", "w4a4"}
 
 
 def test_the_t_interval_helper_matches_scipy():
@@ -189,18 +280,30 @@ def test_a_missing_replicate_or_arm_shrinks_n(tmp_path):
     assert "r1: marginals" in (out / "summary.txt").read_text()
 
 
+def test_the_same_directory_twice_is_refused(tmp_path):
+    """Keyed by replicate, split_ids cannot see a directory passed twice; it would count
+    once in some arms and twice in others, with a false s.d. of 0."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    with pytest.raises(SystemExit, match="more than once"):
+        _run(tmp_path, dirs + [dirs[0]])
+
+
 def test_all_figures_are_written(tmp_path):
     out, _ = _run(tmp_path, _dirs(tmp_path))
-    for f in ("fig_auroc", "fig_drop", "fig_rho10", "fig_rho10_own", "fig_rho_k",
-              "fig_pc_auroc_k", "fig_retention_k", "fig_marginals_shift", "fig_marginals_sd_ratio"):
+    for f in ("fig_auroc", "fig_signal_retained", "fig_drop", "fig_rho10", "fig_rho10_own",
+              "fig_rho_k", "fig_pc_auroc_k", "fig_pc_signal_retained_k",
+              "fig_marginals_shift", "fig_marginals_sd_ratio"):
         assert (out / f"{f}.png").exists(), f
+    assert not (out / "fig_retention_k.png").exists()          # the chance-floor version
 
 
 def test_a_single_run_draws_without_spread(tmp_path):
     out, agg = _run(tmp_path, _dirs(tmp_path, {"r1": 0.01}))
     assert agg.sd.isna().all()
     assert (out / "fig_rho_k.png").exists()
-    assert "REPLICATED" not in (out / "summary.txt").read_text()
+    text = (out / "summary.txt").read_text()
+    assert "REPLICATED" not in text
+    assert "no verdict (fewer than 2 replicates)" in _section(text, "METHOD D7 geometry endpoint")
 
 
 def test_replicate_name():
@@ -209,33 +312,13 @@ def test_replicate_name():
     assert seeds_report.replicate_name("runs/other/report_x") == "report_x"
 
 
-def test_random_floor_is_the_mean_over_nets_on_the_report_conditions(tmp_path):
-    rp = tmp_path / "rand.csv"
-    pd.DataFrame({"condition": ["a", "b", "zzz"] * 2,
-                  "model": ["rand_s0"] * 3 + ["rand_s1"] * 3, "config": "fp",
-                  "auc": [0.60, 0.70, 0.99, 0.64, 0.66, 0.99]}).to_csv(rp, index=False)
-    m, sd, n = seeds_report.random_floor(str(rp), ["a", "b"])
-    assert (m, n) == (pytest.approx(0.65), 2)          # "zzz" is not a report condition
-    assert sd == pytest.approx(np.std([0.65, 0.65], ddof=1))
-    out, _ = _run(tmp_path, _dirs(tmp_path), "--random-probe", str(rp))
-    text = (out / "summary.txt").read_text()
-    assert "PILOT holdout" in text and "AUROC 0.6500" in text
-
-
-def test_random_floor_refuses_missing_conditions(tmp_path):
-    rp = tmp_path / "rand.csv"
-    pd.DataFrame({"condition": ["a"], "model": ["rand_s0"], "auc": [0.6]}).to_csv(
-        rp, index=False)
-    with pytest.raises(SystemExit, match="lacks conditions"):
-        seeds_report.random_floor(str(rp), ["a", "b"])
-
-
 def _with_features(d, seed, hot=(3, 1, 5)):
     """Overwrite a replicate's features.npz with real cells; variance planted in `hot`."""
     rng = np.random.default_rng(seed)
-    payload, cells = {"split_id": np.array(f"sid{seed}")}, []
+    payload, cells = {"split_id": np.array(f"sid{seed}"),
+                      "feature_set": np.array("holdout")}, []
     for m in ("teacher", STUDENT):
-        for c in ("fp", "w8a8", "w4a4", "w2a4"):
+        for c in CONFIGS:
             key = f"feat_{m}__{c}" + ("" if c == "fp" else "__ptq_best")
             X = rng.standard_normal((300, 8))
             for r, h in enumerate(hot):
@@ -251,80 +334,140 @@ def test_density_figures_across_replicates(tmp_path):
     for i, d in enumerate(dirs):
         _with_features(d, i)
     out, _ = _run(tmp_path, dirs, "--n-dims", "3")
-    for c in ("w8a8", "w4a4", "w2a4"):
+    for c in ("w8a8", "w4a4", "w3a4", "w3a3"):
         assert (out / f"fig_marginals_density_{c}.png").exists()
     assert (out / f"fig_marginals_density_consistency_{STUDENT}.png").exists()
     text = (out / "summary.txt").read_text()
     assert "[3, 1, 5]" in text and "identical as a set" in text
 
 
-def _rand_csv(tmp_path):
-    rp = tmp_path / "rand.csv"
-    pd.DataFrame({"condition": ["a", "b"] * 2, "model": ["r0", "r0", "r1", "r1"],
-                  "auc": [0.60, 0.70, 0.60, 0.70]}).to_csv(rp, index=False)   # floor 0.65
-    return str(rp)
-
-
-def test_signal_retained_is_a_ratio_of_means_against_teacher_fp(tmp_path):
-    """teacher fp 0.80, floor 0.65: teacher w4a4 (0.788) retains 100*0.138/0.15 = 92.0;
-    a student's FP sits at 100 by construction only because the fixture gives it the
-    teacher's FP AUROC -- its denominator is the TEACHER's, not its own."""
-    out, agg = _run(tmp_path, _dirs(tmp_path), "--random-probe", _rand_csv(tmp_path))
+def test_signal_retained_is_each_replicates_own_against_its_floor_nets(tmp_path):
+    """METHOD D6: read from each replicate's signal_retained.csv (nested AUROC, its own floor
+    nets). Fixture floor r_i = 0.65 + 0.01 i, teacher fp 0.80: teacher w4a4 (0.788)
+    retains 100 * (0.138 - 0.01 i) / (0.15 - 0.01 i)."""
+    out, agg = _run(tmp_path, _dirs(tmp_path))
     sr = agg[agg.metric == "signal_retained"].set_index(["model", "config"])
-    assert sr.loc[("teacher", "fp"), "mean"] == pytest.approx(100.0)
-    assert sr.loc[("teacher", "w4a4"), "mean"] == pytest.approx(92.0)
-    v = 100 * (0.80 - 0.012 + np.array(list(DID.values())) - 0.65) / 0.15
-    assert sr.loc[(STUDENT, "w4a4"), "mean"] == pytest.approx(v.mean())
-    assert sr.loc[(STUDENT, "w4a4"), "sd"] == pytest.approx(v.std(ddof=1))
-    pc = agg[agg.metric == "pc_signal_retained"]
-    assert pc["mean"].to_numpy() == pytest.approx(100.0)       # auc_mean 0.80 == anchor
-    assert 1152 in set(pc.k)                                   # kept in the table ...
-    assert (out / "fig_signal_retained.png").exists()
-    assert (out / "fig_pc_signal_retained_k.png").exists()
-    assert not (out / "fig_retention_k.png").exists()          # chance version replaced
-    assert "Signal retained" in (out / "summary.txt").read_text()
-
-
-def _floor(d, rep_i, nested=0.65, swept=0.70, conditions=("a", "b")):
-    """`<replicate>/randinit/report/probe_results.csv` beside `<replicate>/grid`: three
-    nets whose per-condition AUROCs average to `nested` / `swept` (+ a per-replicate
-    offset, so a floor shared across replicates would be detected)."""
-    rd = Path(d).parent / "randinit" / "report"
-    rd.mkdir(parents=True)
-    off = 0.01 * rep_i
-    pd.DataFrame([{"condition": c, "model": f"rand_s{k}", "config": "fp", "scheme": "fp",
-                   "auc": swept + off + (0.02 if k == 0 else -0.01),
-                   "auc_nested": nested + off + (0.02 if k == 0 else -0.01)}
-                  for c in conditions for k in range(3)]).to_csv(
-        rd / "probe_results.csv", index=False)
-
-
-def test_per_replicate_floor_is_used_with_the_nested_auroc(tmp_path):
-    """PROTOCOL §8.3: each replicate's own floor, on nested AUROC. Fixture: teacher nested
-    fp 0.80, w4a4 0.788; floor r_i = 0.65 + 0.01 i (nested), so teacher w4a4 retains
-    100 * (0.138 - 0.01 i) / (0.15 - 0.01 i)."""
-    dirs = _dirs(tmp_path)
-    for i, d in enumerate(dirs):
-        _floor(d, i)
-    out, agg = _run(tmp_path, dirs, "--random-probe", _rand_csv(tmp_path))
-    sr = agg[agg.metric == "signal_retained"].set_index(["model", "config"])
-    i = np.arange(len(dirs))
+    i = np.arange(1, len(DID) + 1)
     v = 100 * (0.138 - 0.01 * i) / (0.15 - 0.01 * i)
     assert sr.loc[("teacher", "w4a4"), "mean"] == pytest.approx(v.mean())
     assert sr.loc[("teacher", "w4a4"), "sd"] == pytest.approx(v.std(ddof=1))
+    assert sr.loc[("teacher", "fp"), "mean"] == pytest.approx(100.0)
+    pc = agg[agg.metric == "pc_signal_retained"]
+    assert pc["mean"].iloc[0] == pytest.approx(100 * (0.9 + np.mean(list(DID.values()))))
+    assert 1152 in set(pc.k)                                   # kept in the table
     text = (out / "summary.txt").read_text()
-    assert "PROVISIONAL" not in text.split("=== random-init floor ===")[1].split("===")[0]
-    assert "r1: nested 0.6500  swept 0.7000  (3 nets)" in text
+    floor = _section(text, "random-init floor (METHOD D6, per replicate)")
+    for i, rep in enumerate(DID, start=1):
+        assert (f"{rep}: {0.65 + 0.01 * i:.4f} (auc_nested), floor nets rand_s0, rand_s1, "
+                f"rand_s2") in floor
+    assert "PROVISIONAL" not in floor and "chance" not in text
 
 
-def test_a_floor_missing_for_one_replicate_falls_back(tmp_path):
-    dirs = _dirs(tmp_path)
-    _floor(dirs[0], 0)
-    out, _ = _run(tmp_path, dirs, "--random-probe", _rand_csv(tmp_path))
-    floor = (out / "summary.txt").read_text().split("=== random-init floor ===")[1]
-    assert "PROVISIONAL" in floor and "SWEPT" in floor
+def test_a_replicate_without_floor_nets_is_refused(tmp_path):
+    """The floor is part of the standard chain (METHOD D6): no pilot or chance fallback."""
+    dirs = _dirs(tmp_path, {"r1": 0.01})
+    dirs += _dirs(tmp_path, {"r2": 0.02}, floor_models=[])
+    with pytest.raises(SystemExit, match="without floor nets"):
+        _run(tmp_path, dirs)
+
+
+def test_signal_retained_on_mixed_estimators_is_refused(tmp_path):
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    f = Path(dirs[1]) / "report" / "signal_retained.csv"
+    pd.read_csv(f).assign(estimator="auc").to_csv(f, index=False)
+    with pytest.raises(SystemExit, match="mixes estimators"):
+        _run(tmp_path, dirs)
+
+
+def test_captions_and_titles_take_the_condition_count_from_the_replicates(tmp_path):
+    out, _ = _run(tmp_path, _dirs(tmp_path, conditions=("a", "b", "c")))
+    text = (out / "summary.txt").read_text()
+    assert "Probe AUROC, 3 conditions, NESTED C" in text and "15 primary" not in text
 
 
 def test_log_axis_is_still_available(tmp_path):
     out, _ = _run(tmp_path, _dirs(tmp_path), "--pca-xscale", "log")
     assert (out / "fig_rho_k.png").exists()
+
+
+@pytest.fixture
+def drawn(monkeypatch):
+    """Every series_lines call, by file name, without rendering."""
+    from rsqr_eval import figures
+    seen = {}
+    monkeypatch.setattr(figures, "series_lines",
+                        lambda pivot, **kw: seen.__setitem__(os.path.basename(kw["path"]),
+                                                             kw))
+    return seen
+
+
+def test_the_auroc_figure_draws_the_nested_floor_and_annotates_the_endpoint_cells(
+        tmp_path, drawn):
+    _run(tmp_path, _dirs(tmp_path))
+    floors = 0.65 + 0.01 * np.arange(1, len(DID) + 1)
+    assert drawn["fig_auroc.png"]["hline"] == pytest.approx(floors.mean())
+    assert drawn["fig_signal_retained.png"]["annotate"] == ("w4a4", "w3a4")
+
+
+def test_signal_retained_on_swept_auroc_is_labelled_and_draws_no_floor_line(tmp_path, drawn):
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    for d in dirs:
+        f = Path(d) / "report" / "signal_retained.csv"
+        pd.read_csv(f).assign(estimator="auc").to_csv(f, index=False)
+    out, _ = _run(tmp_path, dirs)
+    assert drawn["fig_auroc.png"]["hline"] is None
+    assert "SWEPT" in drawn["fig_signal_retained.png"]["caption"]
+    assert "on SWEPT AUROC" in (out / "summary.txt").read_text()
+
+
+def test_a_replicate_without_conditions_json_is_refused(tmp_path):
+    """Without it neither its condition set nor its floor nets can be checked."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    os.remove(os.path.join(dirs[1], "report", "conditions.json"))
+    with pytest.raises(SystemExit, match="no .*conditions.json"):
+        _run(tmp_path, dirs)
+
+
+def test_a_student_absent_from_the_replicates_is_refused(tmp_path):
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    with pytest.raises(SystemExit, match="check --teacher / --student"):
+        seeds_report.main(["--replicates", *dirs, "--student", "s_typo",
+                           "--out", str(tmp_path / "out")])
+
+
+def test_a_repeated_endpoints_row_is_refused_by_name(tmp_path):
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    f = Path(dirs[1]) / "report" / "endpoints.csv"
+    e = pd.read_csv(f)
+    pd.concat([e, e.iloc[:1]]).to_csv(f, index=False)
+    with pytest.raises(SystemExit, match=r"repeats rows in replicate\(s\) \['r2'\]"):
+        _run(tmp_path, dirs)
+
+
+def test_an_unstamped_features_file_is_refused(tmp_path):
+    """METHOD H: the replicate check reads features.npz through open_features."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    np.savez(os.path.join(dirs[1], "features.npz"), split_id=np.array("sid_r2"))
+    with pytest.raises(SystemExit, match="no feature_set stamp"):
+        _run(tmp_path, dirs)
+
+
+@pytest.mark.parametrize("payload, match", [
+    ({"split_id": "sid_r2"}, "no feature_set stamp"),
+    ({"feature_set": "holdout"}, "no split_id stamp"),
+    ({"split_id": "sid_r2", "feature_set": "fit"}, "cross-validates")])
+def test_the_replicate_check_alone_refuses_a_bad_features_file(tmp_path, payload, match):
+    """With --no-densities the replicate check is the only reader of features.npz."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    np.savez(os.path.join(dirs[1], "features.npz"),
+             **{k: np.array(v) for k, v in payload.items()})
+    with pytest.raises(SystemExit, match=match):
+        _run(tmp_path, dirs, "--no-densities")
+
+
+def test_a_replicate_without_features_npz_is_refused(tmp_path):
+    """Its split_id is what makes it a distinct replicate (METHOD H)."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    os.remove(os.path.join(dirs[1], "features.npz"))
+    with pytest.raises(SystemExit, match="no features.npz"):
+        _run(tmp_path, dirs, "--no-densities")

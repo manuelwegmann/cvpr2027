@@ -139,14 +139,46 @@ def test_a_tampered_split_file_is_refused(tmp_path):
 
 def test_a_derived_split_is_used_as_is_whatever_seed_is_passed(tmp_path):
     d = _derived(NAMES[:100], NAMES[100:110], NAMES[110:130], NAMES[130:])
-    path = _write(tmp_path / "p.json", d)
-    for seed in (1, 2, splits.CALIB_SEED):
+    path = str(tmp_path / "p.json")
+    splits.write_ptq_split(d, path)
+    for seed in (1, 2, None):
         got = splits.resolve_split(path, n_calib=64, n_dev=64, seed=seed)
         assert splits.split_fingerprint(got) == splits.split_fingerprint(d)
 
 
-def test_a_base_split_is_derived_with_the_seed_given(tmp_path):
+def test_a_base_split_needs_an_explicit_seed(tmp_path):
+    """METHOD C8 / H: there is no default carve seed, so another replicate's calib/dev
+    cannot be reproduced by omission."""
     path = _write(tmp_path / "s.json", splits.make_base_split(NAMES, 200, seed=1))
+    with pytest.raises(SystemExit, match="replicate seed"):
+        splits.resolve_split(path, 20, 20)
+    assert not hasattr(splits, "CALIB_SEED")
+
+
+def test_a_base_split_is_carved_with_its_own_seed(tmp_path):
+    """METHOD C8: one replicate seed draws the holdout and carves calib/dev."""
+    path = _write(tmp_path / "s.json", splits.make_base_split(NAMES, 200, seed=5))
+    splits.resolve_split(path, 20, 20, seed=5)
+    with pytest.raises(SystemExit, match="drawn with seed 5"):
+        splits.resolve_split(path, 20, 20, seed=99)
+
+
+def test_an_unstamped_derived_split_is_refused(tmp_path):
+    d = _derived(NAMES[:100], NAMES[100:110], NAMES[110:130], NAMES[130:])
+    with pytest.raises(SystemExit, match="no split_id"):
+        splits.load_ptq_split(_write(tmp_path / "p.json", d))
+
+
+def _unseeded_base(tmp_path):
+    """A base split that records no seed (STL-10's fixed test holdout), so any carve seed
+    is allowed and different seeds can be compared on one holdout."""
+    base = splits.make_base_split(NAMES, 200, seed=1)
+    base.pop("seed")
+    return _write(tmp_path / "s.json", base)
+
+
+def test_a_base_split_is_derived_with_the_seed_given(tmp_path):
+    path = _unseeded_base(tmp_path)
     a = splits.resolve_split(path, 20, 20, seed=1)
     b = splits.resolve_split(path, 20, 20, seed=2)
     assert a["holdout_names"] == b["holdout_names"]
@@ -158,7 +190,7 @@ def test_a_base_split_is_derived_with_the_seed_given(tmp_path):
 def test_the_old_silent_reuse_now_fails_loudly(tmp_path):
     """The bug this replaces: an out dir already holding one partition, re-entered with a
     --split that resolves to another, used to keep the old one and say nothing."""
-    base = _write(tmp_path / "s.json", splits.make_base_split(NAMES, 200, seed=1))
+    base = _unseeded_base(tmp_path)
     out = tmp_path / "run"
     splits.resolve_and_persist(base, str(out), 20, 20, 1, tag="t")
     splits.resolve_and_persist(base, str(out), 20, 20, 1, tag="t")      # same: fine
@@ -196,10 +228,11 @@ def test_teacher_is_checked_through_the_ptq_split_beside_it(tmp_path):
         splits.assert_checkpoint_split(ckpt, r2, tag="t")
 
 
-def test_a_legacy_checkpoint_warns_rather_than_fails(tmp_path, capsys):
+def test_an_unverifiable_checkpoint_is_refused(tmp_path):
+    """METHOD H: a checkpoint with no split file beside it is treated like a mismatch."""
     d = _derived(NAMES[:100], NAMES[100:110], NAMES[110:130], NAMES[130:])
-    splits.assert_checkpoint_split(str(tmp_path / "old" / "ckpt.pt"), d, tag="t")
-    assert "cannot verify" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="cannot be verified"):
+        splits.assert_checkpoint_split(str(tmp_path / "old" / "ckpt.pt"), d, tag="t")
 
 
 # ── features.npz stamps ─────────────────────────────────────────────────────
@@ -222,9 +255,22 @@ def test_a_fit_file_is_refused_where_the_holdout_is_expected(tmp_path):
     _analysis.open_features(_npz(tmp_path / "h.npz", "holdout", "x"))
 
 
-def test_an_unstamped_file_warns_and_still_loads(tmp_path, capsys):
-    _analysis.open_features(_npz(tmp_path / "legacy.npz"))
-    assert "no 'feature_set' stamp" in capsys.readouterr().out
+@pytest.mark.parametrize("feature_set, split_id, missing", [
+    (None, None, "feature_set / split_id"), (None, "x", "feature_set"),
+    ("holdout", None, "split_id")])
+def test_an_unstamped_file_is_refused(tmp_path, feature_set, split_id, missing):
+    """METHOD H: either stamp missing is fatal, whatever partition is expected."""
+    path = _npz(tmp_path / "f.npz", feature_set, split_id)
+    for expect in ("holdout", None):
+        with pytest.raises(SystemExit, match=f"no {missing} stamp"):
+            _analysis.open_features(path, expect=expect)
+
+
+def test_combining_files_needs_both_stamps(tmp_path):
+    a = _npz(tmp_path / "a.npz", "holdout", "split_A")
+    with pytest.raises(SystemExit, match="no 'split_id' stamp"):
+        _analysis.assert_same_partition([(a, np.load(a)),
+                                         ("b", {"feature_set": "holdout"})])
 
 
 def test_files_from_different_partitions_cannot_be_combined(tmp_path):
@@ -244,6 +290,41 @@ def test_merge_carries_the_stamps_and_refuses_a_mismatch(tmp_path):
     assert str(merged["feature_set"]) == "holdout" and str(merged["split_id"]) == "split_A"
     with pytest.raises(SystemExit, match="partitions do not"):
         merge_features.merge([a, c])
+
+
+def test_same_partition_refuses_when_every_file_is_unstamped(tmp_path):
+    a = _npz(tmp_path / "a.npz", "holdout", None)
+    b = _npz(tmp_path / "b.npz", "holdout", None, cell="s|fp|fp|feat_s__fp")
+    with pytest.raises(SystemExit, match="no 'split_id' stamp"):
+        _analysis.assert_same_partition([(a, np.load(a)), (b, np.load(b))])
+
+
+def test_an_empty_split_id_counts_as_missing(tmp_path):
+    with pytest.raises(SystemExit, match="no split_id stamp"):
+        _analysis.open_features(_npz(tmp_path / "f.npz", "holdout", ""))
+
+
+def test_a_training_split_without_an_id_is_refused(tmp_path):
+    d = _derived(NAMES[:100], NAMES[100:110], NAMES[110:130], NAMES[130:])
+    sdir = tmp_path / "s"
+    sdir.mkdir()
+    (sdir / splits.TRAINING_SPLIT).write_text(json.dumps({"seed": 1}))
+    with pytest.raises(SystemExit, match="carries no split_id"):
+        splits.assert_checkpoint_split(str(sdir / "checkpoint_best.pt"), d, tag="t")
+
+
+def test_merge_accepts_two_fit_files_and_keeps_the_stamp(tmp_path):
+    """merge takes any partition, as long as every input carries the same stamps."""
+    a = _npz(tmp_path / "a.npz", "fit", "S")
+    b = _npz(tmp_path / "b.npz", "fit", "S", cell="s|fp|fp|feat_s__fp")
+    assert str(merge_features.merge([a, b])["feature_set"]) == "fit"
+
+
+def test_merge_refuses_an_unstamped_input(tmp_path):
+    a = _npz(tmp_path / "a.npz", "holdout", "split_A")
+    b = _npz(tmp_path / "b.npz", "holdout", None, cell="s|fp|fp|feat_s__fp")
+    with pytest.raises(SystemExit, match="no split_id stamp"):
+        merge_features.merge([a, b])
 
 
 # ── seeding: data reproducible, bit-width draw not ──────────────────────────

@@ -259,7 +259,8 @@ def test_the_stage_probes_every_config_draws_every_student_and_skips_floor_nets(
              "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape)}
     d = payload(cells, onehot)
     d.update(names=np.array([f"s{i}" for i in range(len(onehot))]),
-             floor_models=np.array(["rand_s0"]), feature_set=np.array("holdout"))
+             floor_models=np.array(["rand_s0"]), feature_set=np.array("holdout"),
+             split_id=np.array("test_split"))
     np.savez(tmp_path / "features.npz", **d)
     out = tmp_path / "rep"
     from rsqr_eval import probe_rank_cls

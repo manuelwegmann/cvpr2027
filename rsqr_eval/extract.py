@@ -43,7 +43,7 @@ from rsqr._provenance import provenance                                    # noq
 from rsqr.ptq import (Calibration, QuantSpec, calibrate_many,             # noqa: E402
                       parse_bits, quantized_forward, select_policy)
 from rsqr_eval import _slurm, labels as labels_mod, models   # noqa: E402
-from rsqr_eval.splits import (CALIB_SEED, assert_checkpoint_split,  # noqa: E402
+from rsqr_eval.splits import (assert_checkpoint_split,  # noqa: E402
                               resolve_and_persist, split_fingerprint)
 
 # METHOD D3: w3a4 and w3a3 sit just below the training range [4, 8].
@@ -318,10 +318,11 @@ def main():
     ap.add_argument("--schemes", default=DEFAULT_SCHEMES)
     ap.add_argument("--n-calib", type=int, default=64)
     ap.add_argument("--n-dev", type=int, default=128)
-    ap.add_argument("--split-seed", type=int, default=CALIB_SEED,
+    ap.add_argument("--split-seed", type=int, default=None,
                     help="seed for carving calib/dev out of a BASE split's fit pool; must "
-                         "match the one the models were built under. Ignored when --split "
-                         "is already a derived ptq_split.json, which is the safe form.")
+                         "match the one the models were built under, and is required with "
+                         "a base split (no default, METHOD C8). Ignored when --split is "
+                         "already a derived ptq_split.json, which is the safe form.")
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--max-scans", type=int, default=-1, help="cap test scans (smoke runs)")
     ap.add_argument("--feature-set", default="holdout",
@@ -366,8 +367,18 @@ def main():
     # `--split` takes either a base split.json or the ptq_split.json a replicate was
     # trained under. The second form is the one to prefer: re-deriving calib/dev here with
     # a seed that does not match the student's puts the PTQ policy on scans it trained on.
+    # A calibration or a selected policy already in --out is reused below. It can be
+    # trusted only if the split it was made under is there too, and resolve_and_persist
+    # then checks that split against --split (METHOD H).
+    had_split = os.path.exists(os.path.join(args.out, "ptq_split.json"))
     ptq_split = resolve_and_persist(args.split, args.out, args.n_calib, args.n_dev,
                                     args.split_seed, tag="extract")
+    reusable = [p for p in (os.path.join(args.out, "calibration"),
+                            os.path.join(args.out, "ptq_selected.json")) if os.path.exists(p)]
+    if reusable and not had_split:
+        sys.exit(f"[extract] {args.out} holds {[os.path.basename(p) for p in reusable]} "
+                 f"but no ptq_split.json: the split they were selected under cannot be "
+                 f"verified against --split (METHOD H). Copy the ptq_split.json with them.")
     split_id = split_fingerprint(ptq_split)
     print(f"[extract] split: test={len(ptq_split['holdout_names'])} "
           f"calib={len(ptq_split['calib_names'])} dev={len(ptq_split['dev_names'])} "

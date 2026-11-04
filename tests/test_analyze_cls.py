@@ -203,7 +203,7 @@ def test_the_stage_writes_d4_defaults_and_the_f2_endpoints(tmp_path, monkeypatch
              "s1|w3a4|ptq_best|feat_s1__w3a4__ptq_best": noise(0.3)}
     np.savez(tmp_path / "features.npz",
              **payload(cells, onehot, names=np.array([f"i{i}" for i in range(len(X))]),
-                       feature_set=np.array("holdout")))
+                       feature_set=np.array("holdout"), split_id=np.array("test_split")))
     out = tmp_path / "report"
     seen = {}
 
@@ -243,7 +243,8 @@ def test_a_missing_endpoint_config_is_warned_about(tmp_path, monkeypatch, capsys
              "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best": X,
              "s1|fp|fp|feat_s1__fp": X, "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X}
     np.savez(tmp_path / "features.npz",
-             **payload(cells, onehot, feature_set=np.array("holdout")))
+             **payload(cells, onehot, feature_set=np.array("holdout"),
+                       split_id=np.array("test_split")))
     canned = pd.DataFrame([dict(model=m, config=c, scheme="x", acc_nested=0.5,
                                 acc_nested_sd=0.0, acc=0.5, acc_sd=0.0, best_C=1.0)
                            for m in ("teacher", "s1") for c in ("fp", "w4a4")])

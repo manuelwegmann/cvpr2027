@@ -14,13 +14,15 @@ asserted here, on every run, rather than trusted.
 
 ## Why `resolve_split` exists
 
-`extract` and `fold_bn` used to re-derive calib/dev from a base split with the *default*
-`CALIB_SEED`, no matter which partition the model in front of them had been trained under.
+`extract` and `fold_bn` used to re-derive calib/dev from a base split with a *default*
+seed (the archive's `CALIB_SEED`), no matter which partition the model in front of them
+had been trained under.
 Point them at a replicate's base split and they silently reproduce a different replicate's
 calib/dev — and nothing raises, because the re-derived split is internally consistent, just
 not the one the student saw. `resolve_split` accepts either kind of file and only derives
 when handed a base one, which makes the written `ptq_split.json` the single source of truth
-for a replicate.
+for a replicate. There is no default carve seed any more (METHOD C8, H): deriving from a
+base split needs the replicate seed passed explicitly.
 
 ## Why `split_fingerprint` exists
 
@@ -46,8 +48,6 @@ import sys
 from typing import Dict, List, Sequence
 
 import numpy as np
-
-CALIB_SEED = 20260813
 
 # Keys of a derived split, in the order the fingerprint consumes them.
 _SPLIT_KEYS = ("holdout_names", "calib_names", "dev_names", "train_names")
@@ -130,8 +130,8 @@ def universe_names(split_json: str) -> List[str]:
     return names
 
 
-def make_ptq_split(split_json: str, n_calib: int = 64, n_dev: int = 128,
-                   seed: int = CALIB_SEED) -> Dict[str, object]:
+def make_ptq_split(split_json: str, n_calib: int, n_dev: int,
+                   seed: int) -> Dict[str, object]:
     """Split the fit pool into calib / dev / train, by scan name.
 
     Selection is by name, never by re-deriving a permutation over dataset indices: the
@@ -168,17 +168,26 @@ def make_ptq_split(split_json: str, n_calib: int = 64, n_dev: int = 128,
     return split
 
 
-def resolve_split(path: str, n_calib: int = 64, n_dev: int = 128,
-                  seed: int = CALIB_SEED) -> Dict[str, object]:
+def resolve_split(path: str, n_calib: int, n_dev: int,
+                  seed=None) -> Dict[str, object]:
     """Return the derived split `path` describes: load it, or derive it from a base split.
 
     A derived file is returned **unchanged**, and `n_calib` / `n_dev` / `seed` are ignored
     — it already fixes the partition, and silently re-deriving over it is exactly the bug
-    this function exists to remove. Only a base split is divided, using `seed`.
+    this function exists to remove. Only a base split is divided, using `seed`, which must
+    then be given: a default would silently carve another replicate's calib/dev.
     """
     with open(path) as fh:
         blob = json.load(fh)
     if is_base_split(blob):
+        if seed is None:
+            raise SystemExit(f"{path} is a base split: deriving calib/dev from it needs the "
+                             f"replicate seed (--split-seed); there is no default")
+        # The replicate seed drew the holdout and carves calib/dev (METHOD C8). A base
+        # split that records its seed must be carved with that same seed.
+        if blob.get("seed") is not None and int(blob["seed"]) != int(seed):
+            raise SystemExit(f"{path} was drawn with seed {blob['seed']} but --split-seed "
+                             f"is {seed}: one replicate seed drives the whole split")
         return make_ptq_split(path, n_calib, n_dev, seed)
     return load_ptq_split(path)
 
@@ -239,20 +248,22 @@ def load_ptq_split(path: str) -> Dict[str, object]:
 
     A `split_id` that disagrees with the names beneath it means the file was edited after
     it was written, so anything already stamped with the old id — features, heads,
-    finetunes — no longer describes this partition. Legacy files predate the stamp and are
-    accepted without one.
+    finetunes — no longer describes this partition. A file without a `split_id` is refused
+    (METHOD H: there is no unstamped path).
     """
     with open(path) as fh:
         split = json.load(fh)
     assert_disjoint(split)
     stamped = split.get("split_id")
-    if stamped is not None:
-        actual = split_fingerprint(split)
-        if stamped != actual:
-            raise AssertionError(
-                f"{path} carries split_id {stamped} but its scan lists fingerprint to "
-                f"{actual} — the file was modified after it was written, and artifacts "
-                f"stamped {stamped} do not describe this partition")
+    if stamped is None:
+        raise SystemExit(f"{path} carries no split_id (METHOD H: there is no unstamped "
+                         f"path); write derived splits with splits.write_ptq_split")
+    actual = split_fingerprint(split)
+    if stamped != actual:
+        raise AssertionError(
+            f"{path} carries split_id {stamped} but its scan lists fingerprint to "
+            f"{actual} — the file was modified after it was written, and artifacts "
+            f"stamped {stamped} do not describe this partition")
     return split
 
 
@@ -305,7 +316,10 @@ def checkpoint_split_id(ckpt_path: str):
     student = os.path.join(d, TRAINING_SPLIT)
     if os.path.exists(student):
         with open(student) as fh:
-            return json.load(fh)["split_id"]
+            blob = json.load(fh)
+        if not blob.get("split_id"):
+            raise SystemExit(f"{student} carries no split_id (METHOD H)")
+        return blob["split_id"]
     teacher = os.path.join(d, "ptq_split.json")
     if os.path.exists(teacher):
         return split_fingerprint(load_ptq_split(teacher))
@@ -315,15 +329,17 @@ def checkpoint_split_id(ckpt_path: str):
 def assert_checkpoint_split(ckpt_path: str, split: Dict[str, object], *, tag: str) -> None:
     """Refuse a checkpoint built under a different partition than `split`.
 
-    Unknown (no file beside it) warns, which keeps the pre-replication artifacts usable;
-    known and different is fatal.
+    Unknown (no file beside it) is fatal too (METHOD H): an unverifiable checkpoint is
+    treated like a mismatched one.
     """
     have = checkpoint_split_id(ckpt_path)
     want = split_fingerprint(split)
     if have is None:
-        print(f"[{tag}] WARNING {ckpt_path} has no {TRAINING_SPLIT} or ptq_split.json "
-              f"beside it; cannot verify it was built under split {want}.")
-    elif have != want:
+        raise SystemExit(
+            f"[{tag}] {ckpt_path} has no {TRAINING_SPLIT} or ptq_split.json beside it, so "
+            f"the split it was built under cannot be verified against {want} (METHOD H: "
+            f"there is no unstamped path).")
+    if have != want:
         raise SystemExit(
             f"[{tag}] {ckpt_path} was built under split {have}, but this stage runs split "
             f"{want}. Its training or calibration scans are not this split's, so they can "

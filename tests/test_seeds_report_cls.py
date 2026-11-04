@@ -21,7 +21,7 @@ def write_replicate(root, rep, *, did, rho_t, rho_s, split_id, marginals=True,
     d = root / rep / "grid"
     (d / "report" / "spectrum").mkdir(parents=True)
     (d / "report" / "probe_rank_cls").mkdir(parents=True)
-    np.savez(d / "features.npz", split_id=np.array(split_id))
+    np.savez(d / "features.npz", split_id=np.array(split_id), feature_set=np.array("holdout"))
     acc = {"teacher": {"fp": 0.90, "w4a4": 0.70, "w3a4": 0.60},
            "s_rand": {"fp": 0.89, "w4a4": 0.70 + did, "w3a4": 0.65}}
     rows = [dict(model=m, config=c, scheme="fp" if c == "fp" else "ptq_best",

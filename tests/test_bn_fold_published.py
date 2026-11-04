@@ -11,6 +11,7 @@ import torch
 import torch.nn as nn
 
 from rsqr.ptq import collect_bn_stats, fold_batchnorm
+from rsqr_eval import splits
 from rsqr_eval.extract import _spread
 
 
@@ -240,10 +241,10 @@ def test_fold_bn_stage_runs_end_to_end_with_published_stats(tmp_path, monkeypatc
     out = tmp_path / "T"
     out.mkdir()
     names = [f"scan{i:03d}" for i in range(12)]
-    (out / "ptq_split.json").write_text(json.dumps({
+    splits.write_ptq_split({
         "source_split": "synthetic", "seed": 0, "n_dataset": 12,
         "holdout_names": names[:4], "calib_names": names[4:8],
-        "dev_names": names[8:10], "train_names": names[10:]}))
+        "dev_names": names[8:10], "train_names": names[10:]}, str(out / "ptq_split.json"))
 
     monkeypatch.setattr(sys, "argv", [
         "fold_bn", "--model", "smoke_bn", "--split", str(out / "ptq_split.json"),
@@ -311,10 +312,10 @@ def test_fold_bn_stage_still_runs_the_recalibrated_default(tmp_path, monkeypatch
     out = tmp_path / "T"
     out.mkdir()
     names = [f"scan{i:03d}" for i in range(12)]
-    (out / "ptq_split.json").write_text(json.dumps({
+    splits.write_ptq_split({
         "source_split": "synthetic", "seed": 0, "n_dataset": 12,
         "holdout_names": names[:4], "calib_names": names[4:8],
-        "dev_names": names[8:10], "train_names": names[10:]}))
+        "dev_names": names[8:10], "train_names": names[10:]}, str(out / "ptq_split.json"))
 
     monkeypatch.setattr(sys, "argv", [
         "fold_bn", "--model", "smoke_bn2", "--split", str(out / "ptq_split.json"),

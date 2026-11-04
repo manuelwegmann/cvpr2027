@@ -22,7 +22,7 @@ import torch.nn as nn
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from rsqr_eval import finetune, fit_head, probing
+from rsqr_eval import finetune, fit_head, probing, splits
 
 
 def _separable(n=400, d=32, seed=0, sep=1.2):
@@ -216,6 +216,7 @@ def _write_run(d, arm_init, config, y, s, floor=0.7):
              logits_quant=s, logits_fp=s,
              auc_quant=np.float64(probing.auc(y, s)),
              auc_fp=np.float64(probing.auc(y, s)), floor=np.float64(floor),
+             auc_frozen=np.float64(floor),
              config=np.array(config), init=np.array(arm_init),
              condition=np.array("renal_cyst"))
     return d
@@ -307,11 +308,12 @@ def _write_features(path, names, X_by_cell, y, cond="renal_cyst", n_conds=3,
 
 
 def _write_split(path, train, calib, dev, holdout):
-    import json as _json
-    path.write_text(_json.dumps({"source_split": "synthetic", "seed": 0, "n_dataset": 0,
-                                 "holdout_names": holdout, "calib_names": calib,
-                                 "dev_names": dev, "train_names": train}))
-    return path
+    """A stamped derived split (METHOD H); returns `(path, split_id)`."""
+    split = {"source_split": "synthetic", "seed": 0, "n_dataset": 0,
+             "holdout_names": holdout, "calib_names": calib, "dev_names": dev,
+             "train_names": train}
+    splits.write_ptq_split(split, str(path))
+    return path, splits.split_fingerprint(split)
 
 
 def test_fit_head_end_to_end(tmp_path):
@@ -320,15 +322,15 @@ def test_fit_head_end_to_end(tmp_path):
     X, y = _separable(n=700, d=24, seed=3)
     fit_names = [f"F{i:04d}" for i in range(400)]
     ho_names = [f"H{i:04d}" for i in range(300)]
-    split = _write_split(tmp_path / "split.json", fit_names, [], [], ho_names)
+    split, sid = _write_split(tmp_path / "split.json", fit_names, [], [], ho_names)
 
     _write_features(tmp_path / "fit.npz", fit_names,
                     {"teacher__fp": X[:400],
-                     "teacher__w2a4__ptq_best": X[:400] + 0.3}, y[:400])
+                     "teacher__w2a4__ptq_best": X[:400] + 0.3}, y[:400], split_id=sid)
     _write_features(tmp_path / "ho.npz", ho_names,
                     {"teacher__fp": X[400:],
                      "teacher__w2a4__ptq_best": X[400:] + 0.3}, y[400:],
-                    feature_set="holdout")
+                    feature_set="holdout", split_id=sid)
 
     sys.argv = ["fit_head", "--split", str(split),
                 "--fit-features", str(tmp_path / "fit.npz"),
@@ -357,10 +359,11 @@ def test_fit_head_fits_on_train_names_only(tmp_path):
     train = [f"T{i:04d}" for i in range(200)]
     val = [f"V{i:04d}" for i in range(100)]
     ho = [f"H{i:04d}" for i in range(300)]
-    split = _write_split(tmp_path / "split.json", train, val[:50], val[50:], ho)
-    _write_features(tmp_path / "fit.npz", train + val, {"teacher__fp": X[:300]}, y[:300])
+    split, sid = _write_split(tmp_path / "split.json", train, val[:50], val[50:], ho)
+    _write_features(tmp_path / "fit.npz", train + val, {"teacher__fp": X[:300]}, y[:300],
+                    split_id=sid)
     _write_features(tmp_path / "ho.npz", ho, {"teacher__fp": X[300:]}, y[300:],
-                    feature_set="holdout")
+                    feature_set="holdout", split_id=sid)
     sys.argv = ["fit_head", "--split", str(split),
                 "--fit-features", str(tmp_path / "fit.npz"),
                 "--holdout-features", str(tmp_path / "ho.npz"),
@@ -375,10 +378,10 @@ def test_fit_head_refuses_overlapping_partitions(tmp_path):
     """A floor measured partly in-sample is not a floor. Fail rather than warn."""
     X, y = _separable(n=200, d=8, seed=4)
     shared = [f"S{i:04d}" for i in range(200)]
-    split = _write_split(tmp_path / "split.json", shared, [], [], shared)
-    _write_features(tmp_path / "fit.npz", shared, {"teacher__fp": X}, y)
+    split, sid = _write_split(tmp_path / "split.json", shared, [], [], shared)
+    _write_features(tmp_path / "fit.npz", shared, {"teacher__fp": X}, y, split_id=sid)
     _write_features(tmp_path / "ho.npz", shared, {"teacher__fp": X}, y,
-                    feature_set="holdout")
+                    feature_set="holdout", split_id=sid)
     sys.argv = ["fit_head", "--split", str(split),
                 "--fit-features", str(tmp_path / "fit.npz"),
                 "--holdout-features", str(tmp_path / "ho.npz"),
@@ -510,7 +513,7 @@ def _tiny_split(tmp_path, tb):
              "holdout_names": names[:HO], "calib_names": names[HO:CAL],
              "dev_names": names[CAL:DEV], "train_names": names[DEV:]}
     p = tmp_path / "ptq_split.json"
-    p.write_text(__import__("json").dumps(split))
+    splits.write_ptq_split(split, str(p))
     return p, names
 
 
@@ -530,6 +533,9 @@ def _tiny_stage0(tmp_path, tb, names, config, w_policy="mse", a_percentile=99.9,
     y = tb.build_labels(names)[0][:, 0].astype(int)
     ptq_dir = tmp_path / "ptq"
     (ptq_dir / "calibration").mkdir(parents=True, exist_ok=True)
+    # Stage 0 runs under the split _tiny_split wrote; extract leaves it beside the policy.
+    split = splits.load_ptq_split(str(tmp_path / "ptq_split.json"))
+    splits.write_ptq_split(split, str(ptq_dir / "ptq_split.json"))
 
     spec = None
     if config != "fp":
@@ -557,7 +563,8 @@ def _tiny_stage0(tmp_path, tb, names, config, w_policy="mse", a_percentile=99.9,
     cell = "teacher__fp" if config == "fp" else f"teacher__{config}__ptq_best"
     path = tmp_path / f"head_teacher_{config}.npz"
     np.savez(path, w=wv, b=b, C=np.float64(1.0), cell=np.array(cell),
-             condition=np.array("renal_cyst"), feat_dim=np.int64(Fh.shape[1]))
+             condition=np.array("renal_cyst"), feat_dim=np.int64(Fh.shape[1]),
+             split_id=np.array(split["split_id"]))
     return path, ptq_dir, floor
 
 
@@ -986,3 +993,192 @@ def test_unset_early_offsets_keep_old_states_resumable():
     b = argparse.Namespace(lr=1e-5, early_offsets="2,4", out="x")
     assert "early_offsets" not in finetune.run_signature(a)
     assert finetune.run_signature(b)["early_offsets"] == "2,4"
+
+
+# ── split stamps (METHOD H) ──────────────────────────────────────────────────
+
+def test_fit_head_refuses_a_split_from_another_partition(tmp_path):
+    """Feature files of one split, --split of another: the train names would come from a
+    different partition, and the head would be fit across that boundary."""
+    X, y = _separable(n=400, d=8, seed=7)
+    fit_names = [f"F{i:04d}" for i in range(200)]
+    ho_names = [f"H{i:04d}" for i in range(200)]
+    _, sid = _write_split(tmp_path / "a.json", fit_names, [], [], ho_names)
+    other, _ = _write_split(tmp_path / "b.json", fit_names[:150], fit_names[150:], [],
+                            ho_names)
+    _write_features(tmp_path / "fit.npz", fit_names, {"teacher__fp": X[:200]}, y[:200],
+                    split_id=sid)
+    _write_features(tmp_path / "ho.npz", ho_names, {"teacher__fp": X[200:]}, y[200:],
+                    feature_set="holdout", split_id=sid)
+    sys.argv = ["fit_head", "--split", str(other),
+                "--fit-features", str(tmp_path / "fit.npz"),
+                "--holdout-features", str(tmp_path / "ho.npz"),
+                "--condition", "renal_cyst", "--out", str(tmp_path / "s0")]
+    with pytest.raises(SystemExit, match="another partition"):
+        fit_head.main()
+
+
+def test_finetune_refuses_a_head_without_a_split_stamp(tmp_path, tb):
+    argv, _ = _argv(tmp_path, tb, tmp_path / "x", "fp")
+    head = argv[argv.index("--head-init") + 1]
+    blob = dict(np.load(head, allow_pickle=True))
+    blob.pop("split_id")
+    np.savez(head, **blob)
+    sys.argv = argv
+    with pytest.raises(SystemExit, match="carries no split_id"):
+        finetune.main()
+
+
+def test_finetune_refuses_a_ptq_dir_from_another_split(tmp_path, tb):
+    """The Stage-0 policy and calibration must have been selected under --split."""
+    argv, _ = _argv(tmp_path, tb, tmp_path / "x", "w4a4")
+    ptq_dir = argv[argv.index("--ptq-dir") + 1]
+    s = splits.load_ptq_split(os.path.join(ptq_dir, "ptq_split.json"))
+    s["calib_names"], s["dev_names"] = s["dev_names"], s["calib_names"]
+    splits.write_ptq_split(s, os.path.join(ptq_dir, "ptq_split.json"))
+    sys.argv = argv
+    with pytest.raises(SystemExit, match="was selected under split"):
+        finetune.main()
+    os.remove(os.path.join(ptq_dir, "ptq_split.json"))
+    with pytest.raises(SystemExit, match="cannot be verified"):
+        finetune.main()
+
+
+
+def test_fit_head_refuses_fit_and_holdout_files_of_different_splits(tmp_path):
+    X, y = _separable(n=400, d=8, seed=7)
+    fit_names = [f"F{i:04d}" for i in range(200)]
+    ho_names = [f"H{i:04d}" for i in range(200)]
+    split, sid = _write_split(tmp_path / "a.json", fit_names, [], [], ho_names)
+    _write_features(tmp_path / "fit.npz", fit_names, {"teacher__fp": X[:200]}, y[:200],
+                    split_id="another_split")
+    _write_features(tmp_path / "ho.npz", ho_names, {"teacher__fp": X[200:]}, y[200:],
+                    feature_set="holdout", split_id=sid)
+    sys.argv = ["fit_head", "--split", str(split), "--fit-features", str(tmp_path / "fit.npz"),
+                "--holdout-features", str(tmp_path / "ho.npz"), "--condition", "renal_cyst",
+                "--out", str(tmp_path / "s0")]
+    with pytest.raises(SystemExit, match="different partitions"):
+        fit_head.main()
+
+
+def test_fit_head_stamps_the_head_with_the_split_id(tmp_path):
+    """The head fit_head writes is the one finetune checks against --split."""
+    X, y = _separable(n=400, d=8, seed=8)
+    fit_names = [f"F{i:04d}" for i in range(200)]
+    ho_names = [f"H{i:04d}" for i in range(200)]
+    split, sid = _write_split(tmp_path / "a.json", fit_names, [], [], ho_names)
+    _write_features(tmp_path / "fit.npz", fit_names, {"teacher__fp": X[:200]}, y[:200],
+                    split_id=sid)
+    _write_features(tmp_path / "ho.npz", ho_names, {"teacher__fp": X[200:]}, y[200:],
+                    feature_set="holdout", split_id=sid)
+    sys.argv = ["fit_head", "--split", str(split), "--fit-features", str(tmp_path / "fit.npz"),
+                "--holdout-features", str(tmp_path / "ho.npz"), "--condition", "renal_cyst",
+                "--out", str(tmp_path / "s0"), "--folds", "3", "--repeats", "1"]
+    fit_head.main()
+    heads = sorted((tmp_path / "s0").glob("head_*.npz"))
+    assert heads
+    for f in heads:
+        assert finetune.head_meta(str(f))[3] == sid
+
+
+def test_finetune_refuses_a_head_of_another_split(tmp_path, tb):
+    argv, _ = _argv(tmp_path, tb, tmp_path / "x", "fp")
+    head = argv[argv.index("--head-init") + 1]
+    blob = dict(np.load(head, allow_pickle=True))
+    blob["split_id"] = np.array("0123456789ab")
+    np.savez(head, **blob)
+    sys.argv = argv
+    with pytest.raises(SystemExit, match="was fit under split"):
+        finetune.main()
+
+
+def _two_arms(tmp_path, auc_frozen):
+    rng = np.random.default_rng(0)
+    y = (rng.random(300) < 0.4).astype(int)
+    s = rng.normal(size=300) + y
+    for arm, init in (("teacher", "runs/p/T_star.pt"),
+                      ("student", "runs/p/s_x/checkpoint_best.pt")):
+        d = _write_run(str(tmp_path / f"a_{arm}"), init, "w4a4", y, s, floor=0.70)
+        p = os.path.join(d, "holdout_scores.npz")
+        z = dict(np.load(p))
+        if auc_frozen is None:
+            z.pop("auc_frozen")
+        else:
+            z["auc_frozen"] = np.float64(auc_frozen)
+        np.savez(p, **z)
+    sys.argv = ["analyze_ft", "--runs", str(tmp_path / "a_*"), "--out", str(tmp_path / "rep"),
+                "--n-boot", "50"]
+
+
+def test_analyze_ft_baseline_is_the_in_run_frozen_head(tmp_path):
+    """Stage 0's floor is only the reproduction reference; the baseline is auc_frozen."""
+    import pandas as pd
+    from rsqr_eval import analyze_ft
+    _two_arms(tmp_path, 0.75)
+    analyze_ft.main()
+    df = pd.read_csv(tmp_path / "rep" / "finetune_runs.csv")
+    assert np.allclose(df["frozen_head_floor"], 0.75)
+    assert np.allclose(df["stage0_floor"], 0.70)
+
+
+def test_analyze_ft_refuses_a_run_without_the_in_run_floor(tmp_path):
+    from rsqr_eval import analyze_ft
+    _two_arms(tmp_path, None)
+    with pytest.raises(KeyError):
+        analyze_ft.main()
+
+
+def _base_split(tmp_path, tb):
+    ds = tb.build_dataset()
+    names = [tb.sample_name(ds, i) for i in range(len(ds))]
+    path = tmp_path / "base.json"
+    path.write_text(__import__("json").dumps(
+        splits.make_base_split(names, len(names) // 3, seed=1)))
+    return str(path)
+
+
+def test_fold_bn_on_a_base_split_needs_the_split_seed(tmp_path, monkeypatch, tb):
+    from rsqr_eval import fold_bn
+    monkeypatch.setitem(sys.modules, "rsqr_eval.models.tiny_x", tb)
+    monkeypatch.setattr(sys, "argv", ["fold_bn", "--model", "tiny_x",
+                                      "--split", _base_split(tmp_path, tb),
+                                      "--out", str(tmp_path / "T"), "--allow-cpu"])
+    with pytest.raises(SystemExit, match="there is no default"):
+        fold_bn.main()
+
+
+def test_extract_on_a_base_split_needs_the_split_seed(tmp_path, monkeypatch, tb):
+    """The split is resolved before any CUDA work, so the GPU guard is stubbed."""
+    from rsqr_eval import extract
+    monkeypatch.setattr(extract.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["extract", "--model", "_fixtures.tiny_backbone",
+                                      "--split", _base_split(tmp_path, tb),
+                                      "--out", str(tmp_path / "E"), "--ckpt", "teacher"])
+    with pytest.raises(SystemExit, match="there is no default"):
+        extract.main()
+
+
+def test_extract_refuses_to_reuse_a_policy_without_its_split(tmp_path, monkeypatch, tb):
+    """A copied calibration/ or ptq_selected.json is trusted only beside the ptq_split.json
+    it was selected under (METHOD H)."""
+    from rsqr_eval import extract
+    split, _ = _tiny_split(tmp_path, tb)
+    out = tmp_path / "E"
+    (out / "calibration").mkdir(parents=True)
+    monkeypatch.setattr(extract.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["extract", "--model", "_fixtures.tiny_backbone",
+                                      "--split", str(split), "--out", str(out),
+                                      "--ckpt", "teacher"])
+    with pytest.raises(SystemExit, match="no ptq_split.json"):
+        extract.main()
+
+
+def test_train_refuses_a_seed_the_split_was_not_carved_with(tmp_path, monkeypatch, tb):
+    """METHOD C8: one replicate seed carves the split and seeds training."""
+    from rsqr_eval import train
+    split, _ = _tiny_split(tmp_path, tb)          # carved with seed 0
+    monkeypatch.setattr(sys, "argv", ["train", "--model", "_fixtures.tiny_backbone",
+                                      "--split", str(split), "--seed", "4",
+                                      "--out", str(tmp_path / "s")])
+    with pytest.raises(SystemExit, match="carved with seed 0"):
+        train.main()

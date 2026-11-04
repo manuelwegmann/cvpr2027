@@ -50,6 +50,7 @@ def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0, floo
     payload["configs"] = np.array(sorted({c for v in models_configs.values() for c in v}))
     payload["schemes"] = np.array(["fp", "ptq_best"])
     payload["floor_models"] = np.array(list(floors), dtype=str)
+    payload["feature_set"], payload["split_id"] = np.array("holdout"), np.array("test_split")
     np.savez_compressed(path, **payload)
     return path
 

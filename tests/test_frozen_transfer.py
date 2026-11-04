@@ -90,7 +90,8 @@ def _spectrum_features(path, schemes=("ptq_best",), floor=True):
         cells.append(f"{model}|{cfg}|{sch}|{key}")
     payload.update(names=np.array([f"s{i}" for i in range(120)]),
                    labels=np.zeros((120, 1), np.float32), label_names=np.array(["c"]),
-                   cells=np.array(cells), feature_set=np.array("holdout"))
+                   cells=np.array(cells), feature_set=np.array("holdout"),
+                   split_id=np.array("test_split"))
     if floor:
         payload["floor_models"] = np.array(["rand_s0"])
     np.savez(path, **payload)

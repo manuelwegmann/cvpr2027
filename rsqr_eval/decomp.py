@@ -222,8 +222,7 @@ def load(path):
     z = np.load(path)
     d = {k: z[k] for k in z.files}
     d["cells"] = [str(c) for c in d["cells"]]
-    # Files written before the holdout option took their moments on the val rows.
-    d["probe_set"] = str(d["probe_set"]) if "probe_set" in d else "val"
+    d["probe_set"] = str(d["probe_set"])     # every file records it; no legacy default
     d["mean"], d["spectrum"], d["misalign"] = terms(d["lam"], d["s"], d["cross"],
                                                     d["mean_off"])
     d["rho"] = rho(d["lam"], d["s"], d["cross"])

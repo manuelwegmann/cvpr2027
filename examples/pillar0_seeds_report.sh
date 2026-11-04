@@ -36,11 +36,9 @@ REPLICATES=${REPLICATES:-"1 2 3 4 5"}
 STUDENT=${STUDENT:-s_rand_lr3e-5}
 CONFIGS=${CONFIGS:-all}
 REPORT=${REPORT:-1}
-# The random-init floor is per replicate (PROTOCOL §8.3): seeds_report reads
-# rN/randinit/report/probe_results.csv, written by examples/pillar0_seeds_floor.sh. Only
-# if some replicate lacks one does RANDOM_PROBE (the PILOT's three nets, pilot holdout)
-# stand in, labelled provisional. RANDOM_PROBE= (empty) disables the fallback.
-RANDOM_PROBE=${RANDOM_PROBE-$R/runs/pillar0_paper/grid_all/report/randinit_probe.csv}
+# The random-init floor is per replicate (METHOD D6): the floor nets sit in each grid's own
+# features.npz, analyze turns them into report/signal_retained.csv, and seeds_report refuses
+# a replicate without them. There is no fallback floor.
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1"
@@ -105,7 +103,7 @@ if [ "$REPORT" = 1 ] && [ ${#GRIDS[@]} -gt 0 ]; then
   dep=$(IFS=:; echo "${JOBS[*]:-}")
   submit "seeds_report" "$dep" "$REP_RES" \
     "python -u -m rsqr_eval.seeds_report --replicates ${GRIDS[*]} --student $STUDENT \
---out $D/report --label Pillar-0${RANDOM_PROBE:+ --random-probe $RANDOM_PROBE}" >/dev/null
+--out $D/report --label Pillar-0" >/dev/null
 fi
 
 if [ "$DRY" = 1 ]; then

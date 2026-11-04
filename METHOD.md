@@ -506,6 +506,15 @@ choice (2026-10-20).
   cell by default and its condition mean is in `summary_by_cell.csv`; the statistics are on
   by default (`--no-stats` to skip).
 
+  *Built 2026-11-03 (unit 3d), across replicates:* `seeds_report` reads each replicate's
+  `endpoints.csv` (nothing is recomputed), prints both endpoints per replicate with that
+  replicate's bootstrap CI, wins, sign and Wilcoxon p (swept value beside, never in a
+  verdict), then mean ± s.d., the 95% t-interval and a lower-bound call for each, and
+  "both required": REPLICATED only if both lower bounds are > 0. Fewer than 5 replicates
+  is printed as provisional (5 is a placeholder until the data talk fixes n). The
+  secondary cell (w3a4) gets the same two endpoints and intervals with no decision rule:
+  D3b names the cell but no rule for it.
+
   **Absolute AUROC** is reported for every (model, cell) pair (mean ± s.d. over
   replicates). Caveat, stated with it: masking the `-1` labels leaves an easier population,
   so absolute AUROC is optimistic. The gaps between models on the same scans do not suffer
@@ -523,8 +532,13 @@ choice (2026-10-20).
     by merges); `analyze` excludes them from students and figures, marks every row's
     `role` in probe_results.csv, lists them in conditions.json and writes
     `signal_retained.csv` per replicate. `examples/pillar0_seeds_extract.sh` adds the
-    three floor nets to every replicate's grid job. The geometry arms and `seeds_report`
-    read them in later units.
+    three floor nets to every replicate's grid job. The geometry arms (3b) and
+    `seeds_report` (3d) read them.
+  - *Built 2026-11-03 (unit 3d):* `seeds_report` takes each replicate's floor nets from its
+    conditions.json and its signal retained from its own `signal_retained.csv`. It refuses
+    a replicate analysed without floor nets or without a conditions.json, and a set of
+    replicates whose signal retained mixes the nested and the swept estimator. The pilot
+    floor (`--random-probe`) and the separate `randinit/` layout (`--floor-dir`) are gone.
   - "Signal retained" = 100 · (AUROC − floor) / (teacher-FP AUROC − floor), as a ratio of
     means over conditions.
 - **D7. Geometry arms** (ρ_k, PCA-truncated probes, marginals).
@@ -564,6 +578,10 @@ choice (2026-10-20).
       teacher's top 10 principal components;
     - student minus teacher, per replicate;
     - replicated iff the 95% t-interval over replicates excludes 0.
+    - *Built 2026-11-03 (unit 3d), reading confirmed by the user 2026-11-04:* `seeds_report` reads
+      this one-sided: REPLICATED only when the interval lies above 0 (student above
+      teacher). An interval entirely below 0 also excludes 0; it is printed as "EXCLUDES 0
+      WITH THE STUDENT BELOW THE TEACHER" and is not called replicated.
 
     The ρ_k curves, PCA-truncated probes and marginals are descriptive (mean ± s.d.).
     In the archive this finding was post hoc, so the new data makes it an out-of-sample test.
@@ -732,6 +750,25 @@ These don't change what is measured; they make sure it is measured on the right 
 - `extract` and `fold_bn` exit when no GPU is visible.
 - The QAT step-0 floor guard (E3) and the budget-asymmetry warnings (E8).
 - New: the coverage guard (B1b) and the dropout assert (C4).
+- *Built 2026-11-04 (step 4, unit H):*
+  - `open_features` (the one loader; `merge_features` and `seeds_report` now use it) and
+    `assert_same_partition` refuse a file missing `feature_set` or `split_id`; an empty
+    stamp counts as missing.
+  - `load_ptq_split` refuses a split without `split_id`; `assert_checkpoint_split` refuses
+    a checkpoint with no split file beside it.
+  - `fit_head` requires the feature files' `split_id` to equal `--split`'s and stamps the
+    head; `finetune` refuses a head without a stamp or of another split, and a `--ptq-dir`
+    whose `ptq_split.json` is missing or different. `extract` reuses a calibration or a
+    selected policy only beside the `ptq_split.json` it was made under.
+  - `seeds_report` refuses a replicate without `features.npz`.
+  - C8: the archive's default carve seed (`CALIB_SEED`) and train's seed 42 are gone; a
+    base split is carved only with an explicit seed, which must equal the seed the base
+    split records, and `train --seed` must equal the seed the split was carved with.
+  - The legacy fallbacks in `decomp.load` (probe set) and `analyze_ft` (Stage-0 floor)
+    are removed.
+  - Kept on purpose: `finetune --init pretrained`. Pretrained weights were never trained
+    on a split, so there is nothing to stamp; head, `--ptq-dir` and scan sets are still
+    checked against `--split`.
 
 ---
 
@@ -841,3 +878,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-02 | F2 | STL-10 reporting is descriptive: mean ± s.d. over replicates, no pre-registered verdict (follows F0). |
 | 2026-11-02 | F2 vs D4 (Q3) | STL-10 probes follow D4 exactly (5×5, 5 inner folds, nested C primary); qit's gradient head removed. |
 | 2026-11-02 | F2, D7 | STL-10 PCA-truncated probes report accuracy against k only; no retention, not even above chance. |
+| 2026-11-04 | D7 | "Excludes 0" read one-sided: replicated only when the interval lies above 0; an interval below 0 is printed with its direction, not called replicated. |

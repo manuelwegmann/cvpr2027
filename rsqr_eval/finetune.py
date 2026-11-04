@@ -63,7 +63,7 @@ from rsqr.ptq import (Calibration, EMAPercentileObserver, QuantSpec,       # noq
                       attach_observers, quantized_forward)
 from rsqr_eval import _slurm, labels as labels_mod, models, probing, stats  # noqa: E402
 from rsqr_eval.splits import (assert_checkpoint_split,                     # noqa: E402
-                              load_ptq_split)
+                              load_ptq_split, split_fingerprint)
 
 
 class _Labelled(Dataset):
@@ -89,10 +89,12 @@ class _Labelled(Dataset):
 def head_meta(path):
     """`(cell, condition, feat_dim, split_id)` of a Stage-0 head, without building it.
 
-    `split_id` is `""` for heads written before the stamp existed.
+    A head without a `split_id` is refused (METHOD H: there is no unstamped path).
     """
     blob = np.load(path, allow_pickle=True)
-    split_id = str(blob["split_id"]) if "split_id" in blob.files else ""
+    if "split_id" not in blob.files or not str(blob["split_id"]):
+        sys.exit(f"[finetune] {path} carries no split_id; refit it with fit_head")
+    split_id = str(blob["split_id"])
     return (str(blob["cell"]), str(blob["condition"]), int(blob["feat_dim"]), split_id)
 
 
@@ -449,12 +451,25 @@ def main():
     backbone = models.load(args.model)
     split = load_ptq_split(args.split)
 
+    # The Stage-0 policy and calibration were selected on a dev set; extract writes the
+    # split it ran under beside them. Another replicate's --ptq-dir would quantize this
+    # run with ranges calibrated on scans that may sit in this holdout.
+    if args.ptq_dir is not None:
+        ptq_split = os.path.join(args.ptq_dir, "ptq_split.json")
+        if not os.path.exists(ptq_split):
+            sys.exit(f"[finetune] no {ptq_split}: the --ptq-dir policy cannot be verified "
+                     f"against --split (METHOD H)")
+        if split_fingerprint(load_ptq_split(ptq_split)) != split_fingerprint(split):
+            sys.exit(f"[finetune] --ptq-dir {args.ptq_dir} was selected under split "
+                     f"{split_fingerprint(load_ptq_split(ptq_split))}, but --split is "
+                     f"{split_fingerprint(split)}")
+
     # The head carries the split it was fit under. A head from another replicate has the
     # right shape, loads without complaint and scores plausibly, because it is a valid
     # probe -- just for a different train/holdout boundary. Twenty GPU-hours later that is
     # indistinguishable from "finetuning does not help".
-    want_split = str(split.get("split_id") or "")
-    if head_split and want_split and head_split != want_split:
+    want_split = str(split["split_id"])
+    if head_split != want_split:
         sys.exit(f"[finetune] {args.head_init} was fit under split {head_split} but "
                  f"--split {args.split} is {want_split}. The head's train/holdout "
                  f"boundary is not this run's; refusing to train against it.")

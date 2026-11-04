@@ -5,9 +5,13 @@
         --student s_rand_lr3e-5 --out runs/pillar0_seeds/report --label Pillar-0
 
 Reads what the per-replicate stages already wrote (`examples/pillar0_seeds_report.sh` runs
-them) -- no features are re-probed here, so this is minutes on a CPU:
+them) -- no features are re-probed and no endpoint is recomputed, so this is minutes on a
+CPU and its numbers are the replicates' own:
 
-    report/summary_by_cell.csv                     analyze          probes on PTQ features
+    report/summary_by_cell.csv                      analyze          AUROC per cell
+    report/endpoints.csv                            analyze          DiD and gap, with stats
+    report/signal_retained.csv                      analyze          against the floor nets
+    report/conditions.json                          analyze          conditions, floor nets
     report/spectrum/{spectrum,spectrum_summary}.csv spectrum         rho in the teacher-FP basis
     report/probe_rank_grid/probe_rank_grid_mean.csv probe_rank_grid  probes on top-k PCs
     report/marginals/marginals_summary.csv          marginals        shift / SD ratio
@@ -17,15 +21,28 @@ every number, so a partial report cannot pass for a complete one.
 
 **Uncertainty convention: mean +/- s.d. over replicates (ddof=1), everywhere** -- tables,
 error bars and bands. Replicates are the unit: each is a full re-split and a re-trained
-student (PROTOCOL.md §2), so their spread is partition-and-training noise. One number is
-the exception (PROTOCOL §8.2): the replication verdict on the W4A4 DiD is the lower bound
-of a two-sided 95% t-interval over replicates, printed in `summary.txt` only. The verdict
-uses the NESTED-CV AUROC (`auc_nested` in each replicate's `report/probe_results.csv`,
-PROTOCOL §7); the swept-C DiD is printed beside it for reference. Each replicate's own
-condition-bootstrap CI is quoted beside it and never pooled.
+student, so their spread is partition-and-training noise. The exceptions are the three
+pre-registered verdicts, each the two-sided 95% t-interval over replicates, printed in
+`summary.txt` only:
+
+  * METHOD D5, both required: the DiD and the quantized gap (student - teacher) at W4A4,
+    on the nested-C AUROC averaged over the conditions. "Replicated" needs BOTH lower
+    bounds > 0; each is also reported on its own. Each replicate's condition bootstrap,
+    sign test and Wilcoxon (from its endpoints.csv) are quoted beside it, never pooled. The
+    swept-C value is printed for reference and never enters a verdict.
+  * METHOD D7: rho@10 at W4A4, student minus teacher. Read as "replicated iff the interval
+    lies above 0" (student above teacher); an interval entirely below 0 also excludes 0 and
+    is printed with its direction, but is not called replicated.
+  * The secondary cell (D3b, w3a4) gets the same two endpoints and intervals, reported
+    without a decision rule.
+
+**The random-init floor (METHOD D6)** is each replicate's own: the floor nets extracted in
+the same grid job, named in its conditions.json, and turned into signal retained by
+`analyze` (signal_retained.csv). A replicate without floor nets is refused: the floor is
+part of the standard chain, and there is no fallback.
 
 The pilot (`runs/pillar0_paper`) is not a replicate and is never averaged in. The geometry
-and marginal arms are EXPLORATORY, not in PROTOCOL.md, and their captions say so.
+and marginal arms are descriptive (METHOD D7) apart from the one rho@10 endpoint.
 
 **Density panels ARE averaged, after a check.** Each replicate has its own T*, so its
 top-variance dimensions could in principle differ. Measured on r2-r5 they do not: the same
@@ -34,13 +51,6 @@ the teacher-FP top-n by variance averaged over replicates; each replicate's own 
 compared against that set and any disagreement is printed. Per panel, each replicate's KDE
 is evaluated on one shared grid and drawn as mean +/- s.d. (`marginals.draw_bands`). This
 is the one step that reads `features.npz` beyond its split_id; `--no-densities` skips it.
-
-**Random-init floor (PROTOCOL §8.3).** Per replicate, from
-`<rN>/randinit/report/probe_results.csv` (three untrained nets probed on that replicate's
-holdout; `examples/pillar0_seeds_floor.sh`). Signal retained is then computed on nested
-AUROC against each replicate's own floor. Only if some replicate lacks one does
-`--random-probe` (a single table, e.g. the pilot's) stand in, labelled provisional
-everywhere and computed on swept AUROC.
 """
 
 import argparse
@@ -56,33 +66,39 @@ from rsqr_eval import _slurm, figures
 
 ARMS = {
     "probes": "report/summary_by_cell.csv",
+    "endpoints": "report/endpoints.csv",
+    "signal": "report/signal_retained.csv",
     "spectrum_summary": "report/spectrum/spectrum_summary.csv",
     "spectrum": "report/spectrum/spectrum.csv",
     "probe_rank_grid": "report/probe_rank_grid/probe_rank_grid_mean.csv",
-    "probe_rank_grid_probes": "report/probe_rank_grid/probe_rank_grid.csv",
     "marginals": "report/marginals/marginals_summary.csv",
-    "probe_results": "report/probe_results.csv",
 }
 
 # (metric, arm, value column, extra key beyond model/config)
 METRICS = [
+    ("auc_nested_primary", "probes", "auc_nested", None),
     ("auc_primary", "probes", "auc_primary", None),
+    ("drop_from_own_fp_nested", "drops", "drop_from_own_fp_nested", None),
     ("drop_from_own_fp", "probes", "drop_from_own_fp", None),
-    ("did", "probes", "did", None),
-    ("auc_nested_primary", "nested", "auc_nested_primary", None),
-    ("did_nested", "nested", "did_nested", None),
+    ("did_nested", "ends", "did_nested", None),
+    ("gap_nested", "ends", "gap_nested", None),
+    ("did", "ends", "did", None),
+    ("gap", "ends", "gap", None),
+    ("signal_retained", "signal", "signal_retained", None),
     ("rho_teacher_at_10", "spectrum_summary", "rho_teacher_at_10", None),
     ("rho_own_at_10", "spectrum_summary", "rho_own_at_10", None),
+    ("rho_diff_at_10", "rho_diff", "rho_diff_at_10", None),
     ("rho_k", "spectrum", "rho_vs_teacher_fp", "k"),
     ("pc_probe_auc", "probe_rank_grid", "auc_mean", "k"),
-    ("pc_probe_retention", "probe_rank_grid", "ret_mean", "k"),
-    ("signal_retained", "signal", "signal_retained", None),
     ("pc_signal_retained", "pc_signal", "pc_signal_retained", "k"),
     ("marg_shift_own_sd", "marginals", "median_abs_shift_own_sd", None),
     ("marg_sd_ratio_own", "marginals", "median_sd_ratio_own", None),
 ]
 
-EXPLORATORY = "EXPLORATORY, not pre-registered."
+DESCRIPTIVE = "Descriptive (METHOD D7)."
+# The planned number of replicates. A verdict on fewer is printed as provisional. The
+# Gefion n is OPEN (data talk); 5 is the archive's design.
+PLANNED_REPLICATES = 5
 FEATURES = ("features.npz",)
 T_LEVEL = 0.95
 
@@ -99,19 +115,24 @@ def config_key(c):
     return order.get(c, len(order))
 
 
-def load(dirs: List[str], models: List[str], scheme: str):
-    """`{arm: long frame with a replicate column}` plus a list of what was missing."""
-    frames: Dict[str, list] = {a: [] for a in ARMS}
+def load(dirs: List[str], models: List[str], scheme: str, arms: Dict[str, str] = None):
+    """`{arm: long frame with a replicate column}` plus a list of what was missing.
+
+    Rows are kept for `models` only (the `student` column of an endpoints.csv) and, where
+    a scheme column exists, for fp and `scheme` only. `arms` defaults to `ARMS`;
+    `seeds_report_cls` passes its own."""
+    arms = ARMS if arms is None else arms
+    frames: Dict[str, list] = {a: [] for a in arms}
     missing = []
     for d in dirs:
         rep = replicate_name(d)
-        for arm, rel in ARMS.items():
+        for arm, rel in arms.items():
             path = os.path.join(d, rel)
             if not os.path.exists(path):
                 missing.append(f"{rep}: {arm} ({rel})")
                 continue
             df = pd.read_csv(path)
-            df = df[df.model.isin(models)]
+            df = df[df["student" if arm == "endpoints" else "model"].isin(models)]
             if "scheme" in df.columns:
                 df = df[df.scheme.isin(["fp", scheme])]
             df.insert(0, "replicate", rep)
@@ -130,13 +151,11 @@ def check(dirs: List[str], probes: pd.DataFrame = None):
     for d in dirs:
         rep = replicate_name(d)
         f = os.path.join(d, "features.npz")
-        if os.path.exists(f):
-            z = np.load(f, allow_pickle=False)
-            if "split_id" in z.files:
-                ids[rep] = str(z["split_id"])
-            else:
-                print(f"[seeds_report] WARNING: {f} carries no split_id; cannot verify "
-                      f"{rep} is a distinct replicate")
+        if not os.path.exists(f):
+            sys.exit(f"[seeds_report] {rep} has no features.npz: its split_id is what makes "
+                     f"it a distinct replicate (METHOD H)")
+        from rsqr_eval._analysis import open_features
+        ids[rep] = str(open_features(f)["split_id"])         # stamps required (METHOD H)
         c = os.path.join(d, "report", "conditions.json")
         if os.path.exists(c):
             with open(c) as fh:
@@ -210,170 +229,187 @@ def replicate_conditions(dirs: List[str]) -> List[str]:
     return []
 
 
-def endpoint_rows(arms, teacher: str, student: str, config: str, conditions,
-                  column: str = "auc_nested"):
-    """Per-replicate DiD at `config` from the per-condition probe table, one dict each.
-
-    Computed here from `report/probe_results.csv` with the same functions `analyze`
-    prints with (`_analysis.did_per_condition`, condition bootstrap seed 7), so the numbers
-    match the replicate's own summary.txt without parsing it. `column` is `auc_nested`
-    (PROTOCOL §7 primary) or `auc` (swept, descriptive).
-    """
-    from rsqr_eval import _analysis, stats
-    pr = arms.get("probe_results")
-    if pr is None or column not in pr.columns:
-        return []
-    rows = []
-    for rep, g in pr.groupby("replicate", sort=True):
-        wide = g.pivot_table(index=["condition", "model"], columns="config", values=column)
-        d = _analysis.did_per_condition(wide, conditions, teacher, student, config)
-        if len(d) == 0:
-            continue
-        mean, lo, hi = stats.bootstrap_mean_over_conditions(d)
-        rows.append({"replicate": rep, "did": mean, "lo": lo, "hi": hi, "n_cond": len(d),
-                     "wins": int((d > 0).sum())})
-    return rows
-
-
-def nested_arm(arms, teacher: str, student: str, conditions):
-    """Derived arm `nested`: per (replicate, model, config) the nested-CV AUROC averaged
-    over the primary conditions, plus the nested DiD for the student. Only cells where
-    every condition carries `auc_nested` (analyze --stats computes it for
-    --nested-configs) get a value, so a partial average never passes for a full one."""
-    pr = arms.get("probe_results")
-    if pr is None or "auc_nested" not in pr.columns:
+def endpoint_arm(arms, value: str = "mean") -> Dict[str, pd.DataFrame]:
+    """endpoints.csv (long: student, config, estimator, endpoint, `value`) to one row per
+    (replicate, student, config): did, gap, did_nested, gap_nested. `pivot`, never
+    `pivot_table`: a duplicated row is an error, not something to average."""
+    e = arms.get("endpoints")
+    if e is None or e.empty:
         return {}
-    sub = pr[pr.condition.isin(conditions)]
-    g = sub.groupby(["replicate", "model", "config"]).auc_nested
-    a = pd.DataFrame({"auc_nested_primary": g.mean(), "n": g.count()}).reset_index()
-    a = a[a.n == len(conditions)].drop(columns="n")
-    did = pd.DataFrame([{"replicate": r["replicate"], "model": student, "config": cfg,
-                         "did_nested": r["did"]}
-                        for cfg in sorted(set(a.config) - {"fp"}, key=config_key)
-                        for r in endpoint_rows(arms, teacher, student, cfg, conditions)])
-    if not did.empty:
-        a = a.merge(did, on=["replicate", "model", "config"], how="left")
-    return {"nested": a}
+    e = e.assign(metric=e.endpoint + np.where(e.estimator == "nested", "_nested", ""))
+    dup = e[e.duplicated(["replicate", "student", "config", "metric"], keep=False)]
+    if not dup.empty:
+        sys.exit(f"[seeds_report] endpoints.csv repeats rows in replicate(s) "
+                 f"{sorted(set(dup.replicate))}: one row per (student, config, estimator, "
+                 f"endpoint) is expected")
+    wide = e.pivot(index=["replicate", "student", "config"], columns="metric",
+                   values=value).reset_index().rename(columns={"student": "model"})
+    wide.columns.name = None
+    return {"ends": wide}
 
 
-def replicate_floors(dirs: List[str], conditions, sub: str):
-    """Per-replicate random-init floor from `<replicate>/<sub>/report/probe_results.csv`.
+def rho_diff_arm(arms, teacher: str, student: str) -> Dict[str, pd.DataFrame]:
+    """rho@10 (vs teacher FP) of the student minus the teacher's, per replicate and config
+    (METHOD D7: the pre-registered geometry endpoint at W4A4). Differenced within a
+    replicate before averaging, so the s.d. is the spread of the difference, not of either
+    term."""
+    s = arms.get("spectrum_summary")
+    if s is None or s.empty:
+        return {}
+    piv = s.pivot(index=["replicate", "config"], columns="model",
+                  values="rho_teacher_at_10")
+    if teacher not in piv.columns or student not in piv.columns:
+        return {}
+    d = (piv[student] - piv[teacher]).dropna().rename("rho_diff_at_10").reset_index()
+    d.insert(1, "model", student)
+    return {"rho_diff": d}
 
-    PROTOCOL §8.3: the mean, over the untrained nets, of each net's AUROC averaged over the
-    primary conditions, at fp, on THAT replicate's holdout. Returns
-    `{replicate: {"nested": ..., "swept": ..., "n_nets": ...}}` only if every replicate has
-    one, else None (a floor from some replicates and not others is not a per-replicate
-    floor).
+
+def derived_arms(arms) -> Dict[str, pd.DataFrame]:
+    """The nested drop from own FP (summary_by_cell carries only the swept one) and the
+    PC-probe signal retained in percent (probe_rank_grid's `ret_mean`, already a ratio of
+    means against the replicate's floor nets, METHOD D7)."""
+    out = {}
+    p = arms.get("probes")
+    if p is not None and "auc_nested" in p.columns:
+        rows = []
+        for (rep, model), g in p.groupby(["replicate", "model"]):
+            a = g.set_index("config").auc_nested
+            if "fp" in a.index and np.isfinite(a["fp"]):
+                for cfg, v in a.items():
+                    if cfg != "fp" and np.isfinite(v):
+                        rows.append(dict(replicate=rep, model=model, config=cfg,
+                                         drop_from_own_fp_nested=float(a["fp"] - v)))
+        if rows:
+            out["drops"] = pd.DataFrame(rows)
+    g = arms.get("probe_rank_grid")
+    if g is not None and "ret_mean" in g.columns:
+        d = g.dropna(subset=["ret_mean"])
+        if not d.empty:
+            out["pc_signal"] = d.assign(pc_signal_retained=100 * d.ret_mean)[
+                ["replicate", "model", "config", "k", "pc_signal_retained"]]
+    return out
+
+
+def replicate_floors(dirs: List[str], signal: pd.DataFrame = None) -> Dict[str, dict]:
+    """Each replicate's floor nets (conditions.json `floor_models`) and the floor AUROC
+    and estimator its signal_retained.csv was computed against.
+
+    Refuses a replicate analysed without floor nets (METHOD D6: they are part of every
+    grid job; there is no fallback) and a set of replicates whose signal retained mixes
+    the nested and the swept estimator.
     """
     out = {}
     for d in dirs:
         rep = replicate_name(d)
-        path = os.path.join(os.path.dirname(os.path.normpath(d)), sub, "report",
-                            "probe_results.csv")
-        if not os.path.exists(path):
-            return None
-        df = pd.read_csv(path)
-        df = df[(df.config == "fp") & df.condition.isin(conditions)]
-        missing = sorted(set(conditions) - set(df.condition))
-        if missing:
-            sys.exit(f"[seeds_report] {path} lacks conditions {missing}")
-        per_net = df.groupby("model")
-        out[rep] = {"swept": float(per_net.auc.mean().mean()),
-                    "nested": (float(per_net.auc_nested.mean().mean())
-                               if "auc_nested" in df.columns
-                               and df.auc_nested.notna().all() else np.nan),
-                    "n_nets": int(df.model.nunique()), "path": path}
+        c = os.path.join(d, "report", "conditions.json")
+        if not os.path.exists(c):
+            if any(os.path.exists(os.path.join(d, ARMS[a]))
+                   for a in ("probes", "endpoints", "signal")):
+                sys.exit(f"[seeds_report] {rep} has analyze outputs but no {c}: its "
+                         f"condition set and floor nets cannot be checked (METHOD D6)")
+            continue
+        with open(c) as fh:
+            floor_models = json.load(fh).get("floor_models") or []
+        if not floor_models:
+            sys.exit(f"[seeds_report] {rep} was analysed without floor nets ({c} names "
+                     f"none). METHOD D6: every replicate's grid carries its own random-init "
+                     f"nets; there is no fallback floor.")
+        out[rep] = {"models": list(floor_models), "floor": np.nan, "estimator": None}
+    if signal is not None and not signal.empty:
+        for rep, g in signal.groupby("replicate"):
+            if rep in out:
+                out[rep]["floor"] = float(g.floor.iloc[0])
+                out[rep]["estimator"] = str(g.estimator.iloc[0])
+        est = {f["estimator"] for f in out.values() if f["estimator"]}
+        if len(est) > 1:
+            sys.exit(f"[seeds_report] signal retained mixes estimators across replicates "
+                     f"({sorted(est)}); re-run analyze so every replicate has auc_nested")
     return out
 
 
-def random_floor(path: str, conditions):
-    """Mean probe AUROC of untrained nets over `conditions`: (mean, s.d. over nets, n nets).
-
-    Same estimator as `auc_primary` (the `auc` column averaged over the report's primary
-    conditions), so the line is commensurable with the curves it sits under.
-    """
-    df = pd.read_csv(path)
-    if "config" in df.columns:
-        df = df[df.config == "fp"]
-    missing = sorted(set(conditions) - set(df.condition))
-    if missing:
-        sys.exit(f"[seeds_report] --random-probe lacks conditions {missing}")
-    per_net = df[df.condition.isin(conditions)].groupby("model").auc.mean()
-    sd = float(per_net.std(ddof=1)) if len(per_net) > 1 else float("nan")
-    return float(per_net.mean()), sd, int(len(per_net))
-
-
-def signal_retained(arms, floors, teacher: str, nested: bool):
-    """Signal retained, % of teacher FP above the random-init floor, per replicate.
-
-        100 * (AUROC - floor) / (teacher-FP AUROC - floor)
-
-    as a ratio of MEANS over the conditions (each AUROC is already the mean over the 15
-    primary conditions; the floor is the random nets' mean over the same 15). Ratio of
-    means, not mean of per-condition ratios: per condition the teacher clears the floor by
-    as little as 0.03 and in some replicate/condition cells not at all, so per-condition
-    ratios explode or flip sign. The denominator is the TEACHER's FP for every model
-    (PROTOCOL §8.3), so a student can exceed 100.
-
-    `floors` is `{replicate: {"nested": f, "swept": f}}`. With `nested` (the per-replicate
-    floor exists) the `signal` arm is computed on the nested AUROC from the `nested` arm,
-    which is the protocol's secondary endpoint; otherwise on the swept `auc_primary`,
-    which is what a provisional single floor supports. `pc_signal` (exploratory, per k,
-    against `probe_rank_grid`'s own unprojected teacher-FP anchor) is always swept.
-    """
-    out = {}
-    fl = lambda kind: (lambda rep: floors[rep][kind])          # noqa: E731
-    if nested:
-        pr, col = arms.get("nested"), "auc_nested_primary"
-    else:
-        pr, col = arms.get("probes"), "auc_primary"
-    if pr is not None and col in pr.columns:
-        T = pr[(pr.model == teacher) & (pr.config == "fp")].set_index("replicate")[col]
-        d = pr.dropna(subset=[col]).copy()
-        d = d[d.replicate.isin(floors) & d.replicate.isin(T.index)]
-        f = d.replicate.map(fl("nested" if nested else "swept"))
-        d["signal_retained"] = 100 * (d[col] - f) / (d.replicate.map(T) - f)
-        out["signal"] = d[["replicate", "model", "config", "signal_retained"]]
-    pg, raw = arms.get("probe_rank_grid"), arms.get("probe_rank_grid_probes")
-    if pg is not None and raw is not None:
-        a = raw[(raw.probe == "raw") & (raw.model == teacher) & (raw.config == "fp")]
-        A = a.groupby("replicate").auc.mean()
-        d = pg.dropna(subset=["auc_mean"]).copy()
-        d = d[d.replicate.isin(floors)]
-        f = d.replicate.map(fl("swept"))
-        d["pc_signal_retained"] = 100 * (d.auc_mean - f) / (d.replicate.map(A) - f)
-        out["pc_signal"] = d[["replicate", "model", "config", "k", "pc_signal_retained"]]
-    return out
-
-
-def verdict_lines(arms, teacher, student, config, conditions, primary: bool):
-    """Per-replicate DiD on NESTED AUROC with its condition-bootstrap CI, then the
-    across-replicate t-interval (PROTOCOL §8.1-8.2). The swept-C DiD is printed beside
-    each replicate for reference and never enters the verdict."""
-    rows = endpoint_rows(arms, teacher, student, config, conditions, "auc_nested")
-    if not rows:
-        return [f"  ({config}: no nested AUROC in report/probe_results.csv -- re-run "
-                f"analyze --stats with {config} in --nested-configs; no verdict)"]
-    swept = {r["replicate"]: r["did"] for r in
-             endpoint_rows(arms, teacher, student, config, conditions, "auc")}
-    lines = []
-    for r in rows:
-        sw = swept.get(r["replicate"])
-        lines.append(f"  {r['replicate']}  DiD {r['did']:+.4f}   condition-bootstrap 95% "
-                     f"CI [{r['lo']:+.4f}, {r['hi']:+.4f}]   wins {r['wins']}/{r['n_cond']}"
-                     + (f"   (swept C: {sw:+.4f})" if sw is not None else ""))
-    v = np.array([r["did"] for r in rows])
+def _interval_lines(v: np.ndarray, label: str):
     m, lo, hi = t_interval(v)
     n = len(v)
-    lines.append(f"  across replicates: mean {m:+.4f}, s.d. "
-                 f"{(v.std(ddof=1) if n > 1 else float('nan')):.4f}, n={n}")
+    lines = [f"  {label} across replicates: mean {m:+.4f}, s.d. "
+             f"{(v.std(ddof=1) if n > 1 else float('nan')):.4f}, n={n}"]
     if n >= 2:
-        lines.append(f"  across-replicate {T_LEVEL:.0%} t-interval (df={n - 1}): "
+        lines.append(f"  {label} {T_LEVEL:.0%} t-interval (df={n - 1}): "
                      f"[{lo:+.4f}, {hi:+.4f}]")
-        if primary:
-            call = "REPLICATED" if lo > 0 else "NOT REPLICATED"
-            note = "" if n >= 5 else f"  -- PROVISIONAL, {n} of 5 replicates"
-            lines.append(f"  §8.2 decision rule (lower bound > 0): {call}{note}")
+    return lines, (m, lo, hi, n)
+
+
+def endpoint_lines(arms, student: str, config: str, endpoint: str, name: str):
+    """Per-replicate rows of one endpoint at one config from the replicates' own
+    endpoints.csv -- nested mean, condition-bootstrap CI, wins, sign and Wilcoxon p, the
+    swept mean beside it -- then the across-replicate interval on the nested means.
+    Returns (lines, (mean, lo, hi, n)), the tuple None without nested rows."""
+    e = arms.get("endpoints")
+    sel = (None if e is None else
+           e[(e.student == student) & (e.config == config) & (e.endpoint == endpoint)])
+    nested = None if sel is None else sel[sel.estimator == "nested"]
+    if nested is None or nested.empty:
+        return [f"  ({name} at {config}: no nested estimate in report/endpoints.csv -- "
+                f"re-run analyze with its stats on and {config} nested; no verdict)"], None
+    swept = sel[sel.estimator == "swept"].set_index("replicate")["mean"]
+    lines = []
+    for _, r in nested.sort_values("replicate").iterrows():
+        sw = swept.get(r.replicate)
+        lines.append(f"  {r.replicate}  {name} {r['mean']:+.4f}   condition-bootstrap 95% CI "
+                     f"[{r.ci_lo:+.4f}, {r.ci_hi:+.4f}]   wins {int(r.wins)}/{int(r.n)}   "
+                     f"sign p={r.sign_p:.3g}   Wilcoxon p={r.wilcoxon_p:.3g}"
+                     + (f"   (swept C: {sw:+.4f})" if sw is not None else ""))
+    more, t = _interval_lines(nested.sort_values("replicate")["mean"].to_numpy(), name)
+    return lines + more, t
+
+
+def _provisional(n: int) -> str:
+    return ("" if n >= PLANNED_REPLICATES
+            else f"  -- PROVISIONAL, {n} of {PLANNED_REPLICATES} replicates")
+
+
+def primary_lines(arms, student: str, config: str) -> List[str]:
+    """METHOD D5: both endpoints at the primary cell, each with its own lower-bound call,
+    then the conjunction ("both required")."""
+    lines, calls, n_min = [], [], None
+    for endpoint, name in (("did", "DiD"), ("gap", "GAP")):
+        more, t = endpoint_lines(arms, student, config, endpoint, name)
+        lines += more
+        if t is None or t[3] < 2:
+            calls.append(None)
+            continue
+        lines.append(f"  {name}: lower bound > 0: {'yes' if t[1] > 0 else 'no'}")
+        calls.append(t[1] > 0)
+        n_min = t[3] if n_min is None else min(n_min, t[3])
+    if None in calls:
+        lines.append("  both required: no verdict (an endpoint has fewer than 2 replicates)")
+    else:
+        call = "REPLICATED" if all(calls) else "NOT REPLICATED"
+        lines.append(f"  both required (DiD AND gap lower bounds > 0): {call}"
+                     f"{_provisional(n_min)}")
+    return lines
+
+
+def rho_lines(arms, config: str) -> List[str]:
+    """METHOD D7: rho@10 student - teacher at `config`, replicated iff the 95% t-interval
+    excludes 0. The direction is printed: an interval below 0 excludes 0 too, with the
+    student BELOW the teacher."""
+    d = arms.get("rho_diff")
+    d = None if d is None else d[d.config == config].sort_values("replicate")
+    if d is None or d.empty:
+        return [f"  (no rho@10 for both models at {config} in spectrum_summary.csv; "
+                f"no verdict)"]
+    lines = [f"  {r.replicate}  rho@10 student - teacher {r.rho_diff_at_10:+.4f}"
+             for _, r in d.iterrows()]
+    more, (m, lo, hi, n) = _interval_lines(d.rho_diff_at_10.to_numpy(), "rho@10 diff")
+    lines += more
+    if n >= 2:
+        call = ("REPLICATED (student above teacher)" if lo > 0 else
+                "EXCLUDES 0 WITH THE STUDENT BELOW THE TEACHER" if hi < 0 else
+                "NOT REPLICATED")
+        lines.append(f"  interval excludes 0: {call}{_provisional(n)}")
+    else:
+        lines.append("  no verdict (fewer than 2 replicates)")
     return lines
 
 
@@ -415,8 +451,8 @@ def pivots(agg, metric, models):
     return mean.loc[order, cols], sd.loc[order, cols]
 
 
-def draw_all(agg, out, teacher, student, label, floor=None, floor_label="",
-             pca_logx=False, linear_max_k=200):
+def draw_all(agg, out, teacher, student, label, n_cond, floor=None, floor_label="",
+             pca_logx=False, linear_max_k=200, signal_note=""):
     models = [teacher, student]
     fl = floor[0] if floor else None
     fl_cap = (f" Horizontal line: {floor_label}." if floor else "")
@@ -425,6 +461,7 @@ def draw_all(agg, out, teacher, student, label, floor=None, floor_label="",
     fl_def = (f" Floor (0%): {floor_label}." if floor else "")
     colors = figures.assign_colors(models, teacher)
     head = f"{label} - " if label else ""
+    conds = f"{n_cond} conditions"
     written = []
 
     def lines(metric, fname, title, ylabel, caption, hline=None, drop_fp=False,
@@ -444,37 +481,39 @@ def draw_all(agg, out, teacher, student, label, floor=None, floor_label="",
                              hline_force=hline_force, yerr=sd, **kw)
         written.append(path)
 
-    lines("auc_primary", "fig_auroc.png", "Probe AUROC on PTQ features",
-          "AUROC, mean over 15 primary conditions",
-          "Refit probe, ptq_best, 5x5 CV within each replicate's holdout." + fl_cap,
+    lines("auc_nested_primary", "fig_auroc.png", "Probe AUROC on PTQ features",
+          f"AUROC (nested C), mean over {conds}",
+          "Refit probe, ptq_best, 5x5 CV with nested C within each replicate's holdout."
+          + fl_cap,
           hline=fl, hline_label="random-init" if floor else "", hline_force=True)
     lines("signal_retained", "fig_signal_retained.png",
           f"Signal retention under quantization{' — ' + label if label else ''}, "
-          f"all 15 conditions",
+          f"all {conds}",
           "% of teacher-FP signal above random init retained",
-          "100 x (AUROC - floor) / (teacher FP AUROC - floor), means over the 15 primary "
-          "conditions; 100 = teacher FP (dashed line), 0 = an untrained network." + fl_def,
-          hline=100.0, hline_label="teacher full precision", annotate=("w4a4", "w2a4"),
+          f"100 x (AUROC - floor) / (teacher FP AUROC - floor), means over the {conds}; "
+          "100 = teacher FP (dashed line), 0 = an untrained network." + fl_def + signal_note,
+          hline=100.0, hline_label="teacher full precision", annotate=("w4a4", "w3a4"),
           legend_loc="lower left", labels={teacher: f"teacher{' (' + label + ')' if label else ''}"},
           no_head=True)
-    lines("drop_from_own_fp", "fig_drop.png", "AUROC lost to quantization",
-          "drop from own FP AUROC", "Positive = worse than the same model at FP.",
+    lines("drop_from_own_fp_nested", "fig_drop.png", "AUROC lost to quantization",
+          "drop from own FP AUROC (nested C)", "Positive = worse than the same model at FP.",
           hline=0.0, drop_fp=True)
     lines("rho_teacher_at_10", "fig_rho10.png",
           "Alignment with the teacher-FP top-10 PCs", "rho@10 vs teacher FP",
-          EXPLORATORY + " Mean per-scan correlation with teacher-FP coordinates over "
-          "its top-10 principal components.")
+          "Mean per-scan correlation with teacher-FP coordinates over its top-10 principal "
+          "components. Student minus teacher at w4a4 is the pre-registered geometry "
+          "endpoint (METHOD D7); its verdict is in summary.txt.")
     lines("rho_own_at_10", "fig_rho10_own.png",
           "Alignment with own-FP coordinates, top-10 teacher-FP PCs", "rho@10 vs own FP",
-          EXPLORATORY + " Same basis, each model against its own FP: isolates what "
+          DESCRIPTIVE + " Same basis, each model against its own FP: isolates what "
           "quantization did from fine-tuning drift.")
     lines("marg_shift_own_sd", "fig_marginals_shift.png",
           "Marginal shift under quantization", "median |shift| / own-FP s.d.",
-          EXPLORATORY + " Median over the teacher-FP top-10 variance dimensions.",
+          DESCRIPTIVE + " Median over the teacher-FP top-10 variance dimensions.",
           hline=0.0)
     lines("marg_sd_ratio_own", "fig_marginals_sd_ratio.png",
           "Marginal width under quantization", "median s.d. / own-FP s.d.",
-          EXPLORATORY + " Median over the teacher-FP top-10 variance dimensions; "
+          DESCRIPTIVE + " Median over the teacher-FP top-10 variance dimensions; "
           "1 = width preserved.", hline=1.0)
 
     def bands(metric, fname, title, ylabel, caption, hline=None, hline_label="",
@@ -505,29 +544,21 @@ def draw_all(agg, out, teacher, student, label, floor=None, floor_label="",
 
     bands("rho_k", "fig_rho_k.png", "Per-component alignment with teacher FP",
           "rho_k vs teacher FP",
-          EXPLORATORY + " Band = ± s.d. over replicates. Correlation of each cell's "
+          DESCRIPTIVE + " Band = ± s.d. over replicates. Correlation of each cell's "
           "coordinate along teacher-FP PC k with the teacher's own.", cap_k=True)
     bands("pc_probe_auc", "fig_pc_auroc_k.png",
           "Probe AUROC inside the teacher-FP top-k subspace", "AUROC, mean over conditions",
-          EXPLORATORY + " Band = ± s.d. over replicates. Probe refit on the leading k "
-          "teacher-FP components." + fl_cap,
-          hline=fl, hline_label="random-init (full features)" if floor else "", cap_k=True)
-    if floor:
-        bands("pc_signal_retained", "fig_pc_signal_retained_k.png",
-              "Signal retained inside the teacher-FP top-k subspace",
-              "% of teacher-FP signal above random-init",
-              EXPLORATORY + " Band = ± s.d. over replicates. 100 x (AUROC_k - floor) / "
-              "(teacher FP unprojected AUROC - floor), means over conditions; dashed line "
-              "= teacher FP on all dimensions." + fl_def,
-              hline=100.0, hline_label="teacher FP (all dims)", cap_k=True)
-    else:
-        bands("pc_probe_retention", "fig_retention_k.png",
-              "Probe signal inside the teacher-FP top-k subspace",
-              "retention vs teacher FP (chance floor)",
-              EXPLORATORY + " Band = ± s.d. over replicates. Probe refit on the leading k "
-              "teacher-FP components; one common denominator (teacher FP, unprojected). "
-              "Chance floor: pass --random-probe for the random-init version.",
-              hline=1.0, cap_k=True)
+          DESCRIPTIVE + " Band = ± s.d. over replicates. Unscaled probe refit on the "
+          "leading k raw teacher-FP components (a different estimator from the nested "
+          "AUROC above, so no floor line is drawn here).", cap_k=True)
+    bands("pc_signal_retained", "fig_pc_signal_retained_k.png",
+          "Signal retained inside the teacher-FP top-k subspace",
+          "% of teacher-FP signal above the floor nets",
+          DESCRIPTIVE + " Band = ± s.d. over replicates. 100 x (AUROC_k - floor) / "
+          "(teacher FP unprojected AUROC - floor), means over conditions, with the floor "
+          "nets' unprojected probe as the floor (probe_rank_grid); dashed line = teacher "
+          "FP on all dimensions.",
+          hline=100.0, hline_label="teacher FP (all dims)", cap_k=True)
     return written
 
 
@@ -539,7 +570,8 @@ def densities(dirs, teacher, student, out, label, n_dims=10, ncol=5):
     for d in dirs:
         f = os.path.join(d, FEATURES[0])
         if os.path.exists(f):
-            z = np.load(f, allow_pickle=False)
+            from rsqr_eval._analysis import open_features
+            z = open_features(f)
             if "cells" in z.files:
                 loaded.append((replicate_name(d), z, marginals.load_cells(z)))
     if not loaded:
@@ -610,19 +642,8 @@ def main(argv=None):
     p.add_argument("--student", required=True)
     p.add_argument("--scheme", default="ptq_best")
     p.add_argument("--endpoint-config", default="w4a4")
-    p.add_argument("--secondary-config", default="w2a4")
+    p.add_argument("--secondary-config", default="w3a4", help="METHOD D3b")
     p.add_argument("--label", default="")
-    p.add_argument("--floor-dir", default="randinit",
-                   help="per-replicate random-init floor: <replicate>/<floor-dir>/report/"
-                        "probe_results.csv beside each grid (PROTOCOL §8.3). Used when "
-                        "every replicate has one; otherwise --random-probe is the fallback")
-    p.add_argument("--random-probe", default=None,
-                   help="FALLBACK floor when no per-replicate floor exists: one "
-                        "per-condition probe CSV of untrained nets (condition, model, auc), "
-                        "applied to every replicate and labelled provisional")
-    p.add_argument("--random-label",
-                   default="random-init, PILOT holdout (not per replicate)",
-                   help="where the floor comes from; printed in captions and summary.txt")
     p.add_argument("--n-dims", type=int, default=10, help="density panels")
     p.add_argument("--pca-xscale", choices=("linear", "log"), default="linear",
                    help="x-axis (k) of the PCA figures")
@@ -643,111 +664,107 @@ def main(argv=None):
         sys.exit("[seeds_report] no replicate directories")
 
     arms, missing = load(dirs, [args.teacher, args.student], args.scheme)
-    ids = check(dirs, arms.get("probes"))
+    probes = arms.get("probes")
+    if probes is not None:
+        absent = [m for m in (args.teacher, args.student) if m not in set(probes.model)]
+        if absent:
+            sys.exit(f"[seeds_report] {absent} not in any replicate's summary_by_cell.csv "
+                     f"(check --teacher / --student)")
+    ids = check(dirs, probes)
     for m in missing:
         print(f"[seeds_report] missing {m}")
-
     conds = replicate_conditions(dirs)
-    arms.update(nested_arm(arms, args.teacher, args.student, conds))
+    floors = replicate_floors(dirs, arms.get("signal"))
+    arms.update(endpoint_arm(arms))
+    arms.update(rho_diff_arm(arms, args.teacher, args.student))
+    arms.update(derived_arms(arms))
 
-    # The floor: per replicate if every replicate has one (the protocol's), else the
-    # single provisional --random-probe table. `floor` is what the AUROC figures draw: the
-    # SWEPT floor, because those figures plot the swept auc_primary.
-    floor, floor_label, floor_lines = None, "", []
-    floors = replicate_floors(dirs, conds, args.floor_dir) if conds else None
-    if floors:
-        sw = np.array([f["swept"] for f in floors.values()])
-        floor = (float(sw.mean()), float(sw.std(ddof=1)) if len(sw) > 1 else np.nan,
-                 len(sw))
-        floor_label = (f"random-init, per replicate ({len(sw)} holdouts): mean swept AUROC "
-                       f"{floor[0]:.4f}")
-        nested_ok = all(np.isfinite(f["nested"]) for f in floors.values())
-        arms.update(signal_retained(arms, floors, args.teacher, nested=nested_ok))
-        floor_lines = [f"  {rep}: nested {f['nested']:.4f}  swept {f['swept']:.4f}  "
-                       f"({f['n_nets']} nets)  {f['path']}" for rep, f in floors.items()]
-        if not nested_ok:
-            floor_lines.append("  WARNING: some floor lacks auc_nested; signal retained "
-                               "computed on SWEPT AUROC, not the protocol's estimator")
-    elif args.random_probe:
-        if not conds:
-            sys.exit("[seeds_report] --random-probe needs report/conditions.json for the "
-                     "condition set")
-        floor = random_floor(args.random_probe, conds)
-        floor_label = (f"{args.random_label}: AUROC {floor[0]:.4f}"
-                       + (f" ± {floor[1]:.4f} s.d. over {floor[2]} nets"
-                          if floor[2] > 1 else ""))
-        reps = {replicate_name(d) for d in dirs}
-        arms.update(signal_retained(
-            arms, {r: {"swept": floor[0], "nested": np.nan} for r in reps}, args.teacher,
-            nested=False))
-        floor_lines = [f"  PROVISIONAL: {floor_label}; source {args.random_probe}. "
-                       f"PROTOCOL §8.3 wants it per replicate (<rN>/{args.floor_dir}/); "
-                       f"signal retained below is on SWEPT AUROC against this one floor."]
+    # The AUROC figure plots the nested AUROC, so its floor line is the nested floor, and
+    # only when every replicate's signal retained was computed on it.
+    measured = [f for f in floors.values() if np.isfinite(f["floor"])]
+    floor, floor_label = None, ""
+    if measured and all(f["estimator"] == "auc_nested" for f in measured):
+        v = np.array([f["floor"] for f in measured])
+        floor = (float(v.mean()), float(v.std(ddof=1)) if len(v) > 1 else np.nan, len(v))
+        floor_label = (f"random-init floor nets, per replicate ({len(v)} holdouts): mean "
+                       f"nested AUROC {floor[0]:.4f}")
+    floor_lines = [f"  {rep}: {f['floor']:.4f} ({f['estimator']}), floor nets "
+                   f"{', '.join(f['models'])}" if np.isfinite(f["floor"]) else
+                   f"  {rep}: floor nets {', '.join(f['models'])}; no signal_retained.csv"
+                   for rep, f in floors.items()]
 
     os.makedirs(args.out, exist_ok=True)
     for arm, df in arms.items():
         df.to_csv(os.path.join(args.out, f"seeds_{arm}.csv"), index=False)
     agg = aggregate(arms)
     agg.to_csv(os.path.join(args.out, "seeds_summary.csv"), index=False)
-    written = draw_all(agg, args.out, args.teacher, args.student, args.label,
+    est = {f["estimator"] for f in floors.values() if f["estimator"]}
+    signal_note = ("" if est <= {"auc_nested"} else
+                   " On SWEPT AUROC: analyze fell back because not every cell carried "
+                   "auc_nested.")
+    written = draw_all(agg, args.out, args.teacher, args.student, args.label, len(conds),
                        floor, floor_label, pca_logx=args.pca_xscale == "log",
-                       linear_max_k=args.linear_max_k)
+                       linear_max_k=args.linear_max_k, signal_note=signal_note)
     dens, dens_notes = ([], []) if args.no_densities else densities(
         dirs, args.teacher, args.student, args.out, args.label, args.n_dims)
     written += dens
 
+    nc = f"{len(conds)} conditions"
     L = [f"{args.label + ' ' if args.label else ''}cross-seed report",
          f"replicates: {', '.join(replicate_name(d) for d in dirs)}"
          + (f"   split_ids: {ids}" if ids else ""),
          f"teacher={args.teacher}  student={args.student}  scheme={args.scheme}",
          "Every number: mean ± s.d. over replicates (ddof=1), n in parentheses. "
-         "Pilot excluded.", ""]
+         "Pilot excluded. Absolute AUROC is optimistic (masked -1 labels leave an easier "
+         "population); the differences between models on the same scans are not.", ""]
     sections = [
-        ("Probe AUROC, 15 primary conditions, NESTED C (PROTOCOL §7 primary)",
-         "auc_nested_primary", 4),
+        (f"Probe AUROC, {nc}, NESTED C (primary estimator)", "auc_nested_primary", 4),
         ("DiD on nested AUROC = teacher drop - student drop (positive favours the student)",
          "did_nested", 4),
-        ("Signal retained, % of teacher FP above the random-init floor (§8.3)",
-         "signal_retained", 1),
-        ("Probe AUROC, 15 primary conditions, swept C (descriptive, optimistic)",
-         "auc_primary", 4),
+        ("Quantized gap on nested AUROC = student - teacher (positive favours the student)",
+         "gap_nested", 4),
+        ("AUROC drop from own FP, nested C", "drop_from_own_fp_nested", 4),
+        ("Signal retained, % of teacher FP above the random-init floor (METHOD D6)"
+         + (", on SWEPT AUROC (analyze fell back: not every cell had auc_nested)"
+            if signal_note else ""), "signal_retained", 1),
+        (f"Probe AUROC, {nc}, swept C (descriptive, optimistic)", "auc_primary", 4),
         ("AUROC drop from own FP, swept C", "drop_from_own_fp", 4),
         ("DiD on swept AUROC (descriptive)", "did", 4),
-        (f"rho@10 vs teacher FP -- {EXPLORATORY}", "rho_teacher_at_10", 3),
-        (f"rho@10 vs own FP -- {EXPLORATORY}", "rho_own_at_10", 3),
-        (f"marginals, median |shift| / own-FP s.d. -- {EXPLORATORY}",
+        ("Quantized gap on swept AUROC (descriptive)", "gap", 4),
+        ("rho@10 vs teacher FP", "rho_teacher_at_10", 3),
+        (f"rho@10 vs own FP -- {DESCRIPTIVE}", "rho_own_at_10", 3),
+        (f"marginals, median |shift| / own-FP s.d. -- {DESCRIPTIVE}",
          "marg_shift_own_sd", 3),
-        (f"marginals, median s.d. ratio vs own FP -- {EXPLORATORY}",
+        (f"marginals, median s.d. ratio vs own FP -- {DESCRIPTIVE}",
          "marg_sd_ratio_own", 3),
     ]
     for title, metric, digits in sections:
         L += [f"=== {title} ===", table(agg, metric, digits), ""]
-    pc_metric, pc_title, pc_d = (
-        ("pc_signal_retained", "signal retained (% of teacher FP above random-init)", 1)
-        if floor else ("pc_probe_retention", "probe retention (chance floor)", 3))
-    ret = agg[agg.metric == pc_metric]
+    ret = agg[agg.metric == "pc_signal_retained"]
     if not ret.empty:
         ret = ret.assign(k=ret.k.astype(int), cell=ret.apply(
-            lambda r: f"{r['mean']:.{pc_d}f}±{r['sd']:.{pc_d}f}" if np.isfinite(r["sd"])
-            else f"{r['mean']:.{pc_d}f}", axis=1))
+            lambda r: f"{r['mean']:.1f}±{r['sd']:.1f}" if np.isfinite(r["sd"])
+            else f"{r['mean']:.1f}", axis=1))
         piv = ret.pivot_table(index=["config", "model"], columns="k", values="cell",
                               aggfunc="first")
         piv = piv.reindex(sorted(piv.index, key=lambda i: (config_key(i[0]), i[1])))
-        L += [f"=== {pc_title} in the teacher-FP top-k subspace -- {EXPLORATORY} ===",
-              piv.to_string(), ""]
+        L += [f"=== signal retained (% of teacher FP above the floor nets) in the teacher-FP "
+              f"top-k subspace -- {DESCRIPTIVE} ===", piv.to_string(), ""]
 
-    L += [f"=== PROTOCOL.md §8.1-8.2 primary endpoint: DiD at {args.endpoint_config}, "
-          f"nested AUROC (the one t-interval in this report) ===",
-          *verdict_lines(arms, args.teacher, args.student, args.endpoint_config, conds,
-                         primary=True), "",
-          f"=== §8.3 secondary, descriptive: DiD at {args.secondary_config}, nested AUROC ===",
-          *verdict_lines(arms, args.teacher, args.student, args.secondary_config, conds,
-                         primary=False), ""]
-    L += ["=== random-init floor ===",
-          *(floor_lines or [f"  none (no <rN>/{args.floor_dir}/report/probe_results.csv for "
-                            f"every replicate, and no --random-probe)"]), ""]
+    L += [f"=== METHOD D5 primary endpoints at {args.endpoint_config}, nested AUROC: DiD AND "
+          f"quantized gap, both required ===",
+          *primary_lines(arms, args.student, args.endpoint_config), "",
+          f"=== METHOD D7 geometry endpoint: rho@10 student - teacher at "
+          f"{args.endpoint_config} ===",
+          *rho_lines(arms, args.endpoint_config), "",
+          f"=== D3b secondary cell {args.secondary_config}, nested AUROC: reported, no "
+          f"decision rule ==="]
+    for endpoint, name in (("did", "DiD"), ("gap", "GAP")):
+        L += endpoint_lines(arms, args.student, args.secondary_config, endpoint, name)[0]
+    L += ["", "=== random-init floor (METHOD D6, per replicate) ===",
+          *(floor_lines or ["  none (no report/conditions.json)"]), ""]
     if dens_notes:
-        L += [f"=== density panels -- {EXPLORATORY} ===", *dens_notes, ""]
+        L += [f"=== density panels -- {DESCRIPTIVE} ===", *dens_notes, ""]
     if missing:
         L += ["=== missing inputs ===", *[f"  {m}" for m in missing], ""]
     L += ["=== figures ===", *[f"  {w}" for w in written]]

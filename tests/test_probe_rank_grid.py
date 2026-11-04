@@ -474,7 +474,8 @@ def test_the_stage_reads_floor_nets_from_the_stamp_and_probes_every_config(tmp_p
     d.update(names=np.array([f"s{i}" for i in range(len(y))]),
              models=np.array(["teacher", "s1", "rand_s0"]),
              configs=np.array(["fp", "w4a4", "w3a3"]), schemes=np.array(["ptq_best"]),
-             floor_models=np.array(["rand_s0"]), feature_set=np.array("holdout"))
+             floor_models=np.array(["rand_s0"]), feature_set=np.array("holdout"),
+             split_id=np.array("test_split"))
     np.savez(tmp_path / "features.npz", **d)
     out = tmp_path / "rep"
     main(["--features", str(tmp_path / "features.npz"), "--out", str(out),
@@ -504,7 +505,8 @@ def test_a_stamped_floor_net_is_never_a_student_even_if_not_named(tmp_path):
              "rand_s1|fp|fp|feat_rand_s1__fp": rng.standard_normal(X.shape)}
     d = payload(cells, y)
     d.update(names=np.array([f"s{i}" for i in range(len(y))]),
-             floor_models=np.array(["rand_s0", "rand_s1"]), feature_set=np.array("holdout"))
+             floor_models=np.array(["rand_s0", "rand_s1"]), feature_set=np.array("holdout"),
+             split_id=np.array("test_split"))
     np.savez(tmp_path / "features.npz", **d)
     out = tmp_path / "rep"
     main(["--features", str(tmp_path / "features.npz"), "--out", str(out),
@@ -531,6 +533,7 @@ def _stage_file(path, floor=True, teacher_w4a4=True):
         cells["rand_s0|fp|fp|feat_rand_s0__fp"] = rng.standard_normal(X.shape)
     d = payload(cells, y)
     d.update(names=np.array([f"s{i}" for i in range(len(y))]), feature_set=np.array("holdout"),
+             split_id=np.array("test_split"),
              floor_models=np.array(["rand_s0"] if floor else [], dtype=str))
     np.savez(path, **d)
     return str(path)

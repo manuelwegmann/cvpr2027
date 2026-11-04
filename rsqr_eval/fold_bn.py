@@ -66,11 +66,11 @@ Four gates run before anything is written, because a wrong fold is silent:
       is given. Folding recalibrated statistics is the permanent form of applying them at
       runtime, so the FP features should be *identical* on matched hardware.
 
-    python -m rsqr_eval.fold_bn --split runs/.../split.json \
-        --out runs/pillar0_paper --n-calib 256 --n-dev 256 --submit
+    python -m rsqr_eval.fold_bn --split runs/<rN>/split.json --split-seed <N> \
+        --out runs/<rN> --n-calib 256 --n-dev 256
 
-    python -m rsqr_eval.fold_bn --model merlin --split runs/.../split.json \
-        --out runs/merlin_paper2 --bn-stats published --n-calib 64 --n-dev 128 --submit
+    python -m rsqr_eval.fold_bn --model merlin --split runs/.../split.json --split-seed <N> \
+        --out runs/merlin_paper2 --bn-stats published --n-calib 64 --n-dev 128
 """
 
 import argparse
@@ -85,7 +85,7 @@ from torch.utils.data import DataLoader, Subset
 from rsqr.ptq import bn_modules, collect_bn_stats
 from rsqr._provenance import provenance
 from rsqr_eval._analysis import open_features                 # noqa: E402
-from rsqr_eval.splits import CALIB_SEED, resolve_and_persist
+from rsqr_eval.splits import resolve_and_persist
 
 
 def _loader(dataset, idx, batch_size, workers=4):
@@ -135,10 +135,10 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--n-calib", type=int, default=256)
     ap.add_argument("--n-dev", type=int, default=256)
-    ap.add_argument("--split-seed", type=int, default=CALIB_SEED,
-                    help="seed for carving calib/dev out of a BASE split's fit pool. One "
-                         "per replicate; the default reproduces every run before seed "
-                         "replication existed. Ignored when --split is already derived.")
+    ap.add_argument("--split-seed", type=int, default=None,
+                    help="seed for carving calib/dev out of a BASE split's fit pool: the "
+                         "replicate seed. Required with a base split (no default, METHOD "
+                         "C8); ignored when --split is already derived.")
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--bn-stats", choices=("recalibrated", "published"),
                     default="recalibrated",

@@ -613,8 +613,16 @@ def test_train_cli_defaults_follow_the_method():
     decomposition on the holdout. (The pass-through to rsqr.fit is the train.py
     end-to-end test's job.)"""
     from rsqr_eval.train import build_parser
-    args = build_parser().parse_args(["--model", "x", "--split", "s.json", "--out", "o"])
+    base = ["--model", "x", "--split", "s.json", "--out", "o", "--seed", "1"]
+    args = build_parser().parse_args(base)
     assert args.early_stopping is True and (args.val_window, args.patience) == (3, 10)
     assert args.decomp_probe == "holdout"
-    assert build_parser().parse_args(["--model", "x", "--split", "s.json", "--out", "o",
-                                      "--no-early-stopping"]).early_stopping is False
+    assert build_parser().parse_args(base + ["--no-early-stopping"]).early_stopping is False
+
+
+def test_train_requires_the_replicate_seed():
+    """METHOD C8: no default seed (the archive's 42 silently reproduced pre-replication
+    runs)."""
+    from rsqr_eval.train import build_parser
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(["--model", "x", "--split", "s.json", "--out", "o"])

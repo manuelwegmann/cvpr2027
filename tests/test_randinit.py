@@ -142,6 +142,7 @@ def _features(path, cells, names, seed=0, floors=None):
     payload["schemes"] = np.array(["ptq_best"])
     if floors is not None:
         payload["floor_models"] = np.array(floors, dtype=str)
+    payload["feature_set"], payload["split_id"] = np.array("holdout"), np.array("test_split")
     np.savez_compressed(path, **payload)
     return path
 

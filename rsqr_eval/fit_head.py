@@ -134,8 +134,7 @@ def main():
     # so their feature_set stamps must differ and are checked individually above.
     assert_same_partition([(args.fit_features, fit_blob),
                            (args.holdout_features, ho_blob)], keys=("split_id",))
-    head_split_id = (str(ho_blob["split_id"]) if "split_id" in ho_blob.files
-                     else str(load_ptq_split(args.split).get("split_id") or ""))
+    head_split_id = str(ho_blob["split_id"])        # required by open_features (METHOD H)
 
     # The two files are extracted by separate jobs; a condition-column reorder between them
     # would silently pair one finding's labels against another's.
@@ -160,7 +159,13 @@ def main():
     # and calib + dev are exactly the finetune's validation scans. The first Pillar-0 run
     # (job 4847) fit on all 1028 labelled rows = 835 train + 193 val, which read val AUROC
     # 0.93 against a holdout 0.81 and biased early stopping toward the earliest checkpoint.
-    train_names = set(load_ptq_split(args.split)["train_names"])
+    # The feature files' split_id must be the --split the train names come from.
+    split = load_ptq_split(args.split)
+    if head_split_id != str(split["split_id"]):
+        sys.exit(f"[fit_head] the feature files are split {head_split_id} but --split "
+                 f"{args.split} is {split['split_id']}: the train names would come from "
+                 f"another partition")
+    train_names = set(split["train_names"])
     in_train = np.array([n in train_names for n in fit_names])
     if not in_train.any():
         sys.exit("no fit-feature rows are in the split's train_names; wrong --split?")
@@ -205,7 +210,7 @@ def main():
         np.savez(os.path.join(args.out, f"head_{model}_{config}.npz"),
                  w=w, b=b, C=np.float64(C), cell=np.array(cell),
                  condition=np.array(args.condition), feat_dim=np.int64(len(w)),
-                 split_id=np.array(head_split_id or ""))
+                 split_id=np.array(head_split_id))
         with open(os.path.join(args.out, f"floor_{model}_{config}.txt"), "w") as fh:
             fh.write(f"{ho_auc:.6f}\n")
 

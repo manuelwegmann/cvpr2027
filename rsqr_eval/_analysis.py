@@ -28,33 +28,36 @@ from rsqr_eval.labels import MISSING, PROTOCOL_15, resolve_conditions
 # being written and neither was ever read, so the protection their comments describe did
 # not exist. Every loader in the project now goes through `open_features`.
 #
-# Files written before the stamps existed carry neither. An absent stamp warns, because
-# refusing them would orphan every artifact on disk; a stamp that is present and WRONG is
-# fatal, because that is a real mismatch rather than an unknown one.
+# Both stamps are required (METHOD H): a file without one is refused, exactly like a file
+# whose stamp is wrong. The archive tolerated unstamped files so as not to orphan its old
+# artifacts; nothing from the archive is ported, so that path is gone.
 
-_UNSTAMPED_WARNED = set()
+STAMPS = ("feature_set", "split_id")
 
 
 def _stamp(z, key):
-    return str(z[key]) if key in getattr(z, "files", ()) else None
+    """The stamp's value, or None if it is absent or empty."""
+    if key not in getattr(z, "files", ()):
+        return None
+    return str(z[key]) or None
 
 
 def open_features(path: str, *, expect: str = "holdout", allow_pickle: bool = False):
     """`np.load` a features.npz, enforcing its partition stamps.
 
-    `expect=None` skips the `feature_set` check, for the callers that legitimately take
-    either partition (`fit_head` reads a fit file and a holdout file in one go).
+    Both `feature_set` and `split_id` must be present. `expect=None` skips the
+    `feature_set` VALUE check, for the callers that legitimately take either partition
+    (`fit_head` reads a fit file and a holdout file in one go); the stamp itself is still
+    required.
     """
     z = np.load(path, allow_pickle=allow_pickle)
+    missing = [k for k in STAMPS if _stamp(z, k) is None]
+    if missing:
+        sys.exit(f"[analysis] {path} carries no {' / '.join(missing)} stamp, so the "
+                 f"partition it holds cannot be verified (METHOD H: there is no unstamped "
+                 f"path). Re-extract it, or re-merge it with merge_features.")
     feature_set = _stamp(z, "feature_set")
-
-    if feature_set is None:
-        if path not in _UNSTAMPED_WARNED:
-            _UNSTAMPED_WARNED.add(path)
-            print(f"[analysis] WARNING {path} carries no 'feature_set' stamp (written "
-                  f"before stamping, or by a merge that dropped it). Its partition cannot "
-                  f"be verified — confirm by hand that it is the {expect or 'intended'} set.")
-    elif expect is not None and feature_set != expect:
+    if expect is not None and feature_set != expect:
         sys.exit(
             f"[analysis] {path} is the {feature_set!r} feature set, but this stage needs "
             f"{expect!r}. Probing the fit pool as if it were the holdout cross-validates "
@@ -80,7 +83,8 @@ def assert_same_partition(pairs, keys=("split_id", "feature_set")) -> None:
         for key in keys:
             value = _stamp(z, key)
             if value is None:
-                continue
+                sys.exit(f"[analysis] {path} carries no {key!r} stamp (METHOD H: there is "
+                         f"no unstamped path)")
             if key in seen and seen[key][0] != value:
                 sys.exit(
                     f"[analysis] {path} has {key}={value!r} but {seen[key][1]} has "
@@ -139,9 +143,8 @@ def load_features(paths: Sequence[str], teacher: str,
     out["cells"] = np.array(cells)
     floors = [str(f) for _, z in opened if "floor_models" in z.files for f in z["floor_models"]]
     out["floor_models"] = np.array(list(dict.fromkeys(floors)), dtype=str)
-    stamp = _stamp(base, "split_id")
     print(f"[analysis] merged {len(paths)} feature file(s) -> {len(cells)} cells "
-          f"[{expect}, split_id {stamp or 'unstamped'}]")
+          f"[{expect}, split_id {_stamp(base, 'split_id')}]")
     return out
 
 

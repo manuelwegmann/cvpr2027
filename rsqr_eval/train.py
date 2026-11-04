@@ -1,7 +1,10 @@
 """Stage 1 — fit an RSQR student for any backbone.
 
-    python -m rsqr_eval.train --model ctclip --w-bits 4 8 --a-bits 4 8 \
-        --split runs/paper/ptq_split.json --out runs/paper/s_rand --submit
+    python -m rsqr_eval.train --model pillar0 --w-bits 4 8 --a-bits 4 8 \
+        --ckpt runs/<rN>/T_star.pt --split runs/<rN>/ptq_split.json --seed <N> \
+        --out runs/<rN>/s_rand
+
+`--seed` is the replicate seed and must be the one the split was carved with (METHOD C8).
 
 Backbone-agnostic: it asks `rsqr_eval.models.<name>` for a model and a dataset and hands
 both to `rsqr.fit`. Replaces the CT-CLIP-specific `examples/ctclip_merlin.py`.
@@ -86,10 +89,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "same model/data/split, so computing it once saves hours and "
                          "guarantees every student trains against identical targets")
     ap.add_argument("--max-samples", type=int, default=-1, help="cap train scans (smoke runs)")
-    ap.add_argument("--seed", type=int, default=42,
-                    help="seeds the label-free 90/10 split, batch order and torch RNG. The "
-                         "per-step bit-width draw is deliberately NOT seeded. Default 42 "
-                         "reproduces every run made before seeds were exposed.")
+    ap.add_argument("--seed", type=int, required=True,
+                    help="the replicate seed (METHOD C8): seeds the label-free 90/10 split, "
+                         "batch order and torch RNG. The per-step bit-width draw is "
+                         "deliberately NOT seeded. Required: no default.")
     ap.add_argument("--decomp", action="store_true",
                     help="track the principal-component decomposition of the objective "
                          "during training (rsqr_eval.decomp): writes <out>/decomp.npz. "
@@ -127,6 +130,10 @@ def main():
 
     backbone = models.load(args.model)
     split = load_ptq_split(args.split)
+    # One replicate seed carves the split and seeds training (METHOD C8).
+    if split.get("seed") is not None and int(split["seed"]) != args.seed:
+        sys.exit(f"[train] --split {args.split} was carved with seed {split['seed']} but "
+                 f"--seed is {args.seed}: one replicate seed drives split and training")
 
     dataset = backbone.build_dataset()
     by_name = {backbone.sample_name(dataset, i): i for i in range(len(dataset))}

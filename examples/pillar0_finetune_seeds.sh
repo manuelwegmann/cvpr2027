@@ -177,7 +177,7 @@ for r in $REPLICATES; do
   else
     J_FEAT=$(submit "ftfeat_r$r" "" "$X_RES" \
       "mkdir -p $FT/stage0_fit && cp $RD/grid/ptq_selected.json $FT/stage0_fit/ \
-&& cp -r $RD/grid/calibration $FT/stage0_fit/ \
+&& cp -r $RD/grid/calibration $FT/stage0_fit/ && cp $RD/grid/ptq_split.json $FT/stage0_fit/ \
 && python -u -m rsqr_eval.extract --model pillar0 --split $RD/ptq_split.json \
 --ckpt teacher=$RD/T_star.pt --ckpt $STUDENT=$RD/$STUDENT/checkpoint_best.pt \
 --configs $FIT_CONFIGS --schemes ptq_best --feature-set fit --skip-selection \

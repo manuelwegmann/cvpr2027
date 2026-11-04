@@ -25,16 +25,15 @@ import numpy as np
 
 SHARED = ("names", "labels", "label_names")
 
-# Partition stamps. Not in SHARED because files written before stamping carry neither, and
-# refusing those would orphan every merged artifact already on disk. Checked when present
-# and — the part that was missing — CARRIED INTO THE MERGE. The payload used to be rebuilt
-# from SHARED alone, so every merged file silently lost `feature_set`; that is why
-# `runs/pillar0_paper/grid_all/features.npz` has none while its unmerged siblings do.
+# Partition stamps: required on every input (read through `_analysis.open_features`, METHOD
+# H), checked for agreement, and CARRIED INTO THE MERGE. The archive rebuilt the payload from
+# SHARED alone, so every merged file silently lost `feature_set`.
 STAMPS = ("feature_set", "split_id")
 
 
 def merge(paths, allow_overwrite=False):
-    files = [(p, np.load(p, allow_pickle=True)) for p in paths]
+    from rsqr_eval._analysis import open_features
+    files = [(p, open_features(p, expect=None, allow_pickle=True)) for p in paths]
     base_path, base = files[0]
 
     for path, z in files[1:]:
@@ -45,8 +44,6 @@ def merge(paths, allow_overwrite=False):
                     f"not see the same scans in the same order, so their rows do not "
                     f"correspond and merging them would mislabel every row.")
         for k in STAMPS:
-            if k not in base.files or k not in z.files:
-                continue
             if str(base[k]) != str(z[k]):
                 raise SystemExit(
                     f"[merge] {k!r} differs between {base_path} ({base[k]}) and {path} "
@@ -56,12 +53,7 @@ def merge(paths, allow_overwrite=False):
 
     payload = {k: base[k] for k in SHARED}
     for k in STAMPS:
-        present = [z[k] for _, z in files if k in z.files]
-        if present:
-            payload[k] = present[0]
-        else:
-            print(f"[merge] WARNING no input carries a {k!r} stamp; the merged file will "
-                  f"not carry one either and its partition cannot be verified downstream.")
+        payload[k] = base[k]
     cells, seen = [], {}
     for path, z in files:
         for cell in z["cells"]:

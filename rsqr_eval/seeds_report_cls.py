@@ -28,14 +28,14 @@ teacher at W4A4.
 import argparse
 import os
 import sys
-from typing import Dict, List
+from typing import List
 
 import numpy as np
-import pandas as pd
 
-from rsqr_eval import _slurm, figures
-from rsqr_eval.seeds_report import (aggregate, caption_n, check, config_key, pivots,
-                                    replicate_name, table)
+from rsqr_eval import _slurm, figures, seeds_report
+from rsqr_eval.seeds_report import (aggregate, caption_n, check, config_key,
+                                    endpoint_arm, pivots, replicate_name, rho_diff_arm,
+                                    table)
 
 ARMS = {
     "accuracy": "report/accuracy.csv",
@@ -65,61 +65,6 @@ METRICS = [
 ]
 
 DESCRIPTIVE = "Descriptive (METHOD F2)."
-
-
-def load(dirs: List[str], models: List[str], scheme: str):
-    """`{arm: long frame with a replicate column}` plus a list of what was missing.
-
-    Rows are kept for `models` only (`student` for endpoints.csv) and, where a scheme
-    column exists, for fp and `scheme` only.
-    """
-    frames: Dict[str, list] = {a: [] for a in ARMS}
-    missing = []
-    for d in dirs:
-        rep = replicate_name(d)
-        for arm, rel in ARMS.items():
-            path = os.path.join(d, rel)
-            if not os.path.exists(path):
-                missing.append(f"{rep}: {arm} ({rel})")
-                continue
-            df = pd.read_csv(path)
-            who = "student" if arm == "endpoints" else "model"
-            df = df[df[who].isin(models)]
-            if "scheme" in df.columns:
-                df = df[df.scheme.isin(["fp", scheme])]
-            df.insert(0, "replicate", rep)
-            frames[arm].append(df)
-    return {a: pd.concat(f, ignore_index=True) for a, f in frames.items() if f}, missing
-
-
-def endpoint_arm(arms) -> Dict[str, pd.DataFrame]:
-    """endpoints.csv (long) to one row per (replicate, student, config): did, gap,
-    did_nested, gap_nested."""
-    e = arms.get("endpoints")
-    if e is None or e.empty:
-        return {}
-    e = e.assign(metric=e.endpoint + np.where(e.estimator == "nested", "_nested", ""))
-    # pivot, not pivot_table: a duplicated row is an error, never silently averaged.
-    wide = e.pivot(index=["replicate", "student", "config"], columns="metric",
-                   values="value").reset_index().rename(columns={"student": "model"})
-    wide.columns.name = None
-    return {"ends": wide}
-
-
-def rho_diff_arm(arms, teacher: str, student: str) -> Dict[str, pd.DataFrame]:
-    """rho@10 (vs teacher FP) of the student minus the teacher's, per replicate and config:
-    the geometry quantity F2 names at W4A4. Differenced within a replicate before averaging,
-    so the s.d. is the spread of the difference, not of either term."""
-    s = arms.get("spectrum_summary")
-    if s is None or s.empty:
-        return {}
-    piv = s.pivot(index=["replicate", "config"], columns="model",
-                  values="rho_teacher_at_10")
-    if teacher not in piv.columns or student not in piv.columns:
-        return {}
-    d = (piv[student] - piv[teacher]).dropna().rename("rho_diff_at_10").reset_index()
-    d.insert(1, "model", student)
-    return {"rho_diff": d}
 
 
 def endpoint_lines(agg, student: str, configs: List[str]) -> List[str]:
@@ -234,11 +179,12 @@ def main(argv=None):
     if not dirs:
         sys.exit("[seeds_report_cls] no replicate directories")
 
-    arms, missing = load(dirs, [args.teacher, args.student], args.scheme)
+    arms, missing = seeds_report.load(dirs, [args.teacher, args.student], args.scheme,
+                                      ARMS)
     ids = check(dirs, arms.get("accuracy"))
     for m in missing:
         print(f"[seeds_report_cls] missing {m}")
-    arms.update(endpoint_arm(arms))
+    arms.update(endpoint_arm(arms, value="value"))
     arms.update(rho_diff_arm(arms, args.teacher, args.student))
 
     os.makedirs(args.out, exist_ok=True)

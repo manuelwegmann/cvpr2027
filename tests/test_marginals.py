@@ -60,7 +60,8 @@ def _features(path, n=200, d=16, seed=0, schemes=("ptq_best",), floor=False):
     payload.update(names=np.array([f"scan{i:04d}" for i in range(n)]),
                    labels=np.zeros((n, 1), dtype=np.float32),
                    label_names=np.array(["cond"]),
-                   cells=np.array(cells))
+                   cells=np.array(cells), feature_set=np.array("holdout"),
+                   split_id=np.array("test_split"))
     np.savez_compressed(path, **payload)
     return path
 
