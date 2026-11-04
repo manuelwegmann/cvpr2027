@@ -147,8 +147,16 @@ def observer_percentile(spec):
         return 100.0
     if spec.a_policy == "percentile":
         return spec.a_percentile
-    sys.exit(f"a_policy={spec.a_policy!r} has no training-time observer equivalent; "
-             f"only percentile and minmax activation clips can be tracked during QAT")
+    return None
+
+
+def tracks_ranges(spec):
+    """Whether the activation ranges follow the activations during QAT (METHOD B11).
+
+    An `mse` clip has no running-observer equivalent, so its ranges stay frozen at Stage
+    0's calibrated values for the whole run (METHOD E7, open question 5, 2026-11-04).
+    """
+    return observer_percentile(spec) is not None
 
 
 def seeded_observers(model, spec, calibration):
@@ -158,9 +166,12 @@ def seeded_observers(model, spec, calibration):
     makes step 0 the same quantized network Stage 0 extracted the head's features from.
     Attention sites are not `named_modules()`, so `attach_observers` cannot create them;
     they are created here from the histogram keys instead. During phase 2 the observers
-    keep tracking the moving activations by EMA, from that starting point.
+    keep tracking the moving activations by EMA, from that starting point -- unless the
+    clip is `mse` (`tracks_ranges` is False): then they hold Stage 0's ranges and are never
+    updated, and their percentile is a placeholder.
     """
     pct = observer_percentile(spec)
+    pct = 100.0 if pct is None else pct
     observers = attach_observers(model, percentile=pct)
     n_layer = n_attn = 0
     for key, hist in calibration.hists.items():
@@ -172,6 +183,21 @@ def seeded_observers(model, spec, calibration):
             n_layer += 1
         obs.lo, obs.hi = hist.range_for(spec)
     return observers, n_layer, n_attn
+
+
+def snapshot_ranges(observers):
+    """`{key: (lo, hi)}` of every observer, or None for a run without observers."""
+    return None if observers is None else {k: (o.lo, o.hi) for k, o in observers.items()}
+
+
+def set_ranges(observers, ranges):
+    """Put a `snapshot_ranges` record back (METHOD E6: score with the selected step's)."""
+    if observers is None:
+        return
+    if set(ranges or {}) != set(observers):
+        sys.exit("[finetune] saved observer ranges do not match this model's layers")
+    for k, (lo, hi) in ranges.items():
+        observers[k].lo, observers[k].hi = lo, hi
 
 
 def quant_ctx(model, spec, observers, update_observers, exempt, exempt_bits,
@@ -201,8 +227,8 @@ def quant_ctx(model, spec, observers, update_observers, exempt, exempt_bits,
 # nothing on disk. Rerunning the same command now finds TRAIN_STATE without results.json
 # and only scores. Three things besides the weights must come back for that score to be
 # the one the original run would have written:
-#   * the observers' ranges at the END of training -- they track activations by EMA and
-#     the holdout pass reads them; re-seeding from calibration would score another
+#   * the observers' ranges at the SELECTED step (METHOD E6) -- they track activations by
+#     EMA and the holdout pass reads them; re-seeding from calibration would score another
 #     quantizer;
 #   * the step-0 frozen-head scores (the in-run baseline and the gate's paired reference);
 #   * the selection record (best step, stop reason, trace) that results.json reports.
@@ -262,9 +288,13 @@ def _forward(model, x, ctx, use_amp):
 
 
 @torch.no_grad()
-def evaluate(model, head, loader, spec, observers, device, use_amp,
+def evaluate(model, head, loader, spec, observers, device,
              exempt, exempt_bits, pos_weight):
-    """Mean BCE and AUROC over a loader. Observers are read, never updated."""
+    """Mean BCE and AUROC over a loader. Observers are read, never updated.
+
+    Always fp32 (METHOD B8): every scored pass -- step 0, validation, holdout -- is
+    computed in fp32, whatever precision training runs in.
+    """
     model.eval()
     head.eval()
     scores, ys, loss_sum, n = [], [], 0.0, 0
@@ -275,7 +305,7 @@ def evaluate(model, head, loader, spec, observers, device, use_amp,
         x = x.to(device, non_blocking=True)
         y = y.to(device, non_blocking=True).float()
         z = _forward(model, x, quant_ctx(model, spec, observers, False, exempt,
-                                         exempt_bits, wcache), use_amp)
+                                         exempt_bits, wcache), False)
         logit = head(z.float()).squeeze(-1)
         loss_sum += float(F.binary_cross_entropy_with_logits(
             logit, y, pos_weight=pos_weight, reduction="sum"))
@@ -321,21 +351,22 @@ def early_from_history(history, offsets):
     return out
 
 
-def score_early(early, model, head, test_loader, spec, observers, device, use_amp,
+def score_early(early, model, head, test_loader, spec, observers, device,
                 exempt, exempt_bits, pos_weight, y_ref, s_selected, n_boot, seed):
     """Holdout AUROC of each earlier checkpoint, paired against the selected one.
 
-    DIAGNOSTIC. Scored under the same END-of-training observer ranges as the selected
-    checkpoint, so the two differ only in weights. Leaves `model`/`head` holding the last
-    early checkpoint scored.
+    DIAGNOSTIC. Each checkpoint is scored with the observer ranges it was validated with
+    (METHOD E6), as the selected one is. Leaves `model`/`head`/`observers` holding the
+    last early checkpoint scored.
     """
     rows, scores = [], {}
     for k in sorted(early):
         e = early[k]
         model.load_state_dict({n: v.to(device) for n, v in e["state"]["model"].items()})
         head.load_state_dict({n: v.to(device) for n, v in e["state"]["head"].items()})
+        set_ranges(observers, e["state"]["observers"])
         _, auc_k, y_k, s_k = evaluate(model, head, test_loader, spec, observers, device,
-                                      use_amp, exempt, exempt_bits, pos_weight)
+                                      exempt, exempt_bits, pos_weight)
         assert np.array_equal(y_k, y_ref), "holdout order changed between passes"
         v = gate_verdict(y_ref, s_k, s_selected, n_boot, seed)
         rows.append({**{f: e[f] for f in ("requested_offset", "offset_used", "clamped",
@@ -394,7 +425,8 @@ def main():
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--accum-steps", type=int, default=8)
     ap.add_argument("--num-workers", type=int, default=4)
-    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--seed", type=int, required=True,
+                    help="the replicate seed (METHOD C8); no default")
     ap.add_argument("--max-samples", type=int, default=-1, help="cap scans per split (smoke)")
     ap.add_argument("--no-amp", dest="amp", action="store_false")
     ap.add_argument("--gate", action="store_true",
@@ -552,8 +584,10 @@ def main():
         observers, n_layer, n_attn = seeded_observers(model, spec,
                                                       Calibration.load(calib_path))
         print(f"[finetune] observers seeded from {calib_path}: {n_layer} layers + "
-              f"{n_attn} attention tensors at "
-              f"percentile={observer_percentile(spec):g}", flush=True)
+              f"{n_attn} attention tensors; "
+              + (f"tracking at percentile={observer_percentile(spec):g}" if tracks_ranges(spec)
+                 else f"FROZEN at Stage 0's {spec.a_policy} ranges (no observer equivalent, "
+                      f"METHOD E7)"), flush=True)
 
     pos = float(tr_y.sum())
     pos_weight = torch.tensor([(len(tr_y) - pos) / max(pos, 1.0)], device=device)
@@ -562,9 +596,9 @@ def main():
     # ── step 0: this run's own frozen-head baseline ───────────────────────
     if resume is None:
         v0_loss, v0_auc, _, _ = evaluate(model, head, val_loader, spec, observers, device,
-                                         use_amp, exempt, exempt_bits, pos_weight)
+                                         exempt, exempt_bits, pos_weight)
         _, h0_auc, y_ho0, s_frozen = evaluate(model, head, test_loader, spec, observers, device,
-                                              use_amp, exempt, exempt_bits, pos_weight)
+                                              exempt, exempt_bits, pos_weight)
         gap = h0_auc - args.floor
         print(f"[finetune] step 0 (frozen head, this GPU): val_auc={v0_auc:.4f}  "
               f"holdout_auc={h0_auc:.4f}  Stage-0 floor={args.floor:.4f}  gap={gap:+.4f}",
@@ -661,8 +695,9 @@ def main():
         if best["state"] is not None:
             model.load_state_dict({k: v.to(device) for k, v in best["state"]["model"].items()})
             head.load_state_dict({k: v.to(device) for k, v in best["state"]["head"].items()})
+            set_ranges(observers, best["state"]["observers"])
             print(f"[finetune] restored best: step {best['step']} "
-                  f"val_auc(smoothed)={best['auc']:.4f}", flush=True)
+                  f"val_auc(smoothed)={best['auc']:.4f}, with its observer ranges", flush=True)
 
         # Save BEFORE scoring, so a crash in the holdout pass costs that pass, not the
         # training (see TRAIN_STATE). The checkpoint goes first: the state file is what
@@ -675,7 +710,7 @@ def main():
         early = best.get("early") or {}
         for k, e in early.items():
             torch.save({"step": e["step"], "student": e["state"]["model"],
-                        "head": e["state"]["head"]},
+                        "head": e["state"]["head"], "observers": e["state"]["observers"]},
                        os.path.join(args.out, f"checkpoint_early{k}.pt"))
         early_meta = {k: {f: v for f, v in e.items() if f != "state"}
                       for k, e in early.items()}
@@ -684,8 +719,8 @@ def main():
                     "best": {k: best[k] for k in ("auc", "step", "stop_reason")},
                     "early": early_meta,
                     "trace": trace, "n_train_params": n_train_params,
-                    "observers": ({k: (o.lo, o.hi) for k, o in observers.items()}
-                                  if observers is not None else None),
+                    # the SELECTED step's ranges, restored above (METHOD E6)
+                    "observers": snapshot_ranges(observers),
                     "step0": {"val_loss": v0_loss, "val_auc": v0_auc,
                               "holdout_auc": h0_auc, "y": y_ho0, "scores": s_frozen}},
                    state_p + ".tmp")
@@ -694,30 +729,25 @@ def main():
         ck = torch.load(ckpt_path, map_location=device, weights_only=False)
         model.load_state_dict(ck["student"])
         head.load_state_dict(ck["head"])
-        if observers is not None:
-            saved = resume["observers"] or {}
-            if set(saved) != set(observers):
-                sys.exit("[finetune] saved observers do not match this model's layers; "
-                         "cannot resume")
-            for k, (lo, hi) in saved.items():
-                observers[k].lo, observers[k].hi = lo, hi
+        set_ranges(observers, resume["observers"])
         best = {**resume["best"], "state": None}
         early = {}
         for k, meta in (resume.get("early") or {}).items():
             ek = torch.load(os.path.join(args.out, f"checkpoint_early{k}.pt"),
                             map_location="cpu", weights_only=False)
-            early[k] = {**meta, "state": {"model": ek["student"], "head": ek["head"]}}
+            early[k] = {**meta, "state": {"model": ek["student"], "head": ek["head"],
+                                          "observers": ek["observers"]}}
         trace, n_train_params = resume["trace"], resume["n_train_params"]
         print(f"[finetune] restored best: step {best['step']} "
               f"val_auc(smoothed)={best['auc']:.4f}", flush=True)
 
     q_loss, q_auc, y_ho, s_q = evaluate(model, head, test_loader, spec, observers,
-                                        device, use_amp, exempt, exempt_bits, pos_weight)
+                                        device, exempt, exempt_bits, pos_weight)
     assert np.array_equal(y_ho, y_ho0), "holdout order changed between passes"
     # The same weights in full precision: separates "QAT adapted the model" from "QAT
     # damaged the representation".
     _, fp_auc, _, s_fp = evaluate(model, head, test_loader, None, observers,
-                                  device, use_amp, exempt, exempt_bits, pos_weight)
+                                  device, exempt, exempt_bits, pos_weight)
 
     print(f"\n[finetune] HOLDOUT {config_tag}: auc={q_auc:.4f}  (fp eval of the same "
           f"weights: {fp_auc:.4f})  frozen head, this run: {h0_auc:.4f}", flush=True)
@@ -728,7 +758,7 @@ def main():
              auc_quant=np.float64(q_auc), auc_fp=np.float64(fp_auc),
              auc_frozen=np.float64(h0_auc), floor=np.float64(args.floor),
              config=np.array(config_tag), init=np.array(args.init),
-             condition=np.array(args.condition))
+             condition=np.array(args.condition), split_id=np.array(want_split))
     verdict = None
     if args.gate:
         verdict = gate_verdict(y_ho, s_q, s_frozen, args.gate_boot, args.seed)
@@ -741,6 +771,10 @@ def main():
             "condition": args.condition, "config": config_tag, "init": args.init,
             "head_init": args.head_init, "scope": args.scope,
             "quant_policy": policy_key, "quant_spec": spec.to_dict() if spec else None,
+            "split_id": want_split,
+            # METHOD E7: an mse activation clip has no observer, so its ranges stay frozen.
+            "activation_ranges": (None if spec is None or spec.a_bits is None else
+                                  "tracked" if tracks_ranges(spec) else "frozen"),
             "stage0_floor": args.floor, "step0_holdout_auc": h0_auc,
             "step0_val_auc": v0_auc,
             "n_train": len(tr_y), "n_val": len(va_y), "n_test": len(te_y),
@@ -765,7 +799,7 @@ def main():
     # for the selected checkpoint's number.
     if early:
         rows, early_scores = score_early(
-            early, model, head, test_loader, spec, observers, device, use_amp, exempt,
+            early, model, head, test_loader, spec, observers, device, exempt,
             exempt_bits, pos_weight, y_ho, s_q, args.gate_boot, args.seed)
         with open(os.path.join(args.out, "diagnostic_early.json"), "w") as fh:
             json.dump({"note": "DIAGNOSTIC, not an endpoint: holdout AUROC of the weights "
@@ -838,7 +872,9 @@ def run_phase(model, head, train_loader, val_loader, opt, sched, spec, observers
                 x, y = next(it)
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True).float()
-            ctx = quant_ctx(model, spec, observers, phase == 2, exempt, exempt_bits, wcache)
+            ctx = quant_ctx(model, spec, observers,
+                            phase == 2 and spec is not None and tracks_ranges(spec),
+                            exempt, exempt_bits, wcache)
             z = _forward(model, x, ctx, use_amp)
             logit = head(z.float()).squeeze(-1)
             loss = F.binary_cross_entropy_with_logits(logit, y, pos_weight=pos_weight)
@@ -854,7 +890,7 @@ def run_phase(model, head, train_loader, val_loader, opt, sched, spec, observers
             continue
 
         v_loss, v_auc, _, _ = evaluate(model, head, val_loader, spec, observers, device,
-                                       use_amp, exempt, exempt_bits, pos_weight)
+                                       exempt, exempt_bits, pos_weight)
         model.train(train_backbone)
         head.train()
         window.append(v_auc)
@@ -875,6 +911,8 @@ def run_phase(model, head, train_loader, val_loader, opt, sched, spec, observers
                           for k, v in model.state_dict().items()},
                 "head": {k: v.detach().cpu().clone()
                          for k, v in head.state_dict().items()},
+                # The ranges this checkpoint was validated with (METHOD E6).
+                "observers": snapshot_ranges(observers),
             })
             if history is not None:
                 best["early"] = early_from_history(history, offsets)
@@ -887,7 +925,8 @@ def run_phase(model, head, train_loader, val_loader, opt, sched, spec, observers
                                 "model": {k: v.detach().cpu().clone()
                                           for k, v in model.state_dict().items()},
                                 "head": {k: v.detach().cpu().clone()
-                                         for k, v in head.state_dict().items()}}})
+                                         for k, v in head.state_dict().items()},
+                                "observers": snapshot_ranges(observers)}})
 
         below_floor = below_floor + 1 if smoothed < val_floor - args.collapse_margin else 0
         if below_floor >= 3:

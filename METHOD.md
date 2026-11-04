@@ -308,6 +308,14 @@ choice (2026-10-20).
     decomposition probe runs in **fp32**, because its values become a figure. Still the
     user's call: `_fp_fidelity` (the per-epoch `val_fp_cos` in results.json, a training
     diagnostic) runs in bf16 on CUDA.
+  - *Built 2026-11-04 (unit A):* every scored QAT pass (step 0, validation, holdout, fp
+    eval, early-offset diagnostics) runs without autocast; training stays bf16.
+  - *Open, raised by the unit-A review (the user's call):* nothing sets
+    `torch.backends.cudnn.allow_tf32`, and PyTorch's default is True, so on Ampere or newer
+    GPUs convolutions in "fp32" passes run in TF32 (matmuls do not; their TF32 default is
+    off). This touches Pillar-0's stem Conv3d and all of STL-10 ResNet18, in extraction and
+    in QAT scoring alike, so step-0 comparisons stay consistent. Either disclose it, or
+    turn TF32 off for every scored pass.
 - **B9.** Every activation range comes from the *FP* model; there is no sequential
   calibration through already-quantized layers. All calib scans are used, with 2048-bin
   histograms.
@@ -637,10 +645,17 @@ choice (2026-10-20).
   scored with the observer ranges *at the end of training* (`rsqr_eval/finetune.py:700-705`).
   **Decided 2026-10-21:** save the ranges with the best checkpoint (and with the
   early-offset diagnostics) and score with them, so the reported number is the selected
-  model's number.
+  model's number. *Built 2026-11-04 (unit A):* the ranges are snapshotted with the selected
+  and the early checkpoints and restored before scoring, and on resume.
 - **E7.** Each initialization is quantized with its own selected PTQ policy, so where the
   policies differ, "only the init differs" is not literally true. The report already flags
   this; keep it and disclose.
+  - **Decided 2026-11-04 (open question 5):** when the selected activation clip is `mse`,
+    which no running observer can track, that arm's activation ranges are **frozen** at
+    Stage 0's calibrated mse ranges for the whole QAT run (no observer updates). Step 0
+    still reproduces Stage 0 exactly and the arm keeps the grid's policy, head and
+    features. The arm is then static-range QAT while a percentile/minmax arm tracks its
+    ranges (B11); that difference is recorded per arm and disclosed with E7.
 - **E8.**
   - Per replicate × condition: student-init − teacher-init quantized holdout AUROC, paired
     stratified scan bootstrap (10,000 resamples).
@@ -784,8 +799,8 @@ decided here, dated and logged, before the code it touches is changed.
    exactly (5 folds × 5 repeats, 5 inner folds, nested C primary, swept C descriptive);
    `analyze_cls`'s qit gradient head is removed (G).
 4. ~~B4: what happens when a range excludes 0.~~ Decided 2026-11-02: ranges are widened to contain 0 (B4).
-5. E7 vs D2: QAT for a cell whose selected activation policy is mse has no observer
-   definition.
+5. ~~E7 vs D2: QAT with an mse activation clip.~~ Decided 2026-11-04: frozen at Stage 0's
+   calibrated mse ranges for the whole run (E7).
 6. ~~D7: the anchor estimator.~~ Decided 2026-11-02: the same unstandardised probe on the
    unprojected features, so k = D reproduces it exactly (D7).
 7. ~~B8 scope.~~ Decided 2026-11-02: `rsqr.fit` validation stays bf16, the decomp probe moves to fp32 (B8).
@@ -879,3 +894,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-02 | F2 vs D4 (Q3) | STL-10 probes follow D4 exactly (5×5, 5 inner folds, nested C primary); qit's gradient head removed. |
 | 2026-11-02 | F2, D7 | STL-10 PCA-truncated probes report accuracy against k only; no retention, not even above chance. |
 | 2026-11-04 | D7 | "Excludes 0" read one-sided: replicated only when the interval lies above 0; an interval below 0 is printed with its direction, not called replicated. |
+| 2026-11-04 | E7 (Q5) | QAT cell with an mse activation clip: activation ranges frozen at Stage 0's calibrated ranges for the whole run (no observer); disclosed per arm. |

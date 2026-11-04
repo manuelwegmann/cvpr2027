@@ -111,13 +111,18 @@ def load_cell(rep, cond, d):
     if bad:
         sys.exit(f"{pd_path}: reference arm {bad}, expected {REFERENCE!r}")
     # A finetune that ran against another replicate's split would still produce a
-    # plausible-looking row here; the run dirs record the split they used.
+    # plausible-looking row here; every run records the split_id it ran under (METHOD H),
+    # checked against the replicate's own ptq_split.json.
+    from rsqr_eval.splits import load_ptq_split
+    want = str(load_ptq_split(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.normpath(d))), "ptq_split.json"))["split_id"])
     for run_dir in runs["dir"]:
         rj = os.path.join(run_dir, "results.json")
-        if os.path.exists(rj):
-            split = json.load(open(rj))["provenance"]["config"]["split"]
-            if f"/{rep}/" not in split:
-                sys.exit(f"{run_dir} was trained under {split}, not replicate {rep}")
+        if not os.path.exists(rj):
+            sys.exit(f"{run_dir} has no results.json, so its split cannot be verified")
+        have = json.load(open(rj)).get("split_id")
+        if have != want:
+            sys.exit(f"{run_dir} ran under split {have}, not replicate {rep}'s {want}")
 
     for _, e in delta.iterrows():
         cfg, arm = e["config"], e["arm"]

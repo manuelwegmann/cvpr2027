@@ -411,8 +411,10 @@ def test_observer_percentile_is_the_specs_own_clip():
         QuantSpec(w_bits=2, a_bits=4, a_percentile=99.999)) == 99.999
     assert finetune.observer_percentile(
         QuantSpec(w_bits=2, a_bits=4, a_policy="minmax")) == 100.0
-    with pytest.raises(SystemExit):
-        finetune.observer_percentile(QuantSpec(w_bits=2, a_bits=4, a_policy="mse"))
+    mse = QuantSpec(w_bits=2, a_bits=4, a_policy="mse")
+    assert finetune.observer_percentile(mse) is None          # METHOD E7: frozen ranges
+    assert not finetune.tracks_ranges(mse)
+    assert finetune.tracks_ranges(QuantSpec(w_bits=2, a_bits=4, a_percentile=99.9))
 
 
 class _AttnBlock(nn.Module):
@@ -518,7 +520,7 @@ def _tiny_split(tmp_path, tb):
 
 
 def _tiny_stage0(tmp_path, tb, names, config, w_policy="mse", a_percentile=99.9,
-                 selected_w_policy=None):
+                 selected_w_policy=None, a_policy="percentile"):
     """Calibrate, select, extract and fit a head exactly as Stage 0 does.
 
     `selected_w_policy` lets a test write a DIFFERENT policy into ptq_selected.json than
@@ -540,7 +542,7 @@ def _tiny_stage0(tmp_path, tb, names, config, w_policy="mse", a_percentile=99.9,
     spec = None
     if config != "fp":
         w, a = int(config[1]), int(config[3])
-        spec = QuantSpec(w_bits=w, a_bits=a, w_policy=w_policy, a_policy="percentile",
+        spec = QuantSpec(w_bits=w, a_bits=a, w_policy=w_policy, a_policy=a_policy,
                          a_percentile=a_percentile)
         with torch.no_grad():
             calib = calibrate(m, [(X[HO:CAL],)])
@@ -570,7 +572,8 @@ def _tiny_stage0(tmp_path, tb, names, config, w_policy="mse", a_percentile=99.9,
 
 def _argv(tmp_path, tb, out, config, **extra):
     split, names = _tiny_split(tmp_path, tb)
-    stage0_kw = {k: extra.pop(k) for k in ("w_policy", "selected_w_policy") if k in extra}
+    stage0_kw = {k: extra.pop(k) for k in ("w_policy", "selected_w_policy", "a_policy")
+                 if k in extra}
     head, ptq_dir, floor = _tiny_stage0(tmp_path, tb, names, config, **stage0_kw)
     bits = ("fp", "fp") if config == "fp" else (config[1], config[3])
     argv = ["finetune", "--model", "_fixtures.tiny_backbone", "--init", "pretrained",
@@ -579,7 +582,7 @@ def _argv(tmp_path, tb, out, config, **extra):
             "--floor", str(extra.pop("floor", floor)),
             "--phase1-epochs", "1", "--phase2-epochs", "4", "--eval-every", "0.5",
             "--batch-size", "8", "--accum-steps", "2", "--num-workers", "0",
-            "--device", "cpu", "--out", str(out)]
+            "--device", "cpu", "--seed", "0", "--out", str(out)]
     if config != "fp" and not extra.pop("no_ptq_dir", False):
         argv += ["--ptq-dir", str(ptq_dir)]
     for k, v in extra.items():
@@ -667,8 +670,9 @@ def _crash_in_scoring(out):
 
 def test_resume_scores_without_retraining_and_reproduces_the_run(tmp_path, tb, monkeypatch):
     """A run that crashed in the holdout pass is rescored, not retrained, and the rescore
-    is the score the original run wrote -- which needs the END-of-training observer
-    ranges, not the calibration they were seeded from (W2A4, so observers are live)."""
+    is the score the original run wrote -- which needs the SELECTED step's observer
+    ranges (METHOD E6), not the calibration they were seeded from (W2A4, so observers are
+    live)."""
     out = tmp_path / "w2a4"
     res, _ = _run(tmp_path, tb, out, "w2a4", lr=1e-3)
     blob = dict(np.load(out / "holdout_scores.npz", allow_pickle=True))
@@ -722,7 +726,7 @@ def test_finetune_rejects_a_head_from_another_bit_width(tmp_path, tb):
     sys.argv = ["finetune", "--model", "_fixtures.tiny_backbone", "--init", "pretrained",
                 "--split", str(split), "--condition", "renal_cyst", "--w-bits", "2",
                 "--a-bits", "4", "--head-init", str(head), "--floor", str(floor),
-                "--device", "cpu", "--out", str(tmp_path / "x")]
+                "--device", "cpu", "--seed", "0", "--out", str(tmp_path / "x")]
     with pytest.raises(SystemExit, match="must match the bit-width"):
         finetune.main()
 
@@ -766,22 +770,22 @@ def test_gate_fails_the_job_when_nothing_was_learned(tmp_path, tb):
 
 # ── extract --feature-set ────────────────────────────────────────────────────
 
-def test_feature_set_fit_is_exactly_the_complement_of_the_holdout():
-    """`fit` must be train + calib + dev, disjoint from the holdout.
-
-    Checked against the real frozen Pillar-0 partition, because the whole reason Stage 0
-    exists is that its features come from scans the holdout does not contain.
-    """
-    import json as _json
-    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                     "runs", "pillar0_paper", "ptq_split.json")
-    if not os.path.exists(p):
-        pytest.skip("Pillar-0 split not present in this worktree")
-    sp = _json.loads(open(p).read())
-    fit = (list(sp["train_names"]) + list(sp["calib_names"]) + list(sp["dev_names"]))
+def test_feature_set_fit_is_exactly_the_complement_of_the_holdout(tmp_path):
+    """`fit` must be train + calib + dev, disjoint from the holdout, and together with it
+    the whole split -- the reason Stage 0's features come from scans the holdout does not
+    contain. On a split derived the way every replicate's is."""
+    from rsqr_eval import extract
+    names = [f"S{i:04d}" for i in range(300)]
+    base = tmp_path / "base.json"
+    base.write_text(__import__("json").dumps(splits.make_base_split(names, 100, seed=3)))
+    sp = splits.resolve_split(str(base), 30, 40, seed=3)
+    fit = extract.feature_names(sp, "fit")
+    ho = extract.feature_names(sp, "holdout")
     assert len(fit) == len(set(fit)), "fit must not repeat a scan"
-    assert not (set(fit) & set(sp["holdout_names"]))
-    assert len(fit) + len(sp["holdout_names"]) == 2030 + 256 + 256 + 2500
+    assert not (set(fit) & set(ho))
+    assert sorted(fit + ho) == sorted(names)
+    assert set(fit) == set(extract.feature_names(sp, "train")) | set(
+        extract.feature_names(sp, "calib")) | set(extract.feature_names(sp, "dev"))
 
 
 def test_extract_declares_the_feature_set_choices():
@@ -1182,3 +1186,160 @@ def test_train_refuses_a_seed_the_split_was_not_carved_with(tmp_path, monkeypatc
                                       "--out", str(tmp_path / "s")])
     with pytest.raises(SystemExit, match="carved with seed 0"):
         train.main()
+
+
+
+# ── unit A: fp32 scoring (B8), selected-step ranges (E6), frozen mse ranges (E7) ────
+
+def test_every_scored_pass_runs_in_fp32(tb):
+    """METHOD B8: evaluate never autocasts, whatever precision training runs in."""
+    flags = []
+    real = finetune._forward
+
+    def spy(model, x, ctx, use_amp):
+        flags.append(use_amp)
+        return real(model, x, ctx, use_amp)
+
+    m = tb.build_model(None).eval()
+    head = nn.Linear(m(torch.stack([tb.build_dataset()[0][0]])).shape[1], 1)
+    xs = torch.stack([tb.build_dataset()[i][0] for i in range(8)])
+    loader = [(xs, torch.tensor([0, 1] * 4))]
+    import unittest.mock as um
+    with um.patch.object(finetune, "_forward", spy):
+        finetune.evaluate(m, head, loader, None, None, torch.device("cpu"), (), 8,
+                          torch.tensor([1.0]))
+    assert flags == [False]
+    import inspect
+    assert "use_amp" not in inspect.signature(finetune.evaluate).parameters
+
+
+def _ranges_by_call(monkeypatch, falling_val=False):
+    """Observer ranges seen by every evaluate() call, in order, with the loader size.
+
+    `falling_val` replaces each validation AUROC after step 0 by a slowly falling value,
+    so the selected checkpoint is early and training continues past it."""
+    calls = []
+    real = finetune.evaluate
+
+    def spy(model, head, loader, spec, observers, *a, **k):
+        calls.append((len(loader.dataset), finetune.snapshot_ranges(observers)))
+        out = real(model, head, loader, spec, observers, *a, **k)
+        if falling_val and len(calls) > 2 and len(loader.dataset) == calls[0][0]:
+            out = (out[0], 0.99 - 0.001 * len(calls), out[2], out[3])
+        return out
+
+    monkeypatch.setattr(finetune, "evaluate", spy)
+    return calls
+
+
+def test_the_holdout_is_scored_with_the_selected_steps_ranges(tmp_path, tb, monkeypatch):
+    """METHOD E6: restore the weights AND the observer ranges the selected checkpoint was
+    validated with; the archive scored with the end-of-training ranges."""
+    import json as _json
+    calls = _ranges_by_call(monkeypatch, falling_val=True)
+    sys.argv, _ = _argv(tmp_path, tb, tmp_path / "e6", "w2a4", lr=1e-3, patience=0)
+    finetune.main()
+    res = _json.loads((tmp_path / "e6" / "results.json").read_text())
+    n_val = calls[0][0]
+    val = [r for n, r in calls[2:] if n == n_val]       # after the two step-0 passes
+    trace = [t for t in res["trace"] if t["phase"] != 0]   # phase 0 is the step-0 record
+    assert len(val) == len(trace)
+    sel = next(i for i, t in enumerate(trace) if t["phase"] == 2
+               and t["step"] == res["best_step"])
+    holdout = [r for n, r in calls[2:] if n != n_val]
+    assert holdout[0] == val[sel], "holdout must be scored with the selected step's ranges"
+    assert val[sel] != val[-1], "vacuous: the ranges did not move after the selected step"
+    state = torch.load(tmp_path / "e6" / finetune.TRAIN_STATE, weights_only=False)
+    assert state["observers"] == val[sel]
+
+
+def test_early_checkpoints_carry_and_use_their_own_ranges(tmp_path, tb, monkeypatch):
+    calls = _ranges_by_call(monkeypatch, falling_val=True)
+    sys.argv, _ = _argv(tmp_path, tb, tmp_path / "eo", "w2a4", lr=1e-3, patience=0,
+                        early_offsets="2")
+    finetune.main()
+    import json as _json
+    ck = torch.load(tmp_path / "eo" / "checkpoint_early2.pt", weights_only=False)
+    res = _json.loads((tmp_path / "eo" / "results.json").read_text())
+    n_val = calls[0][0]
+    val = [r for n, r in calls[2:] if n == n_val]
+    steps = [t["step"] for t in res["trace"] if t["phase"] != 0]
+    assert len(val) == len(steps)
+    own = val[max(i for i, st in enumerate(steps) if st == ck["step"])]
+    assert ck["observers"] == own, "the ranges its own validation pass used"
+    selected = calls[-3][1]                  # holdout quant, holdout fp, then the early one
+    assert calls[-1][1] == ck["observers"], "the early checkpoint is scored with its ranges"
+    assert ck["observers"] != selected, "vacuous: same ranges as the selected checkpoint"
+
+
+def test_an_mse_activation_clip_keeps_stage0_ranges_frozen(tmp_path, tb):
+    """METHOD E7 (open question 5): no observer can track an mse clip, so the ranges stay
+    at Stage 0's calibrated values for the whole run; a percentile clip tracks them."""
+    import json as _json
+    from rsqr.ptq import Calibration, QuantSpec
+    (tmp_path / "m").mkdir()
+    (tmp_path / "p").mkdir()
+    res, _ = _run(tmp_path / "m", tb, tmp_path / "m" / "out", "w4a4", lr=1e-3,
+                  a_policy="mse", patience=0)
+    assert res["activation_ranges"] == "frozen"
+    calib = Calibration.load(str(tmp_path / "m" / "ptq" / "calibration" / "teacher.npz"))
+    spec = QuantSpec(**res["quant_spec"])
+    want = {k: tuple(h.range_for(spec)) for k, h in calib.hists.items()}
+    state = torch.load(tmp_path / "m" / "out" / finetune.TRAIN_STATE, weights_only=False)
+    assert {k: tuple(v) for k, v in state["observers"].items()} == want
+    res2, _ = _run(tmp_path / "p", tb, tmp_path / "p" / "out", "w4a4", lr=1e-3, patience=0)
+    assert res2["activation_ranges"] == "tracked"
+    state2 = torch.load(tmp_path / "p" / "out" / finetune.TRAIN_STATE, weights_only=False)
+    calib2 = Calibration.load(str(tmp_path / "p" / "ptq" / "calibration" / "teacher.npz"))
+    spec2 = QuantSpec(**res2["quant_spec"])
+    assert {k: tuple(v) for k, v in state2["observers"].items()} != {
+        k: tuple(h.range_for(spec2)) for k, h in calib2.hists.items()}
+
+
+def test_outputs_carry_the_split_id_and_the_seed_is_required(tmp_path, tb):
+    import json as _json
+    res, _ = _run(tmp_path, tb, tmp_path / "s", "fp", lr=1e-3)
+    sid = splits.load_ptq_split(str(tmp_path / "ptq_split.json"))["split_id"]
+    assert res["split_id"] == sid
+    assert str(np.load(tmp_path / "s" / "holdout_scores.npz")["split_id"]) == sid
+    argv, _ = _argv(tmp_path, tb, tmp_path / "t", "fp")
+    i = argv.index("--seed")
+    sys.argv = argv[:i] + argv[i + 2:]
+    with pytest.raises(SystemExit):
+        finetune.main()
+
+
+
+def test_an_early_checkpoint_between_two_bests_keeps_its_own_ranges(tmp_path, tb, monkeypatch):
+    """E6 for the diagnostic: an early checkpoint that was NOT a best, taken while an
+    earlier best existed, must still carry the ranges of its own validation pass -- not the
+    earlier best's. Window 1 and a sawtooth val AUROC put the early step between two bests."""
+    import json as _json
+    calls = []
+    real = finetune.evaluate
+
+    def spy(model, head, loader, spec, observers, *a, **k):
+        calls.append((len(loader.dataset), finetune.snapshot_ranges(observers)))
+        out = real(model, head, loader, spec, observers, *a, **k)
+        if len(calls) > 2 and len(loader.dataset) == calls[0][0]:
+            i = len(calls)
+            out = (out[0], 0.95 + 0.0001 * i + (0.03 if i % 3 == 0 else 0.0), out[2], out[3])
+        return out
+
+    monkeypatch.setattr(finetune, "evaluate", spy)
+    sys.argv, _ = _argv(tmp_path, tb, tmp_path / "saw", "w2a4", lr=1e-3, patience=0,
+                        window=1, early_offsets="2")
+    finetune.main()
+    res = _json.loads((tmp_path / "saw" / "results.json").read_text())
+    ck = torch.load(tmp_path / "saw" / "checkpoint_early2.pt", weights_only=False)
+    n_val = calls[0][0]
+    val = [r for n, r in calls[2:] if n == n_val]
+    trace = [t for t in res["trace"] if t["phase"] != 0]
+    i_early = max(i for i, t in enumerate(trace) if t["step"] == ck["step"])
+    p2 = [i for i, t in enumerate(trace) if t["phase"] == 2]
+    bests = [i for i in p2 if trace[i]["val_auc"] == max(trace[j]["val_auc"]
+                                                           for j in p2 if j <= i)]
+    earlier = [i for i in bests if i < i_early]
+    assert i_early not in bests and earlier, "vacuous: the early step must sit between bests"
+    assert ck["observers"] == val[i_early]
+    assert ck["observers"] != val[earlier[-1]]

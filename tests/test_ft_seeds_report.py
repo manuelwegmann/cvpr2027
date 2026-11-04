@@ -17,7 +17,7 @@ import pandas as pd
 import pytest
 from scipy import stats
 
-from rsqr_eval import ft_seeds_report
+from rsqr_eval import ft_seeds_report, splits
 
 COND = "renal_cyst"
 STUDENT = "s_rand_lr3e-5"
@@ -31,8 +31,19 @@ SPEC = {"w_bits": 4, "a_bits": 4, "w_policy": "minmax", "a_policy": "percentile"
         "a_percentile": 99.9}
 
 
+def _rep_split(root, rep):
+    """The replicate's own stamped ptq_split.json (distinct scans per replicate)."""
+    names = [f"{rep}_s{i}" for i in range(40)]
+    split = {"holdout_names": names[:10], "calib_names": names[10:15],
+             "dev_names": names[15:20], "train_names": names[20:]}
+    (root / rep).mkdir(parents=True, exist_ok=True)
+    splits.write_ptq_split(split, str(root / rep / "ptq_split.json"))
+    return splits.split_fingerprint(split)
+
+
 def _cell(root, rep, delta, gap, steps, cond=COND, gate=True, split_rep=None,
           student_pct=99.9):
+    _rep_split(root, rep)
     d = root / rep / "ft" / cond
     (d / "stage1").mkdir(parents=True)
     (d / "report").mkdir(parents=True)
@@ -48,8 +59,8 @@ def _cell(root, rep, delta, gap, steps, cond=COND, gate=True, split_rep=None,
         rd.mkdir()
         spec = {**SPEC, "a_percentile": student_pct} if arm == STUDENT else SPEC
         with open(rd / "results.json", "w") as fh:
-            json.dump({"quant_spec": spec, "provenance": {"config": {
-                "split": f"/x/{split_rep or rep}/ptq_split.json"}}}, fh)
+            json.dump({"quant_spec": spec,
+                       "split_id": _rep_split(root, split_rep or rep)}, fh)
         runs.append({"arm": arm, "config": "w4a4", "auc": auc, "auc_fp_eval": 0.83,
                      "frozen_head_floor": floor, "stage0_floor": floor,
                      "gain_over_floor": auc - floor, "stop_reason": "patience",
@@ -119,6 +130,15 @@ def test_absent_report_shrinks_n_and_is_listed(root, tmp_path):
 def test_run_from_another_replicates_split_is_refused(tmp_path):
     _cell(tmp_path, "r1", 0.02, 0.02, (700, 700), split_rep="r2")
     with pytest.raises(SystemExit, match="not replicate r1"):
+        ft_seeds_report.main(["--root", str(tmp_path), "--out", str(tmp_path / "out")])
+
+
+def test_a_run_without_results_json_is_refused(tmp_path):
+    """Its split_id is what ties it to the replicate (METHOD H); a missing file is not
+    something to skip."""
+    _cell(tmp_path, "r1", 0.02, 0.02, (700, 700))
+    (tmp_path / "r1" / "ft" / COND / f"qat_w4a4_{STUDENT}" / "results.json").unlink()
+    with pytest.raises(SystemExit, match="no results.json"):
         ft_seeds_report.main(["--root", str(tmp_path), "--out", str(tmp_path / "out")])
 
 

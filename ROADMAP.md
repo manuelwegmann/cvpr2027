@@ -30,12 +30,13 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d committed; unit H (split stamps mandatory) done, awaiting the user's commit.
-   Next: the QAT arm, then the missing tests. Q11's fold_bn parts stay open. Pending
+   units 3a-3d and H committed; unit A (QAT arm) done, awaiting commit. **From here on,
+   follow "How a unit is done from 2026-11-04"** (units A-E, one combined reviewer, rigour
+   on the method only). Next: unit B. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 506 passed, 2 skipped, 0 failed** (after unit H). The skips:
+3. **Current test baseline: 515 passed, 1 skipped, 0 failed** (after unit A). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -147,7 +148,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Step 4 units 3a-3d are committed. Unit H (split stamps mandatory, no legacy path) is done (2026-11-04) and awaits the user's commit.
+- Nothing is running. Step 4 units 3a-3d and H are committed. Unit A (QAT arm) is done (2026-11-04) and awaits the user's commit. Open for the user: TF32 in "fp32" conv passes (METHOD B8 note).
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -199,7 +200,7 @@ Where the details live:
 - [x] H (done 2026-11-04): split stamps mandatory everywhere, no legacy unstamped path (`open_features`,
   `splits`, `assert_checkpoint_split`, `fit_head`, `finetune`; `merge_features` and
   `seeds_report` read through `open_features`).
-- [ ] QAT arm: B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
+- [x] QAT arm (unit A, 2026-11-04): B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
   `tests/test_finetune.py:772` on a synthetic split.
 - [ ] The missing tests: labels masking, train.py end to end, extract.py end to end, the
   sampler, the adapter asserts.
@@ -255,7 +256,43 @@ CT-CLIP's `merlin_data` also holds two folders that are not volumes (`teacher_ca
   green in the fresh environment; README rewritten; `CLAUDE.md` updated.
 - [ ] The user pushes to a **private** GitHub repo.
 
-## How a unit is done (steps 3 and 4)
+## How a unit is done from 2026-11-04 (the user's call: same rigour on the method, less cost)
+
+**This replaces the three-reviewer procedure below for all remaining work.** The user reads
+every number in the reports, so verdict wording, captions and figures get no review effort;
+the method gets the same rigour as before.
+
+Remaining units (one commit each):
+- **A** QAT arm: B8 fp32 scoring, E6 best-step observer ranges, split stamps on finetune's
+  outputs, finetune `--seed` without a default, the skipped pilot-split test rewritten on
+  a synthetic split. Needs open question 5 decided first.
+- **B** The missing tests: `-1` label masking, `train.py` and `extract.py` end to end, the
+  i.i.d. sampler, the adapter asserts.
+- **C** Data layer: path resolver (`RSQR_DATA`), own Merlin scan index verified against
+  the archive's 5,042 names, `check_data`, Pillar-0 weights from `data/checkpoints/`, the
+  A5 admission step writing one frozen condition list.
+- **D** STL-10 split CLI, run chains (Pillar-0 updated, STL-10 new), Slurm cluster profile.
+- **E** Environment (`requirements.txt`, `setup_env.sh`, `pyproject.toml`, fresh-venv
+  suite run) and the publishing cleanup (PROTOCOL refs -> METHOD IDs, `.gitignore`, path
+  scrub, records decision). The GPU smoke test is the user's to launch.
+
+Procedure per unit:
+1. Baseline copy in the scratchpad, as before. Any method choice goes into METHOD.md first
+   and is the user's to make.
+2. Implement; targeted tests while working.
+3. **Units A-D: ONE combined reviewer** (method correctness against METHOD, before/after
+   equivalence of unchanged paths by running both trees, test integrity), with planted
+   bugs **only in method logic** (quantizer, training, splits, estimators, endpoints),
+   about 10 per unit. No planted bugs in figures, captions or verdict text.
+   **Unit E: no reviewer agent**: tests plus a self-diff.
+4. Fix, then the full suite once at the end (a second time only if a fix lands after it).
+5. Records: one line per unit in ROADMAP (status + log), a METHOD note only when a method
+   choice is made or interpreted. PORTING.md / PORTING_trims.md per-bullet tags are no
+   longer maintained.
+6. Handover in chat: what changed, decisions needed, test count, commit message.
+   Still: no git, no job submission, the archive is read-only.
+
+## How a unit is done (steps 3 and 4; superseded 2026-11-04 by the section above)
 
 So far this ran as a Claude workflow. The script lived in Claude's session folder on Hendrix,
 not in the repo, so a new session rebuilds it from this description. Use independent
@@ -434,3 +471,4 @@ commit summary handed over.
 | 2026-11-03 | Unit 3c (STL-10) done (3/3 reviewers; analyze_cls on D4 with qit's head removed, endpoints.csv, probe_rank_cls raw basis / accuracy only, new seeds_report_cls; duplicate-replicate and stale --figures-only holes fixed; 86 mutants, every reachable one caught); awaiting commit |
 | 2026-11-04 | Unit 3d (seeds_report) done after an overnight pause (3/3 reviewers; real producers -> report cross-checked exactly; missing-conditions.json and unknown-student holes fixed; 38 mutants, every reachable one caught); D7 one-sided reading confirmed by the user 11-04; awaiting commit |
 | 2026-11-04 | Unit H (split stamps mandatory) done (3/3 reviewers, two resumed after a usage limit; stamped inputs unchanged bit for bit; copied-policy, missing-features and seed-consistency holes closed; 58 mutants, every reachable one caught); awaiting commit |
+| 2026-11-04 | Unit A (QAT arm) done under the slim procedure: B8 fp32 scoring, E6 selected-step ranges, Q5 frozen mse ranges, finetune outputs stamped, --seed required, pilot-split test rewritten; 1 combined reviewer, no method bugs, 16 mutants all caught after 3 added tests; 515 passed, 1 skipped |

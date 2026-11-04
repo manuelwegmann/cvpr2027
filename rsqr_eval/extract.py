@@ -285,6 +285,19 @@ def agreement_table(payload, cells):
     return pd.DataFrame(rows)
 
 
+def feature_names(ptq_split, feature_set):
+    """The scans a `--feature-set` extracts; `fit` is train + calib + dev, the holdout's
+    complement within the split."""
+    return {
+        "holdout": list(ptq_split["holdout_names"]),
+        "train": list(ptq_split["train_names"]),
+        "dev": list(ptq_split["dev_names"]),
+        "calib": list(ptq_split["calib_names"]),
+        "fit": (list(ptq_split["train_names"]) + list(ptq_split["calib_names"])
+                + list(ptq_split["dev_names"])),
+    }[feature_set]
+
+
 def require_p_ranges(calib, path):
     """Exit if a calibration has attention sites but no P ranges.
 
@@ -521,15 +534,8 @@ def main():
     # also trains on the train pool. E1/E2 are untouched: calibration histograms and the
     # PTQ policy still come from calib/dev, so a `fit` extraction reuses the *same*
     # per-model quantization policy the holdout extraction used.
-    feature_names = {
-        "holdout": ptq_split["holdout_names"],
-        "train": ptq_split["train_names"],
-        "dev": ptq_split["dev_names"],
-        "calib": ptq_split["calib_names"],
-        "fit": (list(ptq_split["train_names"]) + list(ptq_split["calib_names"])
-                + list(ptq_split["dev_names"])),
-    }[args.feature_set]
-    test_loader, test_idx = make_loader(feature_names, cap=args.max_scans)
+    test_loader, test_idx = make_loader(feature_names(ptq_split, args.feature_set),
+                                        cap=args.max_scans)
     names = [backbone.sample_name(dataset, i) for i in test_idx]
     print(f"[extract] E3 extracting {len(quantized_nets)} models x {len(configs)} configs x "
           f"{len(schemes)} schemes"
