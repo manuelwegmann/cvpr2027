@@ -19,7 +19,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr_eval import _analysis, analyze, stats
-from rsqr_eval.labels import PROTOCOL_15, resolve_conditions
+from rsqr_eval.labels import resolve_conditions
 
 CONDS = ["atelectasis", "pleural_effusion"]
 
@@ -55,15 +55,15 @@ def _write_features(path, models_configs, *, n=120, d=8, seed=0, shift=0.0, floo
     return path
 
 
-# ── frozen condition list ──────────────────────────────────────────────────
+# ── the condition list (METHOD A5) ─────────────────────────────────────────
 
-def test_the_primary_list_has_fifteen_distinct_conditions():
-    assert len(PROTOCOL_15) == len(set(PROTOCOL_15)) == 15
-
-
-def test_named_set_resolves_and_overrides_still_parse():
-    assert resolve_conditions("protocol15") == PROTOCOL_15
+def test_the_admitted_list_is_read_from_its_file_and_overrides_still_parse(tmp_path):
+    f = tmp_path / "conditions.json"
+    f.write_text(json.dumps({"admitted": ["b", "a"], "min_pos": 50, "min_neg": 50}))
+    assert resolve_conditions(str(f)) == ["b", "a"]
     assert resolve_conditions("a, b ,c") == ["a", "b", "c"]
+    with pytest.raises(SystemExit, match="no condition file"):
+        resolve_conditions(str(tmp_path / "absent.json"))
 
 
 def test_figure_one_defaults_to_the_full_condition_list():
@@ -71,8 +71,10 @@ def test_figure_one_defaults_to_the_full_condition_list():
     drawn once rather than twice over the same conditions."""
     ap = argparse.ArgumentParser()
     _analysis.add_common_args(ap, endpoint="w4a4")
-    args = ap.parse_args(["--features", "f.npz", "--out", "o"])
-    assert args.conditions == "protocol15" and args.figure_conditions is None
+    with pytest.raises(SystemExit):                  # no default list (METHOD A5)
+        ap.parse_args(["--features", "f.npz", "--out", "o"])
+    args = ap.parse_args(["--features", "f.npz", "--out", "o", "--conditions", "c.json"])
+    assert args.conditions == "c.json" and args.figure_conditions is None
     assert args.stats is True and args.nested_configs == "all"
     assert args.secondary_config == "w3a4"
     assert not hasattr(args, "signal_threshold") and not hasattr(args, "min_per_class")

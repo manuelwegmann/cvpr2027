@@ -22,7 +22,7 @@ Two integration details that are not obvious from the model card:
 
 1. **The vision tower takes a dict**, `{"abdomen_ct": tensor}`, because the backbone is
    multimodal and selects its patch embedding by key. `RSQR` feeds a bare tensor, so the
-   wrapper below adapts it — the same job `CTCLIPImageTower` does for CT-CLIP.
+   wrapper below adapts it.
 2. **The published `config.json` targets transformers 4.53** and fails under 5.x inside
    `AutoModel.from_pretrained` (`all_tied_weights_keys` no longer exists). The model is
    therefore constructed directly and the weights loaded by hand, which also avoids pinning
@@ -30,46 +30,46 @@ Two integration details that are not obvious from the model card:
    inner module does not expect; stripping it loads 0-missing / 0-unexpected.
 """
 
-import glob
 import importlib
 import json
 import os
 import sys
+import types
 
 import torch
 import torch.nn as nn
 
-REPO = os.environ.get("PILLAR0_DIR",
-                      "/home/nlr950/Dir/rsqr/checkpoints/Pillar0-AbdomenCT")
+from rsqr_eval.data import merlin_index, paths   # noqa: E402
+
+REPO = str(paths.pillar0_checkpoint())
 MODALITY = "abdomen_ct"
 IMAGE_SIZE = (384, 384, 384)
 IN_CHANS = 11
 FEAT_DIM = 1152
 
-# Reuse the CT-CLIP scan list so both backbones see the same scans under the same names;
-# only the preprocessing differs.
-from rsqr_eval.models import ctclip as _ctclip   # noqa: E402
+_REMOTE_PKG = "_pillar0_remote"
 
 
 def _remote_modules():
-    """Import the checkpoint's own modeling code.
+    """Import the checkpoint's own modeling code straight from the checkpoint folder.
 
-    transformers materializes `trust_remote_code` modules as a package under
-    ~/.cache/huggingface/modules; importing from there keeps the relative imports inside
-    those files working, which they do not if the checkpoint directory is imported directly.
+    The folder is registered as a package, so the relative imports inside its files work
+    without transformers materializing a copy under ~/.cache (the archive did that; the
+    cached copy was byte-identical to the folder's, checked 2026-11-04).
     """
-    sys.path.insert(0, os.path.expanduser("~/.cache/huggingface/modules"))
-    hits = glob.glob(os.path.expanduser(
-        "~/.cache/huggingface/modules/transformers_modules/*/*/modeling_clip_mmatlas.py"))
-    if not hits:
-        # Nothing cached yet: let transformers fetch and materialize it, then retry.
-        from transformers import AutoConfig
-        AutoConfig.from_pretrained(REPO, trust_remote_code=True)
-        hits = glob.glob(os.path.expanduser(
-            "~/.cache/huggingface/modules/transformers_modules/*/*/modeling_clip_mmatlas.py"))
-    pkg = hits[0].split("transformers_modules/")[1].rsplit("/", 1)[0].replace("/", ".")
-    return (importlib.import_module(f"transformers_modules.{pkg}.modeling_clip_mmatlas"),
-            importlib.import_module(f"transformers_modules.{pkg}.config_clip_mmatlas"))
+    if _REMOTE_PKG not in sys.modules:
+        if not os.path.exists(os.path.join(REPO, "modeling_clip_mmatlas.py")):
+            raise SystemExit(f"[pillar0] no model code in {REPO} (see data/README.md)")
+        pkg = types.ModuleType(_REMOTE_PKG)
+        pkg.__path__ = [REPO]
+        sys.modules[_REMOTE_PKG] = pkg
+    # No __pycache__ in the data folder: code never writes under data/ (data/README.md).
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        return (importlib.import_module(f"{_REMOTE_PKG}.modeling_clip_mmatlas"),
+                importlib.import_module(f"{_REMOTE_PKG}.config_clip_mmatlas"))
+    finally:
+        sys.dont_write_bytecode = was
 
 
 class Pillar0ImageTower(nn.Module):
@@ -253,11 +253,13 @@ class _Pillar0Dataset(torch.utils.data.Dataset):
 
 
 def build_dataset():
-    return _Pillar0Dataset(_ctclip.build_dataset())
+    """Pillar-0's preprocessing over the Merlin scan index (`rsqr_eval.data.merlin_index`)."""
+    return _Pillar0Dataset(merlin_index.build())
 
 
 def sample_name(dataset, i: int) -> str:
-    return _ctclip.sample_name(dataset, i)
+    """The scan's study id: its file name without `.nii.gz` / `.nii`."""
+    return merlin_index.volume_name(os.path.basename(dataset.samples[i][0]))
 
 
 # ── BatchNorm folding ──────────────────────────────────────────────────────

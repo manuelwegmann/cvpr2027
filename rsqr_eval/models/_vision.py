@@ -34,7 +34,8 @@ import torch.nn as nn
 from torch.utils.data import ConcatDataset
 from torchvision import datasets, transforms
 
-DATA_DIR = "/home/nlr950/Dir/qit/data"
+from rsqr_eval.data import paths   # noqa: E402
+
 IMG_SIZE = 224
 
 # Identical to qit's `_TRANSFORM`, so the teacher sees what it saw there.
@@ -48,20 +49,12 @@ TRANSFORM = transforms.Compose([
 # reader of split.json can see at a glance which pool a name belongs to.
 _DATASETS = {
     "stl10": {
-        "root": f"{DATA_DIR}/stl10",
+        "root": str(paths.stl10()),
         "splits": ["test", "train"],          # 8000 probe / 5000 fit
         "classes": ["airplane", "bird", "car", "cat", "deer",
                     "dog", "horse", "monkey", "ship", "truck"],
         "ctor": lambda root, sp: datasets.STL10(root, split=sp, download=False,
                                                 transform=TRANSFORM),
-    },
-    "cifar10": {
-        "root": f"{DATA_DIR}/cifar10",
-        "splits": ["test", "train"],          # 10000 probe / 50000 fit
-        "classes": ["airplane", "automobile", "bird", "cat", "deer",
-                    "dog", "frog", "horse", "ship", "truck"],
-        "ctor": lambda root, sp: datasets.CIFAR10(root, train=(sp == "train"),
-                                                  download=False, transform=TRANSFORM),
     },
 }
 
@@ -83,6 +76,8 @@ class _Features(nn.Module):
 
 
 def build_backbone(arch: str) -> nn.Module:
+    # The ImageNet weights come from data/torch_home (RSQR_DATA), never ~/.cache.
+    torch.hub.set_dir(str(paths.torch_home() / "hub"))
     if arch == "resnet18":
         from torchvision import models
         m = models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1)

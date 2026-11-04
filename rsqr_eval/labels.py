@@ -17,14 +17,11 @@ from typing import List, Sequence, Tuple
 import numpy as np
 import pandas as pd
 
-DEFAULT_LABELS = os.path.join(
-    os.environ.get("CTCLIP_DIR", "/home/nlr950/Dir/CT-CLIP"),
-    "data", "zero_shot_findings_disease_cls.csv")
 
 MISSING = -1.0
 
 
-def load(names: Sequence[str], labels_csv: str = DEFAULT_LABELS
+def load(names: Sequence[str], labels_csv: str = None
          ) -> Tuple[np.ndarray, List[str]]:
     """Return `([N, C] float32, C condition names)` aligned to `names`.
 
@@ -34,11 +31,17 @@ def load(names: Sequence[str], labels_csv: str = DEFAULT_LABELS
     applies. Any other value outside {-1, 0, 1} is refused: it is not a label this
     project knows how to read.
     """
+    if labels_csv is None:
+        from rsqr_eval.data import paths
+        labels_csv = str(paths.merlin_labels())
     df = pd.read_csv(labels_csv)
     id_col = next(c for c in ["VolumeName", "study id", "StudyInstanceUID"]
                   if c in df.columns)
     condition_names = [c for c in df.columns if c != id_col]
-    lut = {str(r[id_col]): pd.to_numeric(r[condition_names], errors="coerce")
+    # Ids normalised exactly as the scan index normalises them (strip, no .nii suffix), so
+    # "has a label row" means the same thing in both places.
+    from rsqr_eval.data.merlin_index import volume_name
+    lut = {volume_name(r[id_col]): pd.to_numeric(r[condition_names], errors="coerce")
            .to_numpy(np.float32) for _, r in df.iterrows()}
     unlabelled = np.full(len(condition_names), MISSING, dtype=np.float32)
     matrix = np.stack([lut.get(n, unlabelled) for n in names])
@@ -68,33 +71,20 @@ def counts(labels: np.ndarray, condition_names: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# ── frozen condition list (PROTOCOL.md §4) ────────────────────────────────
+# ── the condition list (METHOD A5) ────────────────────────────────────────
 #
-# Inclusion is by label count only. The list may not be re-derived from AUROC measured on
-# the test scans — that is the whole point of freezing it, and re-selecting per backbone
-# would quietly reintroduce the selection bias the protocol was written to exclude.
-#
-# PRIMARY: n_pos >= 50 and n_neg >= 50 after masking -1, on the 2500-scan holdout. Carries
-# the inference. Verified against `counts()` on the Pillar-0 and CT-CLIP feature files:
-# exactly these 15 of 30 clear the rule, and the two backbones share the split, so the list
-# is identical for both.
-PROTOCOL_15 = [
-    "anasarca", "pleural_effusion", "atelectasis", "hiatal_hernia", "ascites",
-    "renal_cyst", "pancreatic_atrophy", "cardiomegaly", "submucosal_edema", "fracture",
-    "gallstones", "surgically_absent_gallbladder", "splenomegaly", "prostatomegaly",
-    "renal_hypodensities",
-]
-
-CONDITION_SETS = {"protocol15": PROTOCOL_15}
-
+# Inclusion is by label count only, decided once by `python -m rsqr_eval.splits`, which
+# writes the admitted list to `conditions.json`. Every analysis stage reads that one file;
+# the list may not be re-derived from anything measured on the test scans. The archive's
+# frozen 15 (fixed on its 5,042-scan universe) is retired with it.
 
 def resolve_conditions(spec: str) -> List[str]:
-    """Expand a named frozen set, or parse a comma-separated override.
-
-    Named sets exist so the two analysis entry points cannot drift apart by pasting the
-    list twice, and so the submitted command stays readable.
-    """
-    key = spec.strip().lower()
-    if key in CONDITION_SETS:
-        return list(CONDITION_SETS[key])
+    """The admitted list from a `conditions.json` written by `rsqr_eval.splits`, or an
+    explicit comma-separated list (tests, ad-hoc looks)."""
+    if spec.strip().endswith(".json"):
+        import json
+        if not os.path.exists(spec):
+            raise SystemExit(f"[labels] no condition file {spec}")
+        with open(spec) as fh:
+            return list(json.load(fh)["admitted"])
     return [c.strip() for c in spec.split(",") if c.strip()]

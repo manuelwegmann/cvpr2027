@@ -87,7 +87,7 @@ for r in $REPLICATES; do
     "python -u -m rsqr_eval.spectrum --features $F --out $O/spectrum")
   [ -f "$O/probe_rank_grid/probe_rank_grid_mean.csv" ] || steps+=(
     "python -u -m rsqr_eval.probe_rank_grid --features $F --out $O/probe_rank_grid \
---configs $CONFIGS --plot-models $STUDENT")
+--conditions $D/conditions.json --configs $CONFIGS --plot-models $STUDENT")
   [ -f "$O/marginals/marginals_summary.csv" ] || steps+=(
     "python -u -m rsqr_eval.marginals --features $F --out $O/marginals \
 --student $STUDENT --configs all --label 'Pillar-0 r$r'")

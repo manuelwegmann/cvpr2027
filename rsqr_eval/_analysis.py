@@ -18,7 +18,7 @@ import pandas as pd
 from joblib import Parallel, delayed
 
 from rsqr_eval import _slurm, probing, stats
-from rsqr_eval.labels import MISSING, PROTOCOL_15, resolve_conditions
+from rsqr_eval.labels import MISSING, resolve_conditions
 
 
 # ── partition stamps: which scans, and which partition they came from ─────
@@ -433,7 +433,7 @@ def probe_grid(d, conditions: List[str], cells, args):
 
 # ── the shared entry-point body ────────────────────────────────────────────
 
-def add_common_args(ap, *, endpoint, conditions="protocol15"):
+def add_common_args(ap, *, endpoint):
     """Arguments every analysis job takes. Defaults that DIFFER per job are parameters."""
     ap.add_argument("--features", action="append", required=True,
                     help="features.npz from stage 2. Repeatable: several files are merged, "
@@ -462,10 +462,10 @@ def add_common_args(ap, *, endpoint, conditions="protocol15"):
                          "absolute AUROC for every cell, and nested is the primary "
                          "estimator) or a comma-separated list, to which fp and the "
                          "endpoint and secondary cells are always added.")
-    ap.add_argument("--conditions", default=conditions,
-                    help="'protocol15' or a comma-separated list. Conditions are frozen "
-                         "from label counts (METHOD A5); there is no selection on the test "
-                         "scans.")
+    ap.add_argument("--conditions", required=True,
+                    help="the conditions.json `rsqr_eval.splits` wrote (the admitted list, "
+                         "METHOD A5), or a comma-separated list. Fixed from label counts; "
+                         "there is no selection on the test scans.")
     ap.add_argument("--figure-conditions", default=None,
                     help="subset figure 1 is drawn over, intersected with --conditions. "
                          "Default: the --conditions list itself, drawn once; a narrower "

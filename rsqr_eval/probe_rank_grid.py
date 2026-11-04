@@ -309,7 +309,10 @@ def main(argv=None):
                          "the useful control: it shows how much of any gap is fine-tuning "
                          "drift rather than quantization.")
     ap.add_argument("--scheme", default="ptq_best")
-    ap.add_argument("--conditions", default="protocol15")
+    ap.add_argument("--conditions", default=None,
+                    help="the conditions.json `rsqr_eval.splits` wrote (METHOD A5), or a "
+                         "comma-separated list; must be the one analyze used. Required "
+                         "unless --figures-only")
     ap.add_argument("--ks", default=DEFAULT_KS)
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--repeats", type=int, default=5)
@@ -319,6 +322,8 @@ def main(argv=None):
     ap.add_argument("--figures-only", action="store_true")
     _slurm.add_argument(ap)
     args = ap.parse_args(argv)
+    if args.conditions is None and not args.figures_only:
+        ap.error("--conditions is required (no default list, METHOD A5)")
     if _slurm.handle(args, "probe_rank_grid"):
         return
 

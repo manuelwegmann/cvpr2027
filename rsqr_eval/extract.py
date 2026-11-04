@@ -326,7 +326,8 @@ def main():
                          "reference checkpoint whenever the models compared against it "
                          "are BatchNorm-folded); repeatable")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--labels", default=labels_mod.DEFAULT_LABELS)
+    ap.add_argument("--labels", default=None,
+                    help="label CSV; default data/merlin (RSQR_DATA)")
     ap.add_argument("--configs", default=DEFAULT_CONFIGS)
     ap.add_argument("--schemes", default=DEFAULT_SCHEMES)
     ap.add_argument("--n-calib", type=int, default=64)

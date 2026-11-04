@@ -5,7 +5,7 @@ Code never writes here; outputs go to `runs/`. Only this README and `checksums.s
 committed; everything else in `data/` is gitignored.
 
 The location can be moved, e.g. to a large scratch filesystem: either replace `data/` with
-a symlink, or set `RSQR_DATA=/path/to/data` (planned, step 5). The layout below stays the
+a symlink, or set `RSQR_DATA=/path/to/data` (`rsqr_eval/data/paths.py`). The layout below stays the
 same either way.
 
 Run every command below **from the repository root**, on a machine with internet access (a
@@ -54,8 +54,8 @@ data/
   Check free space first.
 - **Never commit or push any of it.** The data-use agreement forbids redistribution.
 - **File names:** Merlin's docs say `.nii`, but the copy used so far has gzipped `.nii.gz`
-  files named by study id (`<study id>.nii.gz`). The own scan index will accept both
-  (planned, step 5).
+  files named by study id (`<study id>.nii.gz`). The scan index
+  (`rsqr_eval/data/merlin_index.py`) accepts both.
 
 ## 2. STL-10 (public, ~2.6 GB archive)
 
@@ -90,8 +90,8 @@ hf download YalaLab/Pillar0-AbdomenCT \
     --local-dir data/checkpoints/Pillar0-AbdomenCT
 ```
 
-The snapshot includes YalaLab's model code (`multimodal_msa.py` etc.). The adapter will load
-it from this folder (planned, step 5). It is their code, so it is not copied into this
+The snapshot includes YalaLab's model code (`multimodal_msa.py` etc.). The adapter loads
+it from this folder (and writes nothing there). It is their code, so it is not copied into this
 repository.
 
 **Fallback:** copy the 411 MB folder from the old cluster with `rsync`. The checksums
@@ -105,8 +105,8 @@ cd data && sha256sum -c checksums.sha256 && cd ..
 
 This covers the Pillar-0 checkpoint and model code, the two ImageNet weight files, the
 STL-10 files used, and the four Merlin tables. The Merlin volumes are too many to
-checksum; `python -m rsqr_eval.check_data` (planned, step 5) will count them, match them
-against the tables and open a sample.
+checksum; `python -m rsqr_eval.check_data` counts them, matches them
+against the tables and opens a sample.
 
 **On the Merlin tables:** their checksums record the versions used on the old cluster. A
 mismatch after a fresh download means Stanford has updated the tables. That is not

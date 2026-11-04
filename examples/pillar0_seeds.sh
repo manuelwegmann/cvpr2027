@@ -15,11 +15,13 @@
 # ── step 0 is yours, and it is deliberately not in here ─────────────────────
 #
 # Draw the base splits first, on the login node (CPU, seconds), and read the manifest
-# before any GPU time is spent -- it lists every rejected draw and the tightest condition
-# of every accepted one:
+# before any GPU time is spent -- it lists every replicate's per-condition counts and the
+# conditions admitted over all of them (draws are purely random; none is rejected):
 #
-#   python -m rsqr_eval.splits --universe runs/pillar0_paper/ptq_split.json \
-#       --n-holdout 2500 --replicates 5 --out runs/pillar0_seeds
+#   python -m rsqr_eval.splits --n-holdout 2500 --replicates 5 --out runs/pillar0_seeds
+#
+# which also writes runs/pillar0_seeds/conditions.json, the admitted condition list every
+# analysis stage reads (METHOD A5; universe = the Merlin scan index under RSQR_DATA).
 #
 # ── per replicate, one afterok pair ─────────────────────────────────────────
 #

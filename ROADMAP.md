@@ -30,13 +30,13 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d, H and A committed; unit B (missing tests) done, awaiting commit. **From
+   units 3a-3d, H, A and B committed; unit C (data layer) done, awaiting commit. **From
    here on, follow "How a unit is done from 2026-11-04"** (units A-E, one combined
-   reviewer, rigour on the method only). Next: unit C. Q11's fold_bn parts stay open. Pending
+   reviewer, rigour on the method only). Next: unit D. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 520 passed, 1 skipped, 0 failed** (after unit B). The skips:
+3. **Current test baseline: 531 passed, 1 skipped, 0 failed** (after unit C). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -148,7 +148,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Step 4 units 3a-3d, H and A are committed; unit B (missing tests) is done and awaits commit. TF32 in conv passes: kept and disclosed (METHOD B8, 2026-11-04). Next: unit C.
+- Nothing is running. Step 4 is complete and committed; step-5 unit C (data layer) is done and awaits commit. TF32 in conv passes: kept and disclosed (METHOD B8, 2026-11-04). Next: unit D.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -206,14 +206,14 @@ Where the details live:
   sampler, the adapter asserts.
 
 ### Step 5, portability
-- [ ] Path resolver `rsqr_eval/data/paths.py` (`RSQR_DATA`); no absolute paths anywhere else.
-- [ ] Own Merlin scan index, **verified here against the archive's 5,042 names** (needs the
+- [x] (unit C, 2026-11-04) Path resolver `rsqr_eval/data/paths.py` (`RSQR_DATA`); no absolute paths anywhere else.
+- [x] (unit C, 2026-11-04) Own Merlin scan index, **verified here against the archive's 5,042 names** (needs the
   Hendrix data, see below); then delete `ctclip.py`.
-- [ ] A5 admission step from label counts, writing one frozen condition-list file that every
+- [x] (unit C, 2026-11-04) A5 admission step from label counts, writing one frozen condition-list file that every
   stage reads (rule form decided, Q9: splits unconditioned, admit a condition only if it
   passes on every replicate's holdout; `splits.draw_replicates`' reject-the-draw rule goes).
-- [ ] `python -m rsqr_eval.check_data`.
-- [ ] Pillar-0 model code loaded from `data/checkpoints/` (no `~/.cache`).
+- [x] (unit C, 2026-11-04) `python -m rsqr_eval.check_data`.
+- [x] (unit C, 2026-11-04) Pillar-0 model code loaded from `data/checkpoints/` (no `~/.cache`).
 - [ ] STL-10 split CLI: a stamped `ptq_split.json` per replicate seed, written before training.
 - [ ] Slurm cluster profile, with Gefion values left as placeholders; clean out the entries
   for dropped tools.
@@ -473,3 +473,4 @@ commit summary handed over.
 | 2026-11-04 | Unit H (split stamps mandatory) done (3/3 reviewers, two resumed after a usage limit; stamped inputs unchanged bit for bit; copied-policy, missing-features and seed-consistency holes closed; 58 mutants, every reachable one caught); awaiting commit |
 | 2026-11-04 | Unit A (QAT arm) done under the slim procedure: B8 fp32 scoring, E6 selected-step ranges, Q5 frozen mse ranges, finetune outputs stamped, --seed required, pilot-split test rewritten; 1 combined reviewer, no method bugs, 16 mutants all caught after 3 added tests; 515 passed, 1 skipped |
 | 2026-11-04 | Unit B (missing tests) done: tests/test_pipeline_e2e.py (labels A6, train and extract end to end on the tiny backbone), extract --allow-cpu, labels blank -> -1 and out-of-range refused; sampler and adapter asserts were already covered; 1 combined reviewer: code correct, tests strengthened until all 26 + 1 mutants caught; 520 passed, 1 skipped |
+| 2026-11-04 | Unit C (data layer) done: paths resolver, own Merlin index (5,042 = archive, same as CT-CLIP's code), Pillar-0 code/weights from data/checkpoints (state_dict identical to the archive's), check_data, splits writes conditions.json (admits the archive's 15 on its data), --conditions required, protocol15 retired, ctclip.py deleted; split draw made order-independent; 1 combined reviewer, 22 + 7 mutants all caught after fixes; 531 passed, 1 skipped |

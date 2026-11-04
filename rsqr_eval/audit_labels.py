@@ -89,14 +89,14 @@ def audit(reports: pd.Series, labels: pd.DataFrame, conditions=None) -> pd.DataF
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--ctclip-repo", default="/home/nlr950/Dir/CT-CLIP")
-    ap.add_argument("--reports", default=None)
-    ap.add_argument("--labels", default=None)
+    ap.add_argument("--reports", default=None, help="default: data/merlin (RSQR_DATA)")
+    ap.add_argument("--labels", default=None, help="default: data/merlin (RSQR_DATA)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
-    reports_file = args.reports or f"{args.ctclip_repo}/data/reports_final.xlsx"
-    labels_file = args.labels or f"{args.ctclip_repo}/data/zero_shot_findings_disease_cls.csv"
+    from rsqr_eval.data import paths
+    reports_file = args.reports or str(paths.merlin_reports())
+    labels_file = args.labels or str(paths.merlin_labels())
 
     r = pd.read_excel(reports_file)[["study id", "Findings"]]
     r["study id"] = r["study id"].astype(str)

@@ -10,6 +10,7 @@ import importlib
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -90,21 +91,48 @@ def test_universe_is_recovered_from_a_derived_split(tmp_path):
     assert sorted(splits.universe_names(_write(tmp_path / "p.json", d))) == sorted(NAMES)
 
 
-def test_rejection_rule_skips_draws_that_starve_a_condition(monkeypatch):
-    """A holdout short of positives for a primary condition is rejected whole, and the
-    replicates are the first seeds that qualify -- never a collision, never a gap-fill."""
-    monkeypatch.setattr(splits, "MIN_POS", 7)
-    monkeypatch.setattr(splits, "MIN_NEG", 7)
-    labels = np.zeros((len(NAMES), 1), np.float32)
-    labels[:14, 0] = 1                                   # 14 positives in 400 scans
-    accepted, rejected = splits.draw_replicates(
-        NAMES, labels, ["rare"], ["rare"], n_holdout=200, n_replicates=5)
-    seeds = [s for s, _, _ in accepted]
-    assert len(seeds) == 5 and seeds == sorted(set(seeds))
-    assert rejected, "the planted rare condition must reject at least one draw"
-    assert all(c["rare"][0] >= 7 for _, _, c in accepted)
-    assert all(r["failed"]["rare"][0] < 7 for r in rejected)
-    assert not set(seeds) & {r["seed"] for r in rejected}
+def test_draws_are_random_and_a_condition_is_admitted_only_if_it_passes_everywhere():
+    """METHOD A5: no draw is rejected (replicate i is seed i); a condition is admitted only
+    if it clears the threshold on EVERY replicate's holdout."""
+    labels = np.zeros((len(NAMES), 3), np.float32)
+    labels[:200, 0] = 1                                  # common: passes everywhere
+    labels[:14, 1] = 1                                   # rare: fails on some holdouts
+    labels[:, 2] = -1                                    # unlabelled: never passes
+    reps, admitted = splits.draw_replicates(
+        NAMES, labels, ["common", "rare", "blank"], n_holdout=200, n_replicates=5,
+        min_pos=7, min_neg=7)
+    assert [s for s, _, _ in reps] == [1, 2, 3, 4, 5]
+    pos = {n: i for i, n in enumerate(NAMES)}
+    for seed, split, counts in reps:
+        assert split == splits.make_base_split(NAMES, 200, seed)
+        rows = [pos[n] for n in split["holdout_names"]]          # counted on the HOLDOUT
+        assert counts == splits.condition_counts(rows, labels, ["common", "rare", "blank"],
+                                                 ["common", "rare", "blank"])
+    assert any(c["rare"][0] < 7 for _, _, c in reps), "vacuous: rare passes everywhere"
+    assert admitted == ["common"]
+    assert splits.admitted_conditions({1: {"x": (7, 7)}, 2: {"x": (7, 6)}}, 7, 7) == []
+    assert splits.admitted_conditions({1: {"x": (7, 7)}, 2: {"x": (8, 9)}}, 7, 7) == ["x"]
+
+
+def test_the_draw_depends_on_the_scan_set_not_its_order():
+    """A universe listed in another order (a file, a directory walk) gives the same split."""
+    shuffled = list(np.random.default_rng(0).permutation(NAMES))
+    assert splits.make_base_split(shuffled, 200, 3) == splits.make_base_split(NAMES, 200, 3)
+
+
+def test_the_cli_draws_over_the_universe_file_it_is_given(tmp_path, monkeypatch):
+    names = [f"U{i:03d}" for i in range(60)][::-1]
+    uni = _write(tmp_path / "u.json", {"holdout_names": names[:20], "fit_names": names[20:]})
+    lab = tmp_path / "l.csv"
+    lab.write_text("VolumeName,c\n" + "".join(f"{n},{i % 2}\n" for i, n in enumerate(names)))
+    monkeypatch.setattr(sys, "argv", ["splits", "--universe", uni, "--labels", str(lab),
+                                      "--out", str(tmp_path / "o"), "--n-holdout", "20",
+                                      "--replicates", "2", "--min-pos", "1", "--min-neg", "1"])
+    splits.main()
+    got = json.loads((tmp_path / "o" / "r1" / "split.json").read_text())
+    want = splits.make_base_split(names, 20, 1)
+    assert got["holdout_names"] == want["holdout_names"]
+    assert json.loads((tmp_path / "o" / "conditions.json").read_text())["admitted"] == ["c"]
 
 
 def test_masked_labels_count_as_neither_class():

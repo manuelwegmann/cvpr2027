@@ -99,7 +99,7 @@ $CKPTS --configs $CONFIGS --feature-set holdout --out $RD/grid")
 
   [ "$ANALYZE" = 1 ] && submit "seeda_r$r" "$J_X" "$CPU_RES" \
     "python -u -m rsqr_eval.analyze --features $RD/grid/features.npz \
---out $RD/grid/report" >/dev/null
+--conditions $D/conditions.json --out $RD/grid/report" >/dev/null
 done
 
 if [ "$DRY" = 1 ]; then
