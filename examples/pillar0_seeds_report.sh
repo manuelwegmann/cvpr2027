@@ -49,11 +49,15 @@ ACT="source $R/.venv/bin/activate && cd $R && export $THREADS &&"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
-# probe_rank_grid dominates: 2 models x 6 configs + 3 floor fp cells = 15 cells, against
-# the pilot's 18 that fit in _slurm.py's 8 h; 12 h leaves margin. Memory follows
-# probe_rank_grid / spectrum. The floor nets come from the features file's stamp.
-ARM_RES="--mem=48G --cpus-per-task=32 --time=12:00:00"
-REP_RES="--mem=16G --cpus-per-task=4 --time=01:00:00"
+# Resources come from the cluster profile (rsqr_eval/_slurm.py, RSQR_CLUSTER); this call
+# imports only the standard library, so it does not stall on the login node, and any
+# Python 3 will do when the venv does not exist yet.
+PY=$R/.venv/bin/python; [ -x "$PY" ] || PY=python3
+SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
+# One job per replicate runs spectrum -> probe_rank_grid -> marginals; probe_rank_grid
+# dominates (2 models x 6 configs + 3 floor fp cells), so it gets that stage's resources.
+ARM_RES=$($SLURM_FLAGS probe_rank_grid)
+REP_RES=$($SLURM_FLAGS seeds_report)
 
 submit() {
   local name=$1 dep=$2 res=$3 body=$4

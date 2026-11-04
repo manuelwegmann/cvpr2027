@@ -53,28 +53,25 @@ D=${D:-$R/runs/pillar0_seeds}
 REPLICATES=${REPLICATES:-"1 2 3 4 5"}
 STUDENT=s_rand_lr3e-5
 # 48 GB. Quantized Pillar-0 training peaks at 42.11 GB, and every Pillar-0 student so far
-# ran on an A40 or L40S. NEVER gpu:a100 -- 40 GB and 80 GB cards share that gres type here.
-TRAIN_GPU=${TRAIN_GPU:-a40}
-# The fold needs ~6 GB, so the card does not matter -- but the NODE does. r1's fold (job
-# 8454) drew an a100 node whose CUDA driver failed to initialise, fell back to CPU and died
-# on the wall clock 7 h later. fold_bn now refuses to run without a GPU; a40 is also the
-# larger, healthier pool here.
-FOLD_GPU=${FOLD_GPU:-a40}
-# The four completed trains took 40:05-40:15 against a 40:00:00 request -- they finished
-# inside the grace period, with no margin at all. 48 h costs nothing if unused.
-TRAIN_TIME=${TRAIN_TIME:-48:00:00}
+# ran on an A40 or L40S: the profile's "large" GPU kind. Overrides, any cluster:
+#   TRAIN_GRES / FOLD_GRES   e.g. gpu:l40s:1     TRAIN_TIME   e.g. 60:00:00
+# (r1's fold, job 8454, drew a node whose CUDA driver failed and died on the wall clock;
+# fold_bn now refuses to run without a GPU.)
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
-NO_BF16="hendrixgpu05fl,hendrixgpu06fl,hendrixgpu09fl,hendrixgpu10fl,hendrixgpu11fl,\
-hendrixgpu12fl,hendrixgpu13fl,hendrixgpu17fl,hendrixgpu18fl,hendrixgpu19fl,hendrixgpu20fl"
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1"
 ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
 ALLOC="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
-FOLD_RES="--gres=gpu:$FOLD_GPU:1 --mem=128G --cpus-per-task=6 --time=06:00:00 --exclude=$NO_BF16"
-TRAIN_RES="--gres=gpu:$TRAIN_GPU:1 --mem=128G --cpus-per-task=6 --time=$TRAIN_TIME"
+# Resources come from the cluster profile (rsqr_eval/_slurm.py, RSQR_CLUSTER); this call
+# imports only the standard library, so it does not stall on the login node, and any
+# Python 3 will do when the venv does not exist yet.
+PY=$R/.venv/bin/python; [ -x "$PY" ] || PY=python3
+SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
+FOLD_RES=$($SLURM_FLAGS fold_bn ${FOLD_GRES:+gres=$FOLD_GRES})
+TRAIN_RES=$($SLURM_FLAGS train ${TRAIN_GRES:+gres=$TRAIN_GRES} ${TRAIN_TIME:+time=$TRAIN_TIME})
 
 [ -f "$D/splits_manifest.json" ] || {
   echo "no $D/splits_manifest.json -- draw the splits first (step 0 in this file's header)"

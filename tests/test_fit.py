@@ -394,6 +394,24 @@ def test_epoch0_stays_out_of_checkpoint_selection(tmp_path):
     assert _results(tmp_path)["best_epoch"] == 2
 
 
+@pytest.mark.parametrize("epochs", [2, 6])          # 2: no full window; 6: restored best
+def test_only_the_final_results_json_is_marked_completed(tmp_path, monkeypatch, epochs):
+    """A run killed at the wall clock leaves an incremental results.json behind; only the
+    write after the loop says the run finished (chain scripts reuse a student on that)."""
+    import sys
+    F = sys.modules["rsqr.fit"]
+    marks, real = [], F._write_results
+
+    def spy(out, epoch, avg, loss_curve, meta):
+        marks.append(meta.get("completed"))
+        return real(out, epoch, avg, loss_curve, meta)
+
+    monkeypatch.setattr(F, "_write_results", spy)
+    _fit(tmp_path, epochs=epochs, early_stopping=False)
+    assert _results(tmp_path)["completed"] is True
+    assert not any(marks[:-1]) if epochs == 6 else not any(marks)
+
+
 def test_results_json_is_written_after_every_epoch(tmp_path, monkeypatch):
     import sys
     F = sys.modules["rsqr.fit"]

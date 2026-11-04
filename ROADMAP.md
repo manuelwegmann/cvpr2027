@@ -30,13 +30,13 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d, H, A and B committed; unit C (data layer) done, awaiting commit. **From
-   here on, follow "How a unit is done from 2026-11-04"** (units A-E, one combined
-   reviewer, rigour on the method only). Next: unit D. Q11's fold_bn parts stay open. Pending
+   units 3a-3d, H, A, B and C committed; unit D (chains + cluster profile) done, awaiting
+   commit. **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
+   combined reviewer, rigour on the method only). Next: unit E. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 531 passed, 1 skipped, 0 failed** (after unit C). The skips:
+3. **Current test baseline: 551 passed, 1 skipped, 0 failed** (after unit D). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -148,7 +148,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Step 4 is complete and committed; step-5 unit C (data layer) is done and awaits commit. TF32 in conv passes: kept and disclosed (METHOD B8, 2026-11-04). Next: unit D.
+- Nothing is running. Step 4 and step-5 unit C are committed; unit D (STL-10 split CLI, chains, Slurm cluster profile) is done and awaits commit. The Gefion profile (rsqr_eval/_slurm.py PROFILES["gefion"]) is blank on purpose and refuses to submit until filled in on Gefion. Next: unit E.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -214,10 +214,10 @@ Where the details live:
   passes on every replicate's holdout; `splits.draw_replicates`' reject-the-draw rule goes).
 - [x] (unit C, 2026-11-04) `python -m rsqr_eval.check_data`.
 - [x] (unit C, 2026-11-04) Pillar-0 model code loaded from `data/checkpoints/` (no `~/.cache`).
-- [ ] STL-10 split CLI: a stamped `ptq_split.json` per replicate seed, written before training.
-- [ ] Slurm cluster profile, with Gefion values left as placeholders; clean out the entries
+- [x] (unit D, 2026-11-04) STL-10 split CLI: a stamped `ptq_split.json` per replicate seed, written before training.
+- [x] (unit D, 2026-11-04) Slurm cluster profile, with Gefion values left as placeholders; clean out the entries
   for dropped tools.
-- [ ] Run chains updated, plus a new STL-10 chain.
+- [x] (unit D, 2026-11-04) Run chains updated, plus a new STL-10 chain.
 
 **Hendrix `data/` for step-5 testing.** The own Merlin index and `check_data` are verified
 here by pointing `RSQR_DATA` (or `data/` symlinks) at a symlink farm in the agreed layout:
@@ -474,3 +474,4 @@ commit summary handed over.
 | 2026-11-04 | Unit A (QAT arm) done under the slim procedure: B8 fp32 scoring, E6 selected-step ranges, Q5 frozen mse ranges, finetune outputs stamped, --seed required, pilot-split test rewritten; 1 combined reviewer, no method bugs, 16 mutants all caught after 3 added tests; 515 passed, 1 skipped |
 | 2026-11-04 | Unit B (missing tests) done: tests/test_pipeline_e2e.py (labels A6, train and extract end to end on the tiny backbone), extract --allow-cpu, labels blank -> -1 and out-of-range refused; sampler and adapter asserts were already covered; 1 combined reviewer: code correct, tests strengthened until all 26 + 1 mutants caught; 520 passed, 1 skipped |
 | 2026-11-04 | Unit C (data layer) done: paths resolver, own Merlin index (5,042 = archive, same as CT-CLIP's code), Pillar-0 code/weights from data/checkpoints (state_dict identical to the archive's), check_data, splits writes conditions.json (admits the archive's 15 on its data), --conditions required, protocol15 retired, ctclip.py deleted; split draw made order-independent; 1 combined reviewer, 22 + 7 mutants all caught after fixes; 531 passed, 1 skipped |
+| 2026-11-04 | Unit D done: _slurm STAGES + PROFILES (hendrix values; gefion blanks refuse), `python -m rsqr_eval._slurm flags`, extract pinned to one GPU type; Pillar-0 scripts on the profile (job bodies unchanged); stl10_splits; examples/stl10_seeds.sh; fit marks results.json `completed`; 1 combined reviewer, no number-changing bug, 15 + 8 mutants all caught after fixes; 551 passed, 1 skipped |

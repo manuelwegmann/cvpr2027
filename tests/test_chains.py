@@ -1,0 +1,223 @@
+"""Run chains (step 5, unit D): the cluster profile, the STL-10 split CLI, the scripts.
+
+Nothing here submits a job. The profile is checked for what each stage needs and how a
+cluster spells it; the scripts are checked statically (every stage they call exists, every
+resource they ask for is in the profile) and by a dry run in a scratch copy of the repo.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from rsqr_eval import _slurm
+
+REPO = Path(__file__).resolve().parents[1]
+SCRIPTS = sorted((REPO / "examples").glob("*.sh"))
+
+
+# ── the cluster profile ──────────────────────────────────────────────────────
+
+def test_every_stage_that_can_submit_has_resources():
+    """A stage calling `_slurm.handle(args, "x")` with no entry dies with KeyError at
+    submission time -- after the login-node import, i.e. as late as possible."""
+    used = set()
+    for f in (REPO / "rsqr_eval").glob("*.py"):
+        used |= set(re.findall(r'_slurm\.(?:handle\(args, |submit\()"([a-z_]+)"',
+                               f.read_text()))
+    assert used and not used - set(_slurm.STAGES), sorted(used - set(_slurm.STAGES))
+
+
+def test_the_hendrix_profile_spells_each_gpu_kind(monkeypatch):
+    monkeypatch.setenv("RSQR_CLUSTER", "hendrix")
+    train, extract, fold = (_slurm.resources(s) for s in ("train", "extract", "fold_bn"))
+    assert train["gres"] == "gpu:a40:1"            # >= 48 GB; never gpu:a100 here
+    assert extract["gres"] == "gpu:a40:1"          # one card type for every extract
+    assert fold["gres"] == "gpu:1"
+    assert "hendrixgpu05fl" in train["exclude"]    # no bf16 on the pre-Ampere nodes
+    assert "gres" not in _slurm.resources("analyze")
+    assert "exclude" not in _slurm.resources("analyze")
+    assert (train["mem"], train["time"]) == ("128G", "48:00:00")
+
+
+def test_overrides_replace_or_append(monkeypatch):
+    monkeypatch.setenv("RSQR_CLUSTER", "hendrix")
+    r = _slurm.resources("finetune", {"time": "30:00:00", "+exclude": "node7"})
+    assert r["time"] == "30:00:00" and r["exclude"].endswith(",node7")
+    assert r["exclude"].startswith(_slurm.NO_BF16)
+
+
+def test_a_profile_with_blanks_refuses_instead_of_guessing(monkeypatch):
+    monkeypatch.setenv("RSQR_CLUSTER", "gefion")
+    with pytest.raises(SystemExit, match="fill them in"):
+        _slurm.resources("train")
+    with pytest.raises(SystemExit, match="fill them in"):
+        _slurm.resources("analyze")                # partition/account are blank too
+    monkeypatch.setitem(_slurm.PROFILES, "gefion", dict(
+        _slurm.PROFILES["gefion"], gres_any="gpu:h100:1", gres_large="gpu:h100:1",
+        gres_pinned="gpu:h100:1", partition="p", account="a"))
+    r = _slurm.resources("extract")
+    assert (r["gres"], r["partition"], r["account"]) == ("gpu:h100:1", "p", "a")
+    assert "exclude" not in r
+    monkeypatch.setenv("RSQR_CLUSTER", "nowhere")
+    with pytest.raises(SystemExit, match="no such profile"):
+        _slurm.resources("train")
+
+
+def test_the_flags_cli_needs_only_the_standard_library(monkeypatch):
+    """The scripts call it on the login node, where importing numpy stalls on NFS."""
+    out = subprocess.run(
+        [sys.executable, "-X", "importtime", "-m", "rsqr_eval._slurm", "flags", "train",
+         "mem=32G"], cwd=REPO, capture_output=True, text=True,
+        env=dict(os.environ, PYTHONPATH=str(REPO), RSQR_CLUSTER="hendrix"))
+    assert out.returncode == 0, out.stderr
+    assert "--gres=gpu:a40:1" in out.stdout and "--mem=32G" in out.stdout
+    heavy = [m for m in ("numpy", "torch", "pandas") if re.search(rf"\| {m}$", out.stderr, re.M)]
+    assert not heavy, heavy
+
+
+# ── STL-10 split CLI ─────────────────────────────────────────────────────────
+
+def test_stl10_splits_fix_the_holdout_and_carve_each_replicate_with_its_seed(
+        tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from rsqr_eval import models, splits, stl10_splits
+    names_ho = [f"test_{i:05d}" for i in range(80)]
+    names_fit = [f"train_{i:05d}" for i in range(50)]
+
+    def write_split(path):
+        blob = {"dataset": "stl10", "n_dataset": 130,
+                "holdout_names": names_ho, "fit_names": names_fit}
+        Path(path).write_text(json.dumps(blob))
+        return blob
+
+    monkeypatch.setattr(models, "load", lambda name: SimpleNamespace(write_split=write_split))
+    stl10_splits.main(["--model", "stl10_x", "--out", str(tmp_path), "--replicates", "3",
+                       "--n-calib", "5", "--n-dev", "5"])
+    reps = [splits.load_ptq_split(str(tmp_path / f"r{i}" / "ptq_split.json")) for i in (1, 2, 3)]
+    for i, sp in enumerate(reps, start=1):
+        assert sp["holdout_names"] == names_ho                   # fixed (F1)
+        assert sp["seed"] == i                                   # train --seed i must match
+        assert sorted(sp["calib_names"] + sp["dev_names"] + sp["train_names"]) == names_fit
+    assert len({sp["split_id"] for sp in reps}) == 3
+    assert reps[0]["calib_names"] != reps[1]["calib_names"]
+    man = json.loads((tmp_path / "splits_manifest.json").read_text())
+    assert [r["seed"] for r in man["replicates"]] == [1, 2, 3]
+
+
+# ── the scripts ──────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_scripts_call_existing_stages_with_profile_resources(script):
+    text = script.read_text()
+    assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
+    for mod in set(re.findall(r"-m rsqr_eval\.([a-z_0-9]+)", text)):
+        assert (REPO / "rsqr_eval" / f"{mod}.py").exists(), (script.name, mod)
+    for stage in set(re.findall(r"\$SLURM_FLAGS ([a-z_]+)", text)):
+        assert stage in _slurm.STAGES, (script.name, stage)
+    assert "--gres=" not in text and "--mem=" not in text and "hendrixgpu" not in text, \
+        "resources belong to the profile"
+
+
+def _submits(text):
+    """(resource argument, body) of every `submit NAME DEP RES BODY` call in a script."""
+    out = []
+    for m in re.finditer(r'\bsubmit "[^"]*" ("[^"]*"|\S+) ("[^"]*"|\S+) \\?\s*"', text):
+        start = m.end()
+        i, depth = start, 0
+        while i < len(text):                     # the body ends at the first unescaped "
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == '"' and depth == 0:
+                break
+            if text[i:i + 2] == "$(":
+                depth += 1
+            elif text[i] == ")" and depth:
+                depth -= 1
+            i += 1
+        out.append((m.group(2).strip('"'), text[start:i]))
+    return out
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_every_extract_job_runs_on_the_pinned_gpu(script):
+    """Compared extracts must share one GPU architecture (low-bit features differ across
+    them): every job running rsqr_eval.extract takes its resources from the profile's
+    `extract` stage, whose GPU kind is `pinned`."""
+    text = script.read_text()
+    pinned = set(re.findall(r'(\w+)=\$\(\$SLURM_FLAGS extract\b', text))
+    jobs = [res for res, body in _submits(text) if "rsqr_eval.extract" in body]
+    for res in jobs:
+        assert res.lstrip("$") in pinned, (script.name, res)
+    if "rsqr_eval.extract" in text:
+        assert jobs, "the parser found no extract job: it would pass vacuously"
+    assert _slurm.STAGES["extract"]["gpu"] == "pinned"
+
+
+def test_the_stl10_chain_dry_run_trains_extracts_and_reports(tmp_path):
+    """In a scratch copy of the repo: every replicate gets train -> extract -> analysis,
+    the seed is the replicate's, only DECOMP_REPS track the decomposition, and nothing is
+    submitted."""
+    for d in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+    for r in (1, 2):
+        rd = tmp_path / "runs" / "stl10_resnet18" / f"r{r}"
+        rd.mkdir(parents=True)
+        (rd / "ptq_split.json").write_text("{}")
+    (tmp_path / "runs" / "stl10_resnet18" / "splits_manifest.json").write_text("{}")
+    out = subprocess.run(["bash", "examples/stl10_seeds.sh"], cwd=tmp_path,
+                         capture_output=True, text=True,
+                         env=dict(os.environ, ARCHS="resnet18", REPLICATES="1 2",
+                                  PYTHONPATH=str(tmp_path), RSQR_CLUSTER="hendrix"))
+    assert out.returncode == 0, out.stderr
+    log = out.stderr
+    for r in (1, 2):
+        for job in ("train", "extract", "arms"):
+            assert f"# stl_{job}_resnet18_r{r}" in log
+    assert "# stl_decomp_resnet18_r1" in log and "stl_decomp_resnet18_r2" not in log
+    assert re.search(r"--seed\\ 2\\ ", log) and "nothing submitted" in log
+    assert "# stl_report_resnet18" in log
+    pinned = _slurm.resources("extract")["gres"]
+    jobs = {m.group(1): m.group(2) for m in re.finditer(r"# (\S+)[^\n]*\n(sbatch[^\n]*)", log)}
+    for r in (1, 2):
+        x = jobs[f"stl_extract_resnet18_r{r}"]
+        assert f"--gres={pinned}" in x
+        assert "--ckpt\\ teacher" in x and f"r{r}/s_rand/checkpoint_best.pt" in x
+        assert f"r{r}/ptq_split.json" in x
+        arms = jobs[f"stl_arms_resnet18_r{r}"]
+        assert f"--dependency=afterok:PENDING_stl_extract_resnet18_r{r}" in arms
+        assert f"--out\\ {tmp_path}/runs/stl10_resnet18/r{r}/grid/report" in arms
+    # the report reads exactly where the arms write (seeds_report_cls.ARMS)
+    from rsqr_eval import seeds_report_cls
+    assert all(p.startswith("report/") for p in seeds_report_cls.ARMS.values())
+
+
+def test_the_stl10_chain_refuses_a_student_that_did_not_finish(tmp_path):
+    """rsqr.fit writes results.json at every new best, so a run killed at the wall clock
+    leaves one behind; only `completed` makes a student reusable."""
+    for d in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    rd = tmp_path / "runs" / "stl10_resnet18" / "r1"
+    (rd / "s_rand").mkdir(parents=True)
+    (rd / "ptq_split.json").write_text("{}")
+    (tmp_path / "runs" / "stl10_resnet18" / "splits_manifest.json").write_text("{}")
+    env = dict(os.environ, ARCHS="resnet18", REPLICATES="1", PYTHONPATH=str(tmp_path),
+               RSQR_CLUSTER="hendrix")
+    (rd / "s_rand" / "results.json").write_text(json.dumps({"best_epoch": 7}))
+    out = subprocess.run(["bash", "examples/stl10_seeds.sh"], cwd=tmp_path,
+                         capture_output=True, text=True, env=env)
+    assert out.returncode != 0 and "not marked completed" in out.stdout
+    (rd / "s_rand" / "results.json").write_text(json.dumps({"completed": True}))
+    out = subprocess.run(["bash", "examples/stl10_seeds.sh"], cwd=tmp_path,
+                         capture_output=True, text=True, env=env)
+    assert out.returncode == 0 and "reusing" in out.stderr
+    assert "# stl_train_resnet18_r1" not in out.stderr

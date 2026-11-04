@@ -64,13 +64,9 @@
 #   BITS="w4a4"              the paper's claim is W4A4, inside the student's [4,8] range
 #   CEIL_REPS="1"            replicates that get the FP ceiling ("" = none)
 #   GATE=0                   1 = Stage 1 on every replicate, blocking Stage 2
-#   EXCLUDE_NODES=hendrixgpu22fl
-#                            nodes kept out of every GPU job, on top of the no-bf16 list.
-#                            hendrixgpu22fl: jobs 6237/6238/6248 (2026-10-05/06) all died
-#                            on it reading files that existed -- an intermittent NFS
-#                            fault, while other jobs on the same node succeeded. It is 4
-#                            of the 13 A40s; EXCLUDE_NODES="" gives them back.
-#   FT_GPU=a40               48 GB. a40 or l40s, never a100 (40 GB cards share its gres)
+#   EXCLUDE_NODES=""         extra nodes kept out of every GPU job, on top of the cluster
+#                            profile's exclusions (rsqr_eval/_slurm.py)
+#   FT_GRES=""               override the profile's "large" (>= 48 GB) GPU for QAT
 #   FLOOR_TOL=0.03           step-0 reproduction tolerance (same hardware -> expect ~0)
 #   REPORT=1                 queue the cross-seed report at the end
 #   STAGE2=1                 0 = heads + FP ceiling only, no QAT arms and no cell report.
@@ -103,7 +99,6 @@ CEIL_REPS=${CEIL_REPS-1}
 BITS=${BITS:-w4a4}
 GATE=${GATE:-0}
 STUDENT=${STUDENT:-s_rand_lr3e-5}
-FT_GPU=${FT_GPU:-a40}
 FLOOR_TOL=${FLOOR_TOL:-0.03}
 REPORT=${REPORT:-1}
 STAGE2=${STAGE2:-1}
@@ -113,19 +108,21 @@ PHASE2_EPOCHS=15; PATIENCE=10; WINDOW=5; MIN_EPOCHS=2
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 FIT_CONFIGS="fp,$(echo $BITS | tr ' ' ',')"
 
-NO_BF16="hendrixgpu05fl,hendrixgpu06fl,hendrixgpu09fl,hendrixgpu10fl,hendrixgpu11fl,\
-hendrixgpu12fl,hendrixgpu13fl,hendrixgpu17fl,hendrixgpu18fl,hendrixgpu19fl,hendrixgpu20fl"
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1"
 ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
 FT_ENV="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
-EXCLUDE_NODES=${EXCLUDE_NODES-hendrixgpu22fl}
-EXCL="$NO_BF16${EXCLUDE_NODES:+,$EXCLUDE_NODES}"
-FT_RES="--gres=gpu:$FT_GPU:1 --mem=128G --cpus-per-task=6 --time=40:00:00 --exclude=$EXCL"
-X_RES="--gres=gpu:a40:1 --mem=96G --cpus-per-task=6 --time=30:00:00 --exclude=$EXCL"
-CPU_RES="--mem=32G --cpus-per-task=8 --time=02:00:00"
+# Resources come from the cluster profile (rsqr_eval/_slurm.py, RSQR_CLUSTER); this call
+# imports only the standard library, so it does not stall on the login node, and any
+# Python 3 will do when the venv does not exist yet.
+PY=$R/.venv/bin/python; [ -x "$PY" ] || PY=python3
+SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
+EXCL=${EXCLUDE_NODES:+ +exclude=$EXCLUDE_NODES}
+FT_RES=$($SLURM_FLAGS finetune ${FT_GRES:+gres=$FT_GRES} $EXCL)
+X_RES=$($SLURM_FLAGS extract time=30:00:00 $EXCL)
+CPU_RES=$($SLURM_FLAGS fit_head)
 
 # submit NAME DEPENDENCY RESOURCES BODY  ->  echoes the job id (dry run: a placeholder).
 # DEPENDENCY is a full slurm spec ("afterok:1:2", "afterany:3") or empty.
@@ -266,7 +263,7 @@ ${EARLY_OFFSETS:+ --early-offsets $EARLY_OFFSETS}"
     if [ -z "$DEPS" ] && [ -f "$O/report/paired_delta.csv" ]; then
       echo "# r$r $C: report exists" >&2
     else
-      J=$(submit "ftrep_r${r}_$C" "$(dep "$DEPS")" "--mem=16G --cpus-per-task=4 --time=01:00:00" \
+      J=$(submit "ftrep_r${r}_$C" "$(dep "$DEPS")" "$($SLURM_FLAGS analyze_ft)" \
         "python -u -m rsqr_eval.analyze_ft --runs$RUNS --reference teacher --out $O/report")
       ALL="$ALL:$J"
     fi
@@ -277,7 +274,7 @@ done
 # afterany, not afterok: one failed gate or one crashed arm must not cancel the summary;
 # ft_seeds_report counts what is missing and prints n everywhere.
 if [ "$REPORT" = 1 ]; then
-  submit ftseeds "${ALL:+afterany:${ALL#:}}" "--mem=16G --cpus-per-task=4 --time=01:00:00" \
+  submit ftseeds "${ALL:+afterany:${ALL#:}}" "$($SLURM_FLAGS ft_seeds_report)" \
     "python -u -m rsqr_eval.ft_seeds_report --root $D --out $D/ft_report" > /dev/null
 fi
 

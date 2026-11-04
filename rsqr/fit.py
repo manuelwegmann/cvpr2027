@@ -906,10 +906,12 @@ def fit(
         print(f"[rsqr] restored best student (epoch {best_epoch}, avg val={best_avg:.4f})")
         if out is not None:
             # Already written incrementally at the epoch that produced it (see loop);
-            # rewritten here only so the final loss_curve on disk includes trailing
-            # non-best epochs run after it.
+            # rewritten here so the final loss_curve on disk includes trailing non-best
+            # epochs, and marked `completed`: an incremental write from a run killed at
+            # the wall clock looks the same otherwise.
             _write_artifacts(out, best_epoch, best_avg, best_state, loss_curve,
-                             {**meta, "observer_curve": observer_curve}, best_obs)
+                             {**meta, "observer_curve": observer_curve, "completed": True},
+                             best_obs)
     else:
         print("[rsqr] no full early-stopping window completed; returning final student")
         if out is not None:
@@ -919,7 +921,7 @@ def fit(
             with open(out / "results.json", "w") as f:
                 json.dump({**meta, "observer_curve": observer_curve,
                            "best_epoch": best_epoch, "best_avg_val": best_avg,
-                           "loss_curve": loss_curve}, f, indent=2)
+                           "loss_curve": loss_curve, "completed": True}, f, indent=2)
 
     if out is not None:
         print(f"[rsqr] wrote {out/'checkpoint_best.pt'} and {out/'results.json'}")

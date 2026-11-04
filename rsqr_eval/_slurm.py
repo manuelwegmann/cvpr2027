@@ -15,95 +15,122 @@ from typing import Dict, Optional
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VENV = os.environ.get("VENV", f"{REPO}/.venv")
 
-# Pre-Ampere nodes have no bf16, which RSQR's AMP requires.
+# ── what each stage needs, independent of the cluster ─────────────────────────
+#
+# `gpu`: None (CPU only), "any" (any bf16-capable card), "large" (>= 48 GB: quantized
+# Pillar-0 training peaks at 42.11 GB, commit b567769), or "pinned" (one fixed card type:
+# low-bit extraction is not bitwise reproducible across GPU architectures, ~1e-4 on FP
+# features amplified to 0.3 at 2-bit, so every extract that is compared must share one). Memory is host RAM: a 3-D
+# backbone's dataloader workers each hold a full Pillar-0 volume (2.49 GB), so 6 workers
+# with prefetch need 128G. Times are Hendrix-measured; the four completed Pillar-0 trains
+# took 40:05-40:15, hence 48 h.
+STAGES: Dict[str, Dict[str, str]] = {
+    "train":    {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "48:00:00"},
+    "finetune": {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "40:00:00"},
+    "extract":  {"gpu": "pinned", "mem": "96G", "cpus-per-task": "6", "time": "40:00:00"},
+    # One forward per calib scan plus the gates; the node matters more than the card
+    # (fold_bn refuses a CPU fallback).
+    "fold_bn":  {"gpu": "any", "mem": "128G", "cpus-per-task": "6", "time": "06:00:00"},
+    "mem_probe": {"gpu": "large", "mem": "64G", "cpus-per-task": "2", "time": "01:00:00"},
+    # CPU stages. The probe stages parallelise across cells with joblib.
+    "analyze":     {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
+    # The D4 probe over every STL-10 cell (5x5 CV with nested C, ~1,800 fits per cell).
+    "analyze_cls": {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
+    "probe_rank_grid": {"mem": "48G", "cpus-per-task": "32", "time": "12:00:00"},
+    # One multinomial fit on STL-10's 8000 x 768 takes ~13 s; jobs are cut at
+    # (cell, k, C) so 32 workers fill.
+    "probe_rank_cls":  {"mem": "48G", "cpus-per-task": "32", "time": "08:00:00"},
+    "spectrum":    {"mem": "48G", "cpus-per-task": "8", "time": "02:00:00"},
+    "marginals":   {"mem": "16G", "cpus-per-task": "4", "time": "00:30:00"},
+    "fit_head":    {"mem": "32G", "cpus-per-task": "8", "time": "02:00:00"},
+    "analyze_ft":  {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
+    "seeds_report":     {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
+    "seeds_report_cls": {"mem": "8G", "cpus-per-task": "2", "time": "01:00:00"},
+    "ft_seeds_report":  {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
+    "decomp":      {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
+    "plot_ft":     {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
+    "plot_ft_seeds": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
+}
+
+# ── how a cluster spells those needs ─────────────────────────────────────────
+#
+# `RSQR_CLUSTER` picks the profile. A None value is a blank still to be filled in; a
+# profile with a blank that a stage needs refuses to produce flags rather than guess.
 NO_BF16 = ("hendrixgpu05fl,hendrixgpu06fl,hendrixgpu09fl,hendrixgpu10fl,hendrixgpu11fl,"
            "hendrixgpu12fl,hendrixgpu13fl,hendrixgpu17fl,hendrixgpu18fl,hendrixgpu19fl,"
-           "hendrixgpu20fl")
+           "hendrixgpu20fl")     # pre-Ampere Hendrix nodes: no bf16, which RSQR's AMP needs
+# hendrixgpu22fl: QAT jobs 6237/6238/6248 (2026-10-05/06) died there reading files that
+# existed -- an intermittent NFS fault. Kept out of every Hendrix GPU job.
+HENDRIX_FLAKY = "hendrixgpu22fl"
 
-RESOURCES: Dict[str, Dict[str, str]] = {
-    # 128G because a 3D backbone's dataloader workers each hold a full volume: Pillar-0's
-    # are 2.49GB (11 HU-window channels at 384^3), so 6 workers with prefetch overrun 64G.
-    "train":   {"gres": "gpu:1", "mem": "128G", "cpus-per-task": "6",
-                "time": "40:00:00", "exclude": NO_BF16},
-    "extract": {"gres": "gpu:1", "mem": "96G", "cpus-per-task": "6",
-                "time": "24:00:00", "exclude": NO_BF16},
-    "analyze": {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
-    # Supervised task-loss finetuning. Same shape as "train" -- one backbone under
-    # fake-quant at batch size 1, dataloader workers each holding a 2.49GB volume.
-    # PINNED TO A 48GB CARD, and not by accident: quantized Pillar-0 training peaks at
-    # 42.11GB (commit b567769), so it cannot fit a 40GB A100 -- jobs 4849/4850 OOMed there.
-    # `gpu:a100` cannot be used to ask for the 80GB model: this cluster files 40GB and 80GB
-    # A100s under the same gres type, on the same nodes, with no feature tag. A40 is where
-    # five of the seven successful Pillar-0 trainings ran.
-    "finetune": {"gres": "gpu:a40:1", "mem": "128G", "cpus-per-task": "6",
-                 "time": "40:00:00"},
-    # CPU only: fits one logistic regression per (model, config) cell on the train-pool
-    # features and scores the holdout once. Minutes; this exists so --submit works.
-    "fit_head": {"mem": "32G", "cpus-per-task": "8", "time": "02:00:00"},
-    # CPU only: one matplotlib figure from results.json traces. Seconds.
-    "plot_ft": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
-    # CPU only: reads a handful of holdout_scores.npz and bootstraps. Seconds.
-    "analyze_ft": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    # CPU only, like "analyze": the D4 probe over every STL-10 cell (5x5 CV with nested C,
-    # ~1,800 logistic fits per cell on the 8,000-image holdout).
-    "analyze_cls": {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
-    # CPU only: reads the per-replicate STL-10 CSVs and draws five figures. Minutes.
-    "seeds_report_cls": {"mem": "8G", "cpus-per-task": "2", "time": "01:00:00"},
-    # Shape/memory diagnostic: one synthetic volume, no dataloader, so 2 cpus is plenty.
-    # Pinned to A100 because the number it reports is a memory headroom on that card.
-    "attn_probe": {"gres": "gpu:a100:1", "mem": "64G", "cpus-per-task": "2",
-                   "time": "01:00:00", "exclude": NO_BF16},
-    "mem_probe": {"gres": "gpu:a100:1", "mem": "64G", "cpus-per-task": "2",
-                  "time": "01:00:00", "exclude": NO_BF16},
-    # One real nnFoundationViT training step, timed three ways. Needs an 80 GB card (48 GiB
-    # peak at bs 1) and is a speed measurement, so it is pinned to the card it is about.
-    # The cluster has 4 H100s, all on hendrixgpu16fl.
-    "profile_step": {"gres": "gpu:h100:1", "mem": "64G", "cpus-per-task": "2",
-                     "time": "01:00:00"},
-    "smoke_scope": {"gres": "gpu:a100:1", "mem": "64G", "cpus-per-task": "2",
-                    "time": "01:00:00", "exclude": NO_BF16},
-    # Stage 0: one forward per calib scan plus the equivalence gate. No training, but the
-    # dataloader still holds 2.49GB volumes, so train-sized memory.
-    "fold_bn": {"gres": "gpu:a100:1", "mem": "128G", "cpus-per-task": "6",
-                "time": "06:00:00", "exclude": NO_BF16},
-    # CPU only, reads features.npz. One Barnes-Hut t-SNE per cell, single-threaded and ~8s
-    # at 2500 scans, so a full grid is minutes; this exists so --submit works, not because
-    # the job needs a node.
-    "tsne": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    # CPU only: one full SVD of the reference cell plus per-cell projections. Cheap.
-    "spectrum": {"mem": "48G", "cpus-per-task": "8", "time": "02:00:00"},
-    # CPU only, reads features.npz. One SVD of the teacher-FP cell, then one probe per
-    # (cell, condition, rank) -- the analyze stage's estimator over a k grid: ~18 cells,
-    # so ~18x the probes of the teacher alone (2160 vs 120) and the walltime to match.
-    # Memory is a few float64 copies of one [N, D] cell at a time, not the whole grid.
-    "probe_rank_grid": {"mem": "48G", "cpus-per-task": "32", "time": "08:00:00"},
-    # The multiclass sibling. Far heavier per fit than the CT stages despite fewer cells:
-    # one multinomial fit on STL-10's 8000 x 768 takes ~13 s against a fraction of a second
-    # on a 200-scan condition, so a 12-cell grid is ~45 core-hours. Jobs are cut at
-    # (cell, k, C) so 32 workers actually fill; the longest single job is ~5 min.
-    "probe_rank_cls": {"mem": "48G", "cpus-per-task": "32", "time": "08:00:00"},
-    # CPU only, reads features.npz. embed's per-(condition, fold) reference heads once, then
-    # one down/up-projection per (cell, k) scored against all of them -- matmuls, not fits.
-    # Minutes with --embed-csv (C reused); ~35 min on 8 cores if C must be searched.
-    "pca_filter": {"mem": "32G", "cpus-per-task": "8", "time": "01:00:00"},
-    # CPU only: four [N, D] slices out of features.npz, ten KDEs and two figures.
-    # Seconds locally; this exists so --submit does not die on KeyError.
-    "marginals": {"mem": "16G", "cpus-per-task": "4", "time": "00:30:00"},
-    # CPU only: reads the per-replicate report CSVs, plus the teacher/student cells of each
-    # features.npz for the cross-seed density panels. Minutes.
-    "seeds_report": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    # CPU only: reads a ~1 MB decomp.npz, writes three figures and a CSV. Seconds.
-    "decomp": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
-    # CPU only: reads the per-cell analyze_ft CSVs and gate.json files. Seconds.
-    "ft_seeds_report": {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
+PROFILES: Dict[str, Dict[str, Optional[str]]] = {
+    "hendrix": {
+        "gres_any": "gpu:1",
+        # A40 (48 GB). NEVER gpu:a100: Hendrix files 40 GB and 80 GB A100s under that one
+        # gres type with no feature tag (jobs 4849/4850 OOMed on a 40 GB card).
+        "gres_large": "gpu:a40:1",
+        "gres_pinned": "gpu:a40:1",              # every archive grid was extracted on A40
+        "exclude_gpu": f"{NO_BF16},{HENDRIX_FLAKY}",
+        "partition": "", "account": "",          # not used on Hendrix
+    },
+    # FILL IN on Gefion (the data talk): every card is an H100, so both GPU kinds are
+    # probably the same gres; partition and account are site-specific.
+    "gefion": {
+        "gres_any": None, "gres_large": None, "gres_pinned": None, "exclude_gpu": "",
+        "partition": None, "account": None,
+    },
 }
+
+
+def cluster() -> str:
+    name = os.environ.get("RSQR_CLUSTER", "hendrix")
+    if name not in PROFILES:
+        sys.exit(f"RSQR_CLUSTER={name!r}: no such profile (have {sorted(PROFILES)})")
+    return name
+
+
+def resources(stage: str, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """sbatch resources for `stage` on the current cluster, `extra` applied last.
+
+    A key in `extra` replaces the profile's value; a key written `+key` appends to it with
+    a comma (e.g. `+exclude=node7` adds a node to the profile's exclusions)."""
+    if stage not in STAGES:
+        raise KeyError(f"no resources declared for stage {stage!r}")
+    name = cluster()
+    prof, need = PROFILES[name], dict(STAGES[stage])
+    gpu = need.pop("gpu", None)
+    out: Dict[str, str] = {}
+    keys = ["partition", "account"]
+    if gpu:
+        keys += [f"gres_{gpu}"]
+    blank = [k for k in keys if prof.get(k) is None]
+    if blank:
+        sys.exit(f"the {name!r} cluster profile has no value for {blank}: fill them in "
+                 f"PROFILES[{name!r}] in rsqr_eval/_slurm.py before submitting {stage!r}")
+    for k in ("partition", "account"):
+        if prof[k]:
+            out[k] = prof[k]
+    if gpu:
+        out["gres"] = prof[f"gres_{gpu}"]
+        if prof.get("exclude_gpu"):
+            out["exclude"] = prof["exclude_gpu"]
+    out.update(need)
+    for k, v in (extra or {}).items():
+        if k.startswith("+"):
+            k = k[1:]
+            out[k] = f"{out[k]},{v}" if out.get(k) else v
+        else:
+            out[k] = v
+    return out
+
+
+# Kept for callers that read the table directly.
+RESOURCES = STAGES
 
 
 def submit(stage: str, extra: Optional[Dict[str, str]] = None) -> str:
     """sbatch the current command with `--submit` stripped. Returns the job id."""
-    if stage not in RESOURCES:
-        raise KeyError(f"no resources declared for stage {stage!r}")
-    res = {**RESOURCES[stage], **(extra or {})}
+    res = resources(stage, extra)
 
     argv, skip = [], False
     for i, a in enumerate(sys.argv[1:]):
@@ -178,9 +205,30 @@ def _parse_overrides(pairs):
     return out
 
 
+def flags(stage: str, overrides=()) -> str:
+    """`--key=value ...` for a chain script's raw `sbatch` (see `main`)."""
+    return " ".join(f"--{k}={v}" for k, v in resources(stage, _parse_overrides(overrides)).items())
+
+
 def handle(args, stage: str) -> bool:
     """Submit and return True if the caller should exit."""
     if getattr(args, "submit", False):
         submit(stage, _parse_overrides(getattr(args, "sbatch", None)))
         return True
     return False
+
+
+def main(argv=None):
+    """`python -m rsqr_eval._slurm flags STAGE [KEY=VALUE | +KEY=VALUE ...]`
+
+    Prints the sbatch resource flags for STAGE on $RSQR_CLUSTER, for the chain scripts'
+    raw `sbatch --wrap`. Imports nothing beyond the standard library, so it is instant on a
+    login node whose numpy import stalls on NFS."""
+    argv = sys.argv[1:] if argv is None else argv
+    if len(argv) < 2 or argv[0] != "flags":
+        sys.exit("usage: python -m rsqr_eval._slurm flags STAGE [KEY=VALUE ...]")
+    print(flags(argv[1], argv[2:]))
+
+
+if __name__ == "__main__":
+    main()
