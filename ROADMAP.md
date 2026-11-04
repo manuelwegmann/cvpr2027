@@ -30,13 +30,13 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d and H committed; unit A (QAT arm) done, awaiting commit. **From here on,
-   follow "How a unit is done from 2026-11-04"** (units A-E, one combined reviewer, rigour
-   on the method only). Next: unit B. Q11's fold_bn parts stay open. Pending
+   units 3a-3d, H and A committed; unit B (missing tests) done, awaiting commit. **From
+   here on, follow "How a unit is done from 2026-11-04"** (units A-E, one combined
+   reviewer, rigour on the method only). Next: unit C. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 515 passed, 1 skipped, 0 failed** (after unit A). The skips:
+3. **Current test baseline: 520 passed, 1 skipped, 0 failed** (after unit B). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -148,7 +148,7 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Step 4 units 3a-3d and H are committed. Unit A (QAT arm) is done (2026-11-04) and awaits the user's commit. Open for the user: TF32 in "fp32" conv passes (METHOD B8 note).
+- Nothing is running. Step 4 units 3a-3d, H and A are committed; unit B (missing tests) is done and awaits commit. TF32 in conv passes: kept and disclosed (METHOD B8, 2026-11-04). Next: unit C.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -202,7 +202,7 @@ Where the details live:
   `seeds_report` read through `open_features`).
 - [x] QAT arm (unit A, 2026-11-04): B8 fp32 scoring, E6 best-step observer ranges; rewrite the skipped
   `tests/test_finetune.py:772` on a synthetic split.
-- [ ] The missing tests: labels masking, train.py end to end, extract.py end to end, the
+- [x] The missing tests (unit B, 2026-11-04): labels masking, train.py end to end, extract.py end to end, the
   sampler, the adapter asserts.
 
 ### Step 5, portability
@@ -472,3 +472,4 @@ commit summary handed over.
 | 2026-11-04 | Unit 3d (seeds_report) done after an overnight pause (3/3 reviewers; real producers -> report cross-checked exactly; missing-conditions.json and unknown-student holes fixed; 38 mutants, every reachable one caught); D7 one-sided reading confirmed by the user 11-04; awaiting commit |
 | 2026-11-04 | Unit H (split stamps mandatory) done (3/3 reviewers, two resumed after a usage limit; stamped inputs unchanged bit for bit; copied-policy, missing-features and seed-consistency holes closed; 58 mutants, every reachable one caught); awaiting commit |
 | 2026-11-04 | Unit A (QAT arm) done under the slim procedure: B8 fp32 scoring, E6 selected-step ranges, Q5 frozen mse ranges, finetune outputs stamped, --seed required, pilot-split test rewritten; 1 combined reviewer, no method bugs, 16 mutants all caught after 3 added tests; 515 passed, 1 skipped |
+| 2026-11-04 | Unit B (missing tests) done: tests/test_pipeline_e2e.py (labels A6, train and extract end to end on the tiny backbone), extract --allow-cpu, labels blank -> -1 and out-of-range refused; sampler and adapter asserts were already covered; 1 combined reviewer: code correct, tests strengthened until all 26 + 1 mutants caught; 520 passed, 1 skipped |

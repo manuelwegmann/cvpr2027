@@ -93,6 +93,10 @@ choice (2026-10-20).
   every stage reads. The archive instead rejected a draw that starved a frozen condition
   (`splits.draw_replicates`). Re-run the `-1` label audit (`audit_labels.py`) on the full
   set: in the archive, 49.1% of atelectasis `-1` rows contained affirmative findings.
+- **A6.** *Built 2026-11-04 (unit B):* `labels.load` stores a blank or non-numeric cell as
+  `-1` (masked like any missing label; as NaN it would have passed every probe's `!= -1`
+  mask) and refuses any other value outside {-1, 0, 1}. The archive's label CSV holds only
+  -1/0/1 and no blanks (checked by the unit-B review), so its numbers are unaffected.
 - **A7. Pillar-0 preprocessing: the official pipeline is public now (found 2026-10-21).**
   The archive reconstructed it (`rsqr_eval/models/pillar0.py:151-235`) because
   `rad-vision-engine` was unpublished. It now exists as YalaLab's **rave**
@@ -310,7 +314,7 @@ choice (2026-10-20).
     diagnostic) runs in bf16 on CUDA.
   - *Built 2026-11-04 (unit A):* every scored QAT pass (step 0, validation, holdout, fp
     eval, early-offset diagnostics) runs without autocast; training stays bf16.
-  - *Open, raised by the unit-A review (the user's call):* nothing sets
+  - *Decided 2026-11-04 (the user): keep PyTorch's default and disclose it.* Nothing sets
     `torch.backends.cudnn.allow_tf32`, and PyTorch's default is True, so on Ampere or newer
     GPUs convolutions in "fp32" passes run in TF32 (matmuls do not; their TF32 default is
     off). This touches Pillar-0's stem Conv3d and all of STL-10 ResNet18, in extraction and
@@ -895,3 +899,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-02 | F2, D7 | STL-10 PCA-truncated probes report accuracy against k only; no retention, not even above chance. |
 | 2026-11-04 | D7 | "Excludes 0" read one-sided: replicated only when the interval lies above 0; an interval below 0 is printed with its direction, not called replicated. |
 | 2026-11-04 | E7 (Q5) | QAT cell with an mse activation clip: activation ranges frozen at Stage 0's calibrated ranges for the whole run (no observer); disclosed per arm. |
+| 2026-11-04 | B8 | cuDNN TF32 for convolutions (PyTorch's default on Ampere+) kept in every pass, extraction and scoring alike; disclosed in the paper's methods. |

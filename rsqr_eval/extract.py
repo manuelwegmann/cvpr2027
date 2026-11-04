@@ -338,6 +338,8 @@ def main():
                          "already a derived ptq_split.json, which is the safe form.")
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--max-scans", type=int, default=-1, help="cap test scans (smoke runs)")
+    ap.add_argument("--allow-cpu", action="store_true",
+                    help="permit a CPU extraction; for test backbones, not real ones")
     ap.add_argument("--feature-set", default="holdout",
                     choices=["holdout", "train", "dev", "calib", "fit"],
                     help="which partition to extract features over. Default 'holdout' is "
@@ -365,9 +367,9 @@ def main():
     if _slurm.handle(args, "extract"):
         return
 
-    if not torch.cuda.is_available():
+    if not torch.cuda.is_available() and not args.allow_cpu:
         sys.exit("no GPU visible; the CT backbones have no CPU path")
-    device = torch.device("cuda")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     os.makedirs(args.out, exist_ok=True)
     backbone = models.load(args.model)
 

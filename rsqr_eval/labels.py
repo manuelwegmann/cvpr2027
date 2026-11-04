@@ -29,7 +29,10 @@ def load(names: Sequence[str], labels_csv: str = DEFAULT_LABELS
     """Return `([N, C] float32, C condition names)` aligned to `names`.
 
     A scan absent from the CSV is all -1, so it drops out of every condition rather than
-    being silently treated as negative.
+    being silently treated as negative. A blank or non-numeric cell is -1 too (METHOD A6:
+    a missing label is masked); left as NaN it would pass the `!= -1` mask every probe
+    applies. Any other value outside {-1, 0, 1} is refused: it is not a label this
+    project knows how to read.
     """
     df = pd.read_csv(labels_csv)
     id_col = next(c for c in ["VolumeName", "study id", "StudyInstanceUID"]
@@ -39,6 +42,14 @@ def load(names: Sequence[str], labels_csv: str = DEFAULT_LABELS
            .to_numpy(np.float32) for _, r in df.iterrows()}
     unlabelled = np.full(len(condition_names), MISSING, dtype=np.float32)
     matrix = np.stack([lut.get(n, unlabelled) for n in names])
+    n_blank = int(np.isnan(matrix).sum())
+    if n_blank:
+        print(f"[labels] {n_blank} blank/non-numeric label cells stored as -1")
+        matrix = np.where(np.isnan(matrix), np.float32(MISSING), matrix)
+    bad = sorted(set(np.unique(matrix).tolist()) - {MISSING, 0.0, 1.0})
+    if bad:
+        raise SystemExit(f"[labels] {labels_csv} holds label values {bad[:5]}; only "
+                         f"-1 / 0 / 1 (or blank) are valid")
     n_missing = sum(1 for n in names if n not in lut)
     if n_missing:
         print(f"[labels] {n_missing}/{len(names)} scans have no label row (stored as -1)")
