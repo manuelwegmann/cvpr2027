@@ -1,6 +1,6 @@
 """Reading scans off the shared filesystem, with retries.
 
-The scans live on `/home/nlr950`, an Isilon NFS mount that intermittently reports existing
+The scans lived on Hendrix's home filesystem, an Isilon NFS mount that intermittently reported existing
 files as missing. On 2026-10-05..07 that killed four QAT runs, on two different nodes
 (hendrixgpu22fl and hendrixgpu03fl), each time with `FileNotFoundError` on a scan that
 was on disk before and after -- one of them 14 h into training. Excluding a node does not

@@ -304,7 +304,7 @@ from rsqr.ptq import fold_batchnorm, conv_bn_pairs as _conv_bn_pairs  # noqa: E4
 # `RelativePosEmb.posemb` -- but only in eval mode: `RelativePosEmb.forward` clears the memo
 # whenever `self.training` is true. So at EVALUATION it executes on calibration batch 1 (FP)
 # and never again, i.e. it is effectively FP and frozen; during student TRAINING it is
-# recomputed every step, quantized at HIGH_PRECISION_BITS, and trained. PROTOCOL.md §6.1.
+# recomputed every step, quantized at HIGH_PRECISION_BITS, and trained. METHOD B6.
 #
 # The final Linear is deliberately NOT here. The "keep the last layer at 8 bits" convention
 # protects the mapping from features to task outputs, and this model has no classifier --

@@ -6,7 +6,7 @@
 #
 # The pilot (runs/pillar0_ft/v3, seed 0, renal_cyst) is one split and one training run per
 # arm, and its interval resamples scans only. This runs the identical chain on each of the
-# PROTOCOL §2 replicates -- fresh holdout, fresh calib/dev/train carve, its own T* and its
+# seed replicates (METHOD C8) -- fresh holdout, fresh calib/dev/train carve, its own T* and its
 # own s_rand_lr3e-5 -- so the across-replicate spread measures what the pilot could not.
 # Every finetune hyperparameter is the pilot's v3 value, frozen, not re-tuned.
 #
@@ -53,7 +53,7 @@
 # (next: pleural_effusion 531, anasarca 348). Counting all labelled scans instead would
 # pick pancreatic_atrophy / splenomegaly, ~96% negative, ~13-15 val positives per
 # replicate -- too few to early-stop on. atelectasis is included as the rule gives it:
-# its masked -1 rows hide affirmative findings (PROTOCOL §3), which makes its ABSOLUTE
+# its masked -1 rows hide affirmative findings (METHOD A5/A6), which makes its ABSOLUTE
 # AUROC optimistic, but both arms train and test on the identical scans, so the paired
 # endpoint is not biased by it.
 #
@@ -70,7 +70,7 @@
 #   FLOOR_TOL=0.03           step-0 reproduction tolerance (same hardware -> expect ~0)
 #   REPORT=1                 queue the cross-seed report at the end
 #   STAGE2=1                 0 = heads + FP ceiling only, no QAT arms and no cell report.
-#                            PROTOCOL §11 step 2 measures the ceiling BEFORE a condition is
+#                            METHOD E1 (step 2) measures the ceiling BEFORE a condition is
 #                            admitted to QAT, so the ceiling has to run on its own:
 #                              CONDS="splenomegaly cardiomegaly renal_hypodensities" \
 #                              REPLICATES=1 STAGE2=0 REPORT=0 EARLY_OFFSETS=2,4 \

@@ -10,7 +10,7 @@ Draft 1 was 2026-10-20. This sheet is the single source for every choice that ch
 A change is made here first, dated, and then in code. PROTOCOL v2 is derived from this
 sheet once it is agreed.
 
-- **Archive:** `/home/nlr950/Dir/rsqr` at commit `86f5fb8`. Every `file:line` below refers
+- **Archive:** `<archive>` at commit `86f5fb8`. Every `file:line` below refers
   to the archive at that commit. The archive is never modified.
 - **Status legend:**
   - `AGREED`: decided by the user.

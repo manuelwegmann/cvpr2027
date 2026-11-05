@@ -18,8 +18,8 @@ Writes `ft_seeds_long.csv` (one row per replicate x condition x config), `ft_see
 The replicate is the unit -- a full re-split, its own T* and its own student -- so the
 spread is partition-and-training noise. Each cell's own paired scan-bootstrap CI is test-set
 noise and is quoted beside it, never pooled. A two-sided 95% t-interval over replicates is
-printed once per (condition, config) as the replication rule; this arm is **EXPLORATORY**
-unless and until that rule is pre-registered, and every output says so.
+printed once per (condition, config) as the replication rule (METHOD E8), and every output
+names the arm.
 
 **Reported next to the endpoint, because the pilot showed they decide how to read it:**
 
@@ -56,7 +56,7 @@ from rsqr._provenance import provenance               # noqa: E402
 from rsqr_eval import _slurm                          # noqa: E402
 from rsqr_eval.seeds_report import T_LEVEL, t_interval  # noqa: E402
 
-EXPLORATORY = "EXPLORATORY (QAT-initialization arm), not pre-registered."
+EXPLORATORY = "QAT-initialization arm (METHOD E)."
 REFERENCE = "teacher"
 _REP = re.compile(r"^r(\d+)$")
 

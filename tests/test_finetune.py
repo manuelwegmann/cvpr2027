@@ -247,7 +247,7 @@ def test_analyze_ft_recovers_a_planted_difference(tmp_path, capsys):
     assert row["arm"] == "s_rand_lr3e-5" and row["reference"] == "teacher"
     assert row["delta"] > 0.02
     assert row["ci_lo"] > 0, "a real gap must give an interval that excludes zero"
-    assert "EXPLORATORY" in capsys.readouterr().out
+    assert "QAT-initialization arm, METHOD E" in capsys.readouterr().out
 
 
 def test_analyze_ft_is_null_when_the_arms_are_identical(tmp_path):

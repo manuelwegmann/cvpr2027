@@ -22,26 +22,21 @@ pip install /path/to/rsqr        # or, from inside the folder: pip install .
 pip install -e /path/to/rsqr     # editable, for development
 ```
 
-**From GitHub** (once pushed):
-```bash
-pip install git+https://github.com/manuelwegmann/rsqr.git
-pip install git+https://github.com/manuelwegmann/rsqr.git@v0.1.0   # pin a tag
-```
-
-**From PyPI** (once published):
-```bash
-pip install rsqr
-```
-
 **Optional extras:**
 ```bash
 pip install "rsqr[progress]"   # tqdm progress bars
-pip install "rsqr[examples]"   # torchvision, for the ResNet18 example
+pip install "rsqr[eval]"       # the evaluation harness rsqr_eval (see below)
 ```
 
-`torch` is deliberately left **unpinned**, so pip won't disturb an existing
-(e.g. CUDA-specific, cluster-provided) PyTorch — it only installs torch if none is
-present. On such machines, install your torch build first, then RSQR.
+`torch` is only given a lower bound (`>=2.13`), so pip won't disturb an existing
+(e.g. CUDA-specific, cluster-provided) PyTorch. On such machines, install your torch build
+first, then RSQR.
+
+**Reproducing the experiments.** The repository also holds the evaluation harness
+(`rsqr_eval`) and the run chains (`examples/*.sh`). Their environment is pinned:
+`bash scripts/setup_env.sh` builds `.venv` from `requirements.txt` (Python 3.12) and runs
+the fast tests. The input data and its layout are described in `data/README.md`;
+`python -m rsqr_eval.check_data` verifies it. `METHOD.md` records every method choice.
 
 ---
 
@@ -128,7 +123,7 @@ rsqr.fit(
 | Bit sampling | i.i.d. uniform over the full `(w,a)` grid, one draw per micro-batch | same expected objective as any balanced scheme; the simplest to state |
 | Optimizer | Adam | |
 | LR schedule | cosine anneal to 0 over `epochs` | |
-| Weight granularity | per-tensor | |
+| Weight granularity | per output channel, symmetric, grid `[-qmax, qmax]` | |
 | Mixed precision | on when CUDA is available (bf16) | |
 | Checkpoint selection | middle epoch of the best `val_window`-epoch moving average of val loss | see below |
 
@@ -215,8 +210,9 @@ for the split RNG). Drop the `rsqr/` directory into any project, or `pip install
 
 ## Non-goals / limitations
 
-- **No evaluation pipeline.** RSQR produces a robust model; measuring it (probes,
-  accuracy, AUROC) is your job. This keeps the tool a single-purpose button.
+- **No evaluation pipeline in the package.** `rsqr` produces a robust model; measuring
+  it (probes, accuracy, AUROC) is the separate harness `rsqr_eval`, which the package
+  never imports. This keeps the tool a single-purpose button.
 - **Single-input models.** The contract assumes `model(dataset[i][0])`. Multi-input
   models (e.g. transformers needing `input_ids` + `attention_mask`) are out of scope for
   now — supporting them would reintroduce a `forward_fn` adapter we intentionally cut.

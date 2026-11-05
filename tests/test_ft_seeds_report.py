@@ -100,7 +100,8 @@ def test_aggregates_match_planted_values(root, tmp_path):
     assert bool(long.loc["r3", "budget_flag"]) and not bool(long.loc["r1", "budget_flag"])
     assert s.n_budget_flag[0] == 1
     text = (out / "summary.txt").read_text()
-    assert "EXPLORATORY" in text and "BUDGET >2x" in text and "missing" not in text
+    assert "QAT-initialization arm (METHOD E)" in text and "BUDGET >2x" in text \
+        and "missing" not in text
 
 
 def test_failed_ceiling_is_reported_and_its_missing_stage2_flagged(root, tmp_path):

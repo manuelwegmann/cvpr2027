@@ -18,7 +18,7 @@ def _flaky(n_fail, exc=FileNotFoundError, value="ok"):
     def fn():
         calls["n"] += 1
         if calls["n"] <= n_fail:
-            raise exc("No such file or directory: 'AC424164d.nii.gz'")
+            raise exc("No such file or directory: 'AC0000000.nii.gz'")
         return value
     return fn, calls
 

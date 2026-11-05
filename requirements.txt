@@ -1,0 +1,26 @@
+# Pinned to the environment the test suite passes on (Python 3.12, 2026-11-04).
+# torch / torchvision come from the PyTorch wheel index chosen in scripts/setup_env.sh
+# (default CUDA 13.0); everything else from PyPI.
+torch==2.13.0
+torchvision==0.28.0
+numpy==2.4.3
+scipy==1.17.1
+pandas==3.0.2
+scikit-learn==1.8.0
+matplotlib==3.11.1
+joblib==1.5.3
+threadpoolctl==3.6.0
+tqdm==4.70.0
+# models: Pillar-0's checkpoint code needs transformers 5.x, timm and einops; the STL-10 ViT
+# is a timm architecture
+transformers==5.15.0
+timm==1.0.28
+einops==0.8.2
+safetensors==0.8.0
+huggingface_hub==1.27.0
+PyYAML==6.0.3
+# data: NIfTI volumes, Merlin's reports spreadsheet
+nibabel==5.4.2
+openpyxl==3.1.5
+# tests
+pytest==9.1.1

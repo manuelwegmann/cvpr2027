@@ -220,7 +220,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/_io.py`  (keep-trim)
 
-- Docstring: replace the Hendrix-specific history (Isilon /home/nlr950, node names, dates) with a one-line generic rationale for network filesystems. Keep RSQR_IO_ATTEMPTS/RSQR_IO_DELAY.
+- Docstring: replace the Hendrix-specific history (Isilon <home>, node names, dates) with a one-line generic rationale for network filesystems. Keep RSQR_IO_ATTEMPTS/RSQR_IO_DELAY.
 
 ## `rsqr_eval/_probe_rank.py`  (keep-trim)
 
@@ -269,7 +269,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/audit_labels.py`  (keep-trim)
 
-- data/README.md and the new CLAUDE.md say no absolute paths: `--ctclip-repo /home/nlr950/Dir/CT-CLIP` and the derived `.../data/reports_final.xlsx` and `.../data/zero_shot_findings_disease_cls.csv` defaults must come from the new path resolver (`rsqr_eval/data/paths.py` -> data/merlin/...). Remove `--ctclip-repo`.
+- data/README.md and the new CLAUDE.md say no absolute paths: `--ctclip-repo <CT-CLIP checkout>` and the derived `.../data/reports_final.xlsx` and `.../data/zero_shot_findings_disease_cls.csv` defaults must come from the new path resolver (`rsqr_eval/data/paths.py` -> data/merlin/...). Remove `--ctclip-repo`.
 - A5: `KEYWORDS` covers only the archive's 15 conditions, and the audit silently skips any other column. The full set has 30 label columns, and the admitted list comes from the data talk. Add surface forms for every condition that can be admitted, or warn loudly about any audited condition without a keyword.
 - Docstring: the run line `python rsqr_eval/audit_labels.py --out runs/paper/...` should use `python -m rsqr_eval.audit_labels`, and the 'data/README.md in the CT-CLIP checkout' wording should change.
 - Optional: report the audit per replicate holdout as well as globally, since A5 admission is per replicate holdout. Needs the user's say-so (rule 3), because it changes what is reported.
@@ -368,11 +368,11 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/labels.py`  (keep-trim)
 
-- DEFAULT_LABELS = $CTCLIP_DIR or '/home/nlr950/Dir/CT-CLIP'/data/zero_shot_findings_disease_cls.csv. Replace with the data path resolver -> data/merlin/zero_shot_findings_disease_cls.csv (data/README: no absolute paths).
+- DEFAULT_LABELS = $CTCLIP_DIR or '<CT-CLIP checkout>'/data/zero_shot_findings_disease_cls.csv. Replace with the data path resolver -> data/merlin/zero_shot_findings_disease_cls.csv (data/README: no absolute paths).
 - Remove the frozen PROTOCOL_15 / PROTOCOL_8 lists and CONDITION_SETS (G: protocol8; A5: the admitted list comes from label counts on every replicate holdout under PROTOCOL v2). `resolve_conditions` should resolve a named list file written by the admission step instead.
 - `load()` id-column probe ['VolumeName','study id','StudyInstanceUID']: 'VolumeName' is the CT-CLIP convention. Pin it to Merlin's actual column once the own index exists.
 - Docstring: 'Merlin labels, shared by every backbone' plus the audit_labels reference (audit_labels.py's fate is decided in another group; A5 says to re-run the audit).
-- *Depends on dropped:* external CT-CLIP data directory (/home/nlr950/Dir/CT-CLIP) via DEFAULT_LABELS
+- *Depends on dropped:* external CT-CLIP data directory (<CT-CLIP checkout>) via DEFAULT_LABELS
 
 ## `rsqr_eval/marginals.py`  (keep-trim)
 
@@ -407,7 +407,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 
 ## `rsqr_eval/models/_vision.py`  (keep-trim)
 
-- DATA_DIR = "/home/nlr950/Dir/qit/data" (line 37) -> path resolver rsqr_eval/data/paths.py, root data/stl10 (expects data/stl10/stl10_binary, matching data/README layout)
+- DATA_DIR = "<qit checkout>/data" (line 37) -> path resolver rsqr_eval/data/paths.py, root data/stl10 (expects data/stl10/stl10_binary, matching data/README layout)
 - Remove the "cifar10" entry of _DATASETS (lines 58-65) and CIFAR-10 mentions in the module docstring ('four concrete adapters', 32x32) (A1/G)
 - build_backbone / _timm_vit_with_torchvision_weights: torchvision `weights=...IMAGENET1K_V1` silently downloads into ~/.cache/torch if absent; make it load from data/torch_home/hub/checkpoints via the resolver (torch.hub.set_dir or TORCH_HOME set before construction) and fail rather than download on a compute node (data/README sec. 3)
 - B1b: after timm.create_model, assert `fused_attn` is True on every timm Attention module (TIMM_FUSED_ATTN=0 / export mode would route all 12 blocks to the hand-written q@k^T path that bypasses the patched SDPA)
@@ -420,7 +420,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 ## `rsqr_eval/models/pillar0.py`  (keep-trim)
 
 - Line 51: remove module-level `from rsqr_eval.models import ctclip as _ctclip`; build_dataset() (line 239) and sample_name() (line 243) must use the new own Merlin scan index under data/merlin instead of CT-CLIP's CTReportDatasetinfer (A2, data/README)
-- Lines 42-43: REPO default `/home/nlr950/Dir/rsqr/checkpoints/Pillar0-AbdomenCT` + PILLAR0_DIR env -> resolver path data/checkpoints/Pillar0-AbdomenCT (no absolute paths)
+- Lines 42-43: REPO default `<archive>/checkpoints/Pillar0-AbdomenCT` + PILLAR0_DIR env -> resolver path data/checkpoints/Pillar0-AbdomenCT (no absolute paths)
 - _remote_modules (lines 54-72): drop the ~/.cache/huggingface/modules glob, the sys.path insert and the AutoConfig(trust_remote_code=True) network fallback; import YalaLab's modeling_clip_mmatlas / config_clip_mmatlas from the checkpoint folder itself (needs an importlib package spec with a synthetic package name, because the folder name has a hyphen and the files use relative imports)
 - build_model: add C4 asserts (every DropPath is Identity/p=0, every nn.Dropout p=0, AND the plain float attributes `attn_drop` (MultiModalAttention) and `attn_drop_p` (stage) == 0, which are not modules)
 - build_model / forward: B1b guard that the attention mask is always None and an SDP backend flag is on (multimodal_msa.py:68-82 and :91-105 otherwise take the hand-written q@k^T path); mask is a call argument, so this is a runtime check (pre-hook or the dispatch guard), not purely build-time
@@ -431,7 +431,7 @@ Work list derived from the classifier agents (`Trims`) plus the skeptic reviews 
 - _conv_bn_pairs re-export has no caller outside models/ (grep); may be dropped
 - **Reviewer, missing:** Cosmetic: the HIGH_PRECISION comment block (line 288) cites the archive's `PROTOCOL.md §6.1`, which does not exist in the new repo until PROTOCOL v2. Point it at METHOD B6, which records the cpb_mlp asymmetry that §6.1 described. The same block's 'job 696' provenance is Hendrix history. (B6)
 - *Depends on dropped:* rsqr_eval/models/ctclip.py (module-level import line 51; build_dataset -> _ctclip.build_dataset(); sample_name -> _ctclip.sample_name)
-- *Depends on dropped:* CT-CLIP repo /home/nlr950/Dir/CT-CLIP/scripts/data_inference_nii.py (CTReportDatasetinfer, reached through ctclip.build_dataset) and the CT-CLIP data paths for volumes/reports/labels/metadata
+- *Depends on dropped:* CT-CLIP repo <CT-CLIP checkout>/scripts/data_inference_nii.py (CTReportDatasetinfer, reached through ctclip.build_dataset) and the CT-CLIP data paths for volumes/reports/labels/metadata
 - *Depends on dropped:* ~/.cache/huggingface/modules/transformers_modules/Pillar0_hyphen_AbdomenCT/* (remote-code cache, outside repo) and transformers AutoConfig trust_remote_code network fallback
 - *Depends on dropped:* rsqr_eval/_io.py with_retry (lines 224, 232) -- kept or dropped is another group's call; if _io is dropped, this import must be removed
 - *Depends on dropped:* rsqr.ptq.fold_batchnorm with stats=None: build_model(checkpoint) calls fold_batchnorm(model) with the published buffers purely to make the module structure match a folded state dict before load_state_dict overwrites it. If the user removes `fold_bn --bn-stats published` (ON HOLD, C6/A7), it must therefore be done in the fold_bn CLI only, NOT by deleting the stats=None path from rsqr.ptq.fold_batchnorm, or T*/student/random@T_star loading breaks

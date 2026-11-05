@@ -1,16 +1,16 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-11-02: step 4 units 1a, 1b and 2 committed (unit 2 = `2098bd8`); the record alignment after it awaits the user's commit; open questions 1, 3, 4, 6, 7, 8, 9, 10, 13 and the evaluation part of 11 decided; records aligned.**
+move. It is updated after every unit of work. **Last updated: 2026-11-05: unit E done, awaiting commit; all Hendrix code work complete.**
 
 Ground rules:
-- All code changes are made here on Hendrix, with the archive (`/home/nlr950/Dir/rsqr`, frozen
+- All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
   at `86f5fb8`) at hand for comparison.
 - The user does all git and launches all jobs. On Hendrix a job is handed over as a raw
   `sbatch --wrap=...` (mirroring `rsqr_eval/_slurm.py`'s `RESOURCES`, venv activation and
   thread pins incl. `TORCH_DISABLE_NATIVE_JIT=1`), never as `--submit`: the login-node import
   stalls on NFS. Until `scripts/setup_env.sh` exists the wrap activates the archive venv
-  (`/home/nlr950/Dir/rsqr/.venv`) and sets `PYTHONPATH=/home/nlr950/Dir/rsqr_gefion`;
+  (`<archive>/.venv`) and sets `PYTHONPATH=<repo>`;
   `_slurm.py`'s `{REPO}/.venv` does not exist yet. The Gefion
   convention is decided with the Slurm profile.
 - One unit per commit.
@@ -30,18 +30,19 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d, H, A, B and C committed; unit D (chains + cluster profile) done, awaiting
-   commit. **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
-   combined reviewer, rigour on the method only). Next: unit E. Q11's fold_bn parts stay open. Pending
+   units 3a-3d, H, A, B, C and D committed; unit E (environment + publishing prep) done
+   2026-11-05, awaiting commit. **All code work on Hendrix is done.** **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
+   combined reviewer, rigour on the method only). Next: the GPU smoke test and the push (both the user's), then Gefion. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 551 passed, 1 skipped, 0 failed** (after unit D). The skips:
+3. **Current test baseline: 551 passed, 1 skipped, 0 failed** (after unit E; the same in the
+   repo and in a fresh venv built by `scripts/setup_env.sh`). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
    Hendrix is Python 3.6 and must not be used):
-   `cd /home/nlr950/Dir/rsqr_gefion && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 /home/nlr950/Dir/rsqr/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs`
+   `cd <repo> && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 <archive>/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs`
 5. Still yours to decide whenever convenient: see "Undecided, the user's call" below.
 
 ## Done
@@ -148,7 +149,10 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. Step 4 and step-5 unit C are committed; unit D (STL-10 split CLI, chains, Slurm cluster profile) is done and awaits commit. The Gefion profile (rsqr_eval/_slurm.py PROFILES["gefion"]) is blank on purpose and refuses to submit until filled in on Gefion. Next: unit E.
+- Nothing is running. **Unit E (environment + publishing prep) is done (2026-11-05) and
+  awaits commit.** All Hendrix-side work is complete; what is left is the user's GPU smoke
+  test and push, then Gefion (below). The Gefion profile (`_slurm.py` PROFILES["gefion"])
+  stays blank on purpose until filled in on Gefion.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
   PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
 
@@ -176,7 +180,7 @@ Where the details live:
     Q9 (splits unconditioned; admit a condition only if it passes on every holdout; one
     list file), Q10 (floor in the grid job, Pillar-0 only; no STL-10 floor), Q11 evaluation
     part (automatic condition selection removed), Q13 (raw cosine columns dropped).
-- [ ] Still open: open questions 2 (STL-10 budget, data talk), 5 (QAT with an mse activation clip, QAT unit), 11 in part (`fold_bn --ckpt`, gate G3), 12 (`--bn-stats published`, with A7) and 14 (A7). Each is decided in `METHOD.md` before the code it touches.
+- [ ] Still open: open questions 2 (STL-10 budget, data talk), 11 in part (`fold_bn --ckpt`, gate G3), 12 (`--bn-stats published`, with A7) and 14 (A7). Each is decided in `METHOD.md` before the code it touches.
 
 ### Step 4, the METHOD changes (one unit each, with tests)
 - [x] Quantizer 1a: B2 weight grid, B4 integer zero-point (ranges contain 0), C3 percentile
@@ -224,35 +228,35 @@ here by pointing `RSQR_DATA` (or `data/` symlinks) at a symlink farm in the agre
 
 | Link | Target |
 |---|---|
-| `data/merlin/merlin_data` | `/home/nlr950/Dir/CT-CLIP/data/merlin_data` |
-| `data/merlin/{reports_final.xlsx,zero_shot_findings_disease_cls.csv,metadata.csv,five_years_disease_task.csv}` | `/home/nlr950/Dir/CT-CLIP/data/<same name>` |
-| `data/stl10/stl10_binary` | `/home/nlr950/Dir/qit/data/stl10/stl10_binary` |
-| `data/checkpoints/Pillar0-AbdomenCT` | `/home/nlr950/Dir/rsqr/checkpoints/Pillar0-AbdomenCT` |
+| `data/merlin/merlin_data` | `<CT-CLIP checkout>/data/merlin_data` |
+| `data/merlin/{reports_final.xlsx,zero_shot_findings_disease_cls.csv,metadata.csv,five_years_disease_task.csv}` | `<CT-CLIP checkout>/data/<same name>` |
+| `data/stl10/stl10_binary` | `<qit checkout>/data/stl10/stl10_binary` |
+| `data/checkpoints/Pillar0-AbdomenCT` | `<archive>/checkpoints/Pillar0-AbdomenCT` |
 | `data/torch_home/hub/checkpoints` | `~/.cache/torch/hub/checkpoints` |
 
 CT-CLIP's `merlin_data` also holds two folders that are not volumes (`teacher_cache/`,
 `teacher_features_all/`); the index must ignore them.
 
 ### Environment (the user's request: an easy venv on Gefion)
-- [ ] A pinned `requirements.txt` (Python 3.12, torch 2.13, transformers 5.15, timm, openpyxl, …).
-- [ ] `scripts/setup_env.sh`: creates `.venv`, installs, checks imports, runs the fast tests.
+- [x] (unit E) A pinned `requirements.txt` (Python 3.12, torch 2.13, transformers 5.15, timm, openpyxl, …).
+- [x] (unit E) `scripts/setup_env.sh`: creates `.venv`, installs, checks imports, runs the fast tests.
   The Python interpreter and the torch wheel index are options.
-- [ ] `pyproject.toml`: ship `rsqr_eval` (with `rsqr_eval.models` and `rsqr_eval.data`), not
+- [x] (unit E) `pyproject.toml`: ship `rsqr_eval` (with `rsqr_eval.models` and `rsqr_eval.data`), not
   only `rsqr`, and declare its dependencies (today: `packages = ["rsqr"]`, torch + numpy).
-- [ ] Tested here: build a fresh environment with it and run the full suite in it.
+- [x] (unit E) Tested here: build a fresh environment with it and run the full suite in it.
 
 ### Before publishing
 - [ ] One short GPU smoke test on Hendrix (the user launches it): coverage guard and
   drop-path assert on the real Pillar-0 and ViT.
-- [ ] Replace the PROTOCOL v1 section references in code, docstrings and `METHOD.md` (e.g.
+- [x] (unit E) Replace the PROTOCOL v1 section references in code, docstrings and `METHOD.md` (e.g.
   "PROTOCOL §6.1") by METHOD item IDs.
-- [ ] `.gitignore` policy for `.claude/` (a session's `settings.local.json`), `runs/` and
+- [x] (unit E) `.gitignore` policy for `.claude/` (a session's `settings.local.json`), `runs/` and
   `logs/`.
-- [ ] `pyproject.toml`: the new repo URL, and the version (the user's call).
-- [ ] The record files (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`, `PROVENANCE.md`,
+- [x] (unit E) `pyproject.toml`: the new repo URL, and the version (the user's call: 0.1.0, no URL).
+- [x] (unit E; the user's call: kept, Hendrix paths scrubbed) The record files (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`, `PROVENANCE.md`,
   `ROADMAP.md`): keep as is, scrub the Hendrix paths, or move out of the repo. The user
   decides; until then they are exempt from the final check below.
-- [ ] Final check: no `/home/nlr950` paths, no data or scan IDs, no credentials; the suite
+- [x] (unit E) Final check: no `<home>` paths, no data or scan IDs, no credentials; the suite
   green in the fresh environment; README rewritten; `CLAUDE.md` updated.
 - [ ] The user pushes to a **private** GitHub repo.
 
@@ -475,3 +479,4 @@ commit summary handed over.
 | 2026-11-04 | Unit B (missing tests) done: tests/test_pipeline_e2e.py (labels A6, train and extract end to end on the tiny backbone), extract --allow-cpu, labels blank -> -1 and out-of-range refused; sampler and adapter asserts were already covered; 1 combined reviewer: code correct, tests strengthened until all 26 + 1 mutants caught; 520 passed, 1 skipped |
 | 2026-11-04 | Unit C (data layer) done: paths resolver, own Merlin index (5,042 = archive, same as CT-CLIP's code), Pillar-0 code/weights from data/checkpoints (state_dict identical to the archive's), check_data, splits writes conditions.json (admits the archive's 15 on its data), --conditions required, protocol15 retired, ctclip.py deleted; split draw made order-independent; 1 combined reviewer, 22 + 7 mutants all caught after fixes; 531 passed, 1 skipped |
 | 2026-11-04 | Unit D done: _slurm STAGES + PROFILES (hendrix values; gefion blanks refuse), `python -m rsqr_eval._slurm flags`, extract pinned to one GPU type; Pillar-0 scripts on the profile (job bodies unchanged); stl10_splits; examples/stl10_seeds.sh; fit marks results.json `completed`; 1 combined reviewer, no number-changing bug, 15 + 8 mutants all caught after fixes; 551 passed, 1 skipped |
+| 2026-11-05 | Unit E done (no reviewer, per the slim procedure): pinned `requirements.txt`, `scripts/setup_env.sh`, `pyproject.toml` 0.1.0 shipping `rsqr_eval`, PROTOCOL v1 refs -> METHOD IDs, `.gitignore`, paths and a scan id scrubbed, README and `CLAUDE.md`; 551 passed / 1 skipped in the repo and in a fresh venv. Two suites at once thrash an 8-core node unless each is pinned to 4 threads. Awaiting commit. |

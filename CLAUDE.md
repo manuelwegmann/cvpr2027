@@ -12,7 +12,7 @@ A pruned, portable rebuild of RSQR (Random Sampling Quantization Robustness): fi
 copy of a trained model to reproduce its features under randomly sampled weight/activation
 bit-widths, so it survives low-bit quantization.
 
-- The **archive** is the old repo `/home/nlr950/Dir/rsqr` on Hendrix, commit `86f5fb8`. It
+- The **archive** is the old repo `<archive>` on Hendrix, commit `86f5fb8`. It
   is frozen and never modified. Every `file:line` reference in `METHOD.md` points there.
 - Code is copied in from the archive and trimmed to what `METHOD.md` requires.
 - Scope:
@@ -32,13 +32,15 @@ bit-widths, so it survives low-bit quantization.
      for minutes on the NFS home mount. Mirror what `rsqr_eval/_slurm.py:submit` would
      build: resources from its `RESOURCES` table, `--job-name=rsqr_<stage>`, and the same
      `--wrap` body (venv activation, `cd` to the repo, the `OMP/OPENBLAS/MKL_NUM_THREADS=1`
-     pins and `TORCH_DISABLE_NATIVE_JIT=1`). Read `_slurm.py` for the current values.
-     **Until `scripts/setup_env.sh` exists, this repo has no `.venv` of its own**, although
-     `_slurm.py` points at `{REPO}/.venv`. On Hendrix the wrap body therefore activates the
-     archive's venv (`source /home/nlr950/Dir/rsqr/.venv/bin/activate`) and sets
-     `PYTHONPATH=/home/nlr950/Dir/rsqr_gefion`. That venv has the archive's `rsqr` installed
-     in editable mode, so without `PYTHONPATH` a job would run the archive's code. The Gefion
-     convention is decided with the Slurm profile.
+     pins and `TORCH_DISABLE_NATIVE_JIT=1`). Resources come from the cluster profile:
+     `python -m rsqr_eval._slurm flags <stage>` prints them (`RSQR_CLUSTER`, standard
+     library only); the `examples/*.sh` chains already call it.
+     **The venv is `<repo>/.venv`, built by `bash scripts/setup_env.sh`** (pinned
+     `requirements.txt`, Python 3.12; it installs this repo's `rsqr` editable). Until the user
+     has built it on Hendrix, a wrap body activates the archive's venv
+     (`source <archive>/.venv/bin/activate`) and sets `PYTHONPATH=<repo>`: that venv has the
+     archive's `rsqr` installed in editable mode, so without `PYTHONPATH` a job would run the
+     archive's code.
 3. **`METHOD.md` is binding.** No method choice (quantizer variant, scope, exemption,
    estimator, endpoint) may be implemented unless it is written there. Changes go into
    `METHOD.md` first, dated, with the user's agreement. The archive once quantized attention
@@ -82,10 +84,15 @@ them against the file. The open implementation questions (full text at the end o
 METHOD.md before the code they touch. `fold_bn --bn-stats published` is kept until the user decides (see
 C6/A7).
 
-Testing (Hendrix, until `scripts/setup_env.sh` exists), the canonical command:
+Testing. With the repo's own venv (`bash scripts/setup_env.sh`; `--full-tests` runs the
+whole suite after building it):
 ```
-cd /home/nlr950/Dir/rsqr_gefion && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 \
-  /home/nlr950/Dir/rsqr/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs
+cd <repo> && .venv/bin/python -m pytest tests/ -q -p no:cacheprovider -rfEs
+```
+Without it, on Hendrix, the archive's venv:
+```
+cd <repo> && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 \
+  <archive>/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs
 ```
 Bare `python` on Hendrix is Python 3.6 and must not be used. The archive's
 `.venv` also has the *archive's* `rsqr` installed in editable mode. `PYTHONPATH` is what
@@ -116,11 +123,11 @@ provable.
 ## Agenda for the data talk (facts from Hendrix)
 
 **Data that has to move:**
-- Merlin CT volumes, `*.nii.gz`. On Hendrix: `/home/nlr950/Dir/CT-CLIP/data/merlin_data/`,
+- Merlin CT volumes, `*.nii.gz`. On Hendrix: `<CT-CLIP checkout>/data/merlin_data/`,
   5,097 `*.nii.gz` volumes (5,099 entries in the folder), **597 GB** of file data (~117 MB
   per scan; 647 GiB of disk use). The full set is ~25.5k scans per the Merlin README, i.e.
   **~3 TB**.
-- Tables in `/home/nlr950/Dir/CT-CLIP/data/`:
+- Tables in `<CT-CLIP checkout>/data/`:
   - `zero_shot_findings_disease_cls.csv`: labels, 25,275 rows, 30 conditions, `-1` = not
     determinable, masked;
   - `reports_final.xlsx`: reports, plus Merlin's own train/val/test split column (unused
@@ -129,7 +136,7 @@ provable.
 - Pillar-0 checkpoint: archive `checkpoints/Pillar0-AbdomenCT/` (411 MB, from HF
   `YalaLab/Pillar0-AbdomenCT`, gated). The archive also needs its HF remote-code cache
   (`~/.cache/huggingface/modules/transformers_modules/Pillar0_hyphen_AbdomenCT/...`).
-- STL-10: archive reads it from `/home/nlr950/Dir/qit/data/stl10` (7.4 GB, torchvision
+- STL-10: archive reads it from `<qit checkout>/data/stl10` (7.4 GB, torchvision
   format, `download=False`).
 
 **Questions to settle** (METHOD items in brackets):
@@ -161,11 +168,11 @@ provable.
   fp32), so caching on fast scratch vs preprocessing on the fly is a storage/speed trade-off.
 
 **The venv:**
-- The archive's `env/requirements.lock` (Python 3.12, torch 2.13.0, transformers 5.15.0,
-  numpy 2.4.3, scikit-learn 1.8.0, scipy 1.17.1, nibabel 5.4.2) is **stale**: it lacks
-  `timm`, which the STL-10 ViT and the Pillar-0 code need.
-- It also pins editable CT-CLIP packages that the new repo should not need.
-- Build a fresh environment from a curated requirements file.
+- Done on Hendrix (unit E, 2026-11-04): `requirements.txt` pins the versions the suite was
+  run against (Python 3.12, torch 2.13.0, transformers 5.15.0, timm, numpy 2.4.3, …);
+  `bash scripts/setup_env.sh [--python P] [--torch-index URL]` builds `.venv`. The torch
+  wheel index defaults to CUDA 13.0; on Gefion, check that it matches the driver.
+- The archive's `env/requirements.lock` is not used (it lacks `timm` and pins CT-CLIP).
 - Pillar-0 is built directly, not via `AutoModel`: its config targets transformers 4.53
   and breaks on 5.x.
 - Request bf16-capable GPUs (H100 is fine).

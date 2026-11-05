@@ -154,7 +154,7 @@ def diagnostics_note(df: pd.DataFrame, by: Sequence[str] = ("condition",),
     rate = pin_rate(df)
     gap = endpoint_gap(df, by, col)
     return (f"C-grid endpoint pin rate {rate:.1%}"
-            + ("  ** ABOVE the 10% PROTOCOL threshold: the grid, not the data, is the "
+            + ("  ** ABOVE the 10% threshold: the grid, not the data, is the "
                "binding constraint -- extend probing.C_GRID and rerun **"
                if rate > 0.10 else "")
             + f"; worst k=D vs anchor gap {gap:.4f}"

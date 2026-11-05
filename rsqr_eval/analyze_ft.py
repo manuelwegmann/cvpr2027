@@ -9,8 +9,8 @@ conservative (`stats.bootstrap_indices`). It is an interval over *scans*, not ov
 runs -- one seed per arm -- and the summary says so rather than letting the CI imply more
 than it covers.
 
-**This arm is exploratory and is not in PROTOCOL.md.** The label is printed with the
-results, not left to whoever quotes them.
+**This is the QAT-initialization arm of METHOD E.** The label is printed with the results,
+not left to whoever quotes them.
 
     python -m rsqr_eval.analyze_ft --runs runs/pillar0_ft/qat_w2a4_* \
         --reference teacher --out runs/pillar0_ft/report
@@ -101,8 +101,8 @@ def main():
     df = pd.DataFrame(rows).sort_values(["config", "arm"])
     df.to_csv(os.path.join(args.out, "finetune_runs.csv"), index=False)
 
-    print(f"\n=== {condition} — finetuned holdout AUROC (EXPLORATORY, not in "
-          f"PROTOCOL.md) ===")
+    print(f"\n=== {condition} — finetuned holdout AUROC (QAT-initialization arm, "
+          f"METHOD E) ===")
     print(df.drop(columns=["dir"]).to_string(index=False, float_format="%.4f"))
 
     # ── paired difference against the reference arm, per config ───────────

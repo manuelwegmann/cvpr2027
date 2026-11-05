@@ -209,7 +209,7 @@ def aggregate(arms: Dict[str, pd.DataFrame], metrics=METRICS) -> pd.DataFrame:
 
 
 def t_interval(values, level=T_LEVEL):
-    """Two-sided t-interval for a mean over replicates (PROTOCOL.md §8.2): df = n - 1."""
+    """Two-sided t-interval for a mean over replicates (METHOD D5, D7): df = n - 1."""
     from scipy import stats
     v = np.asarray(values, float)
     n = len(v)

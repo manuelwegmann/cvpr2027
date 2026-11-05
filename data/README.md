@@ -119,13 +119,13 @@ test the own Merlin index and `check_data` on Hendrix, build the layout from sym
 point `data/` (or `RSQR_DATA`) at it:
 
 ```
-data/merlin/merlin_data                  -> /home/nlr950/Dir/CT-CLIP/data/merlin_data
-data/merlin/reports_final.xlsx           -> /home/nlr950/Dir/CT-CLIP/data/reports_final.xlsx
-data/merlin/zero_shot_findings_disease_cls.csv -> /home/nlr950/Dir/CT-CLIP/data/zero_shot_findings_disease_cls.csv
-data/merlin/metadata.csv                 -> /home/nlr950/Dir/CT-CLIP/data/metadata.csv
-data/merlin/five_years_disease_task.csv  -> /home/nlr950/Dir/CT-CLIP/data/five_years_disease_task.csv
-data/stl10/stl10_binary                  -> /home/nlr950/Dir/qit/data/stl10/stl10_binary
-data/checkpoints/Pillar0-AbdomenCT       -> /home/nlr950/Dir/rsqr/checkpoints/Pillar0-AbdomenCT
+data/merlin/merlin_data                  -> <CT-CLIP checkout>/data/merlin_data
+data/merlin/reports_final.xlsx           -> <CT-CLIP checkout>/data/reports_final.xlsx
+data/merlin/zero_shot_findings_disease_cls.csv -> <CT-CLIP checkout>/data/zero_shot_findings_disease_cls.csv
+data/merlin/metadata.csv                 -> <CT-CLIP checkout>/data/metadata.csv
+data/merlin/five_years_disease_task.csv  -> <CT-CLIP checkout>/data/five_years_disease_task.csv
+data/stl10/stl10_binary                  -> <qit checkout>/data/stl10/stl10_binary
+data/checkpoints/Pillar0-AbdomenCT       -> <archive>/checkpoints/Pillar0-AbdomenCT
 data/torch_home/hub/checkpoints          -> ~/.cache/torch/hub/checkpoints
 ```
 

@@ -30,3 +30,7 @@ checkpoints/
 # Outputs.
 /runs/
 .pytest_cache/
+# Machine-local Claude Code session settings.
+.claude/
+# Slurm job logs (the chain scripts write logs/paper/).
+/logs/

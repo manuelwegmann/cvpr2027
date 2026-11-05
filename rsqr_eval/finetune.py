@@ -72,7 +72,7 @@ class _Labelled(Dataset):
     The backbone datasets return `(volume, 0)` -- a placeholder, not a label -- so the
     label has to come from the shared table, matched by scan name. Rows carrying `-1` are
     dropped by the caller before this wrapper is built, never folded into the negative
-    class: PROTOCOL.md §3 records that `-1` holds affirmative findings.
+    class: METHOD A5/A6 record that `-1` holds affirmative findings.
     """
 
     def __init__(self, base, indices, y):

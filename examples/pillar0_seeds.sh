@@ -4,7 +4,7 @@
 #   bash examples/pillar0_seeds.sh            # print the chain, submit nothing
 #   bash examples/pillar0_seeds.sh --submit   # queue it
 #
-# The replicate design of PROTOCOL.md §2 (five full re-partitions, each with its own T* and student). Each
+# The replicate design of METHOD C8 (full re-partitions, each with its own T* and student). Each
 # replicate re-draws EVERYTHING the seed-0 pilot fixed once -- holdout, calib/dev, train
 # pool, T*'s BatchNorm statistics, the label-free 90/10 split and the batch order -- and
 # keeps the hyperparameters frozen at the pilot's (lr 3e-5, 20 epochs, bs 1, w,a in [4,8]).

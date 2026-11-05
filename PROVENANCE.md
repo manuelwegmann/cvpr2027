@@ -1,6 +1,6 @@
 # Provenance of the copied files
 
-Every file below was copied **byte for byte** on 2026-10-21 from the archive `/home/nlr950/Dir/rsqr`, at commit `86f5fb8`. Its working tree was clean when last checked (2026-10-20); it was not re-checked at copy time, because Claude runs no git commands. Timestamps are preserved. The sha256 is the same in source and copy; this was checked after copying.
+Every file below was copied **byte for byte** on 2026-10-21 from the archive `<archive>`, at commit `86f5fb8`. Its working tree was clean when last checked (2026-10-20); it was not re-checked at copy time, because Claude runs no git commands. Timestamps are preserved. The sha256 is the same in source and copy; this was checked after copying.
 
 The only exception is `.gitignore`: it was copied, then had a clearly marked block appended (the anchored data rule). Its sha256 below is of the archive original.
 

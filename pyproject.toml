@@ -7,11 +7,13 @@ name = "rsqr"
 version = "0.1.0"
 description = "Random Sampling Quantization Robustness — make a trained model robust to low-bit quantization in one call."
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.12"
 license = { file = "LICENSE" }
 authors = [{ name = "Manuel Wegmann", email = "m.manuelwegmann.w@gmail.com" }]
 keywords = ["quantization", "quantization-aware-training", "qat", "pytorch", "robustness", "distillation"]
-dependencies = ["torch", "numpy"]
+# The `rsqr` package needs torch and numpy; the evaluation harness (`rsqr_eval`) needs the
+# rest. Exact versions are pinned in requirements.txt (scripts/setup_env.sh installs them).
+dependencies = ["torch>=2.13", "numpy>=2.0"]
 
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -23,12 +25,10 @@ classifiers = [
 
 [project.optional-dependencies]
 progress = ["tqdm"]
-examples = ["torchvision"]
-
-[project.urls]
-# TODO: update to the real repo URL once pushed to GitHub.
-Homepage = "https://github.com/manuelwegmann/rsqr"
-Repository = "https://github.com/manuelwegmann/rsqr"
+eval = ["torchvision>=0.28", "scipy", "pandas", "scikit-learn", "matplotlib", "joblib",
+        "threadpoolctl", "tqdm", "transformers>=5", "timm", "einops", "safetensors",
+        "huggingface_hub", "PyYAML", "nibabel", "openpyxl"]
+test = ["pytest"]
 
 [tool.setuptools]
-packages = ["rsqr"]
+packages = ["rsqr", "rsqr_eval", "rsqr_eval.models", "rsqr_eval.data"]
