@@ -64,7 +64,7 @@ choice (2026-10-20).
 | A4 | Training budget (epochs vs steps, LR schedule length) | `OPEN (data talk)` | — |
 | A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold + list `OPEN (data talk)` | keep |
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
-| A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `OPEN` (the user decides after talking to their supervisor) | — |
+| A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
 | A8 | STL-10 preprocessing and teachers | `AGREED` keep 2026-10-21 | keep |
 | A9 | One GPU type for every job | deferred 2026-10-21 (not a requirement for now) | — |
 | A10 | lr 3e-5 carried over from the pilot, not re-tuned | `AGREED` | — |
@@ -110,6 +110,32 @@ choice (2026-10-20).
   mask) and refuses any other value outside {-1, 0, 1}. The archive's label CSV holds only
   -1/0/1 and no blanks (checked by the unit-B review), so its numbers are unaffected.
 - **A7. Pillar-0 preprocessing: the official pipeline is public now (found 2026-10-21).**
+  **Decided 2026-11-05 (the user): every Pillar-0 result from now on uses the OFFICIAL
+  preprocessing; the reconstruction is not used again.** The recipe is the one the archive
+  built and checked after this item was written (`rsqr_eval/models/pillar0_rave.py` at the
+  archive, uncommitted there on 2026-11-05, with `tests/test_pillar0_rave.py` and
+  `rsqr_eval/preproc_view.py`): rave's own `CTProcessor` executed at the pinned commits, 1.5 mm,
+  native SimpleITK axes + Z flip, Z padded with -1024 HU, the 10-bit HU round trip, rave's 11
+  windows in [0, 1], and **no (x - 0.289)/0.198** (the released weights' stem BatchNorm
+  statistics match un-normalised windows; normalised, the fold collapsed T*, archive job
+  1022). That settles the spacing, axis and normalisation questions in the table below,
+  which records the state of 2026-10-21. Archive evidence (r2 holdout, one replicate,
+  teacher only): FP probe +0.017 AUROC with the official inputs, teacher W4A4 drop 0.007 vs
+  0.014 (difference inconclusive). The archive's official T* passed G0 with
+  recalibrate-and-fold (spread ratio 0.47).
+  - **Built 2026-11-05 (unit F):** the port's one `pillar0` adapter runs that recipe over
+    `data/merlin_index`; the reconstruction is removed (G). Verified: `preprocess` output is
+    bitwise identical to the archive's `pillar0_rave.preprocess` on a real scan; the new
+    `python -m rsqr_eval.preproc_view` (CPU) reproduces the archive's BatchNorm-fit numbers
+    on its two scans (0.17-0.24 s.d. from the published statistics; 5-6 s.d. with the
+    normalisation); 13 planted bugs in the recipe are caught by the tests. rave is installed
+    from its pinned commit without its declared dependencies, the ones its CT path imports
+    are pinned in `requirements.txt`; jobs set `ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1`.
+    One robustness fix over the archive: SimpleITK reports every failed read as
+    `RuntimeError`, which the NFS retry (`_io.with_retry`, OSError only) never caught; the
+    read now re-raises it as `OSError`. Still open with it: C6 / open question 12
+    (`fold_bn --bn-stats published`); the archive's recalibrate-and-fold works on official
+    inputs, so nothing blocks.
   The archive reconstructed it (`rsqr_eval/models/pillar0.py:151-235`) because
   `rad-vision-engine` was unpublished. It now exists as YalaLab's **rave**
   (https://github.com/YalaLab/rave; the old URL still 404s). Sources read:
@@ -138,7 +164,9 @@ choice (2026-10-20).
       batch-size dependent.
   - Recommended if adopted: pin a rave commit, resolve the spacing, and gate with one
     FP-only extraction comparing official vs reconstructed probe AUROC on the same scans.
-  - **Status:** the user decides after talking to their supervisor.
+  - **Status:** decided 2026-11-05, official (see the top of this item); the open points
+    above were settled by the archive's 2026-11-03/04 work (1.5 mm, pinned commits, no
+    normalisation; batch size 1, so the min-max channel is per volume).
 - **A8.** STL-10 (`rsqr_eval/models/_vision.py:41-157`): resize 96 → 224, ImageNet
   normalisation, no crop.
   - Teachers are the torchvision ImageNet weights (ViT remapped onto timm).
@@ -309,7 +337,7 @@ choice (2026-10-20).
   - Never exempted: attention sites and the last layer (there is no classifier to protect).
   - **Disclosed asymmetry:** Pillar-0 caches the `cpb_mlp` output in eval mode, so the
     positional embedding is effectively FP at evaluation, but 8-bit and trained during
-    student training (PROTOCOL §6.1). **Agreed:** keep and disclose.
+    student training (disclosed in the archive's PROTOCOL v1 §6.1). **Agreed:** keep and disclose.
 - **B7.** `torch.round` (half-to-even). Weights' STE is masked through the clamp,
   activations' through an explicit mask. Written down so it is a stated choice.
 - **B8. Precision.**
@@ -750,6 +778,7 @@ choice (2026-10-20).
 | Removed | Why |
 |---|---|
 | log2 attention-probability grid (`_quantize_probs_log2`, `_PROB_LOG_OCTAVES`) | Never agreed; replaced by linear (B5). |
+| Reconstructed Pillar-0 preprocessing (`WINDOWS`, nibabel RAS arrays, [0, 1], -1000 HU padding) | A7, 2026-11-05: the official pipeline replaces it; the archive keeps it. |
 | Chunked attention (`_ChunkedQuantAttn`, `RSQR_CHUNKED_ATTENTION`) | Only needed for the nnFoundation ViT, which is dropped; built around log2. |
 | Legacy dynamic quantizer `rsqr/_quant.py` and its export as `rsqr.quantized_forward` | Per-tensor per-batch min-max, no attention quantization; the public export pointed users at the wrong quantizer. The package exports the `ptq` version instead. |
 | `quantizer="dynamic"` in `rsqr.fit` | Same quantizer, kept only to reproduce old runs. |
@@ -912,3 +941,5 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-04 | D7 | "Excludes 0" read one-sided: replicated only when the interval lies above 0; an interval below 0 is printed with its direction, not called replicated. |
 | 2026-11-04 | E7 (Q5) | QAT cell with an mse activation clip: activation ranges frozen at Stage 0's calibrated ranges for the whole run (no observer); disclosed per arm. |
 | 2026-11-04 | B8 | cuDNN TF32 for convolutions (PyTorch's default on Ampere+) kept in every pass, extraction and scoring alike; disclosed in the paper's methods. |
+| 2026-11-05 | A7 | **Official (rave) Pillar-0 preprocessing adopted** for every result from now on (the user); the archive's `pillar0_rave.py` recipe, no (x-0.289)/0.198. Port on Gefion before PROTOCOL v2. |
+| 2026-11-05 | A7, G | Unit F: official preprocessing built into `pillar0.py` (bitwise = the archive's `pillar0_rave`), reconstruction removed, `preproc_view` ported; SimpleITK read errors made retryable. |

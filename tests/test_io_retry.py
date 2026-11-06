@@ -46,27 +46,38 @@ def test_non_io_errors_are_not_retried():
 
 
 def test_pillar0_getitem_survives_a_flaky_read(tmp_path, monkeypatch):
-    """The real __getitem__, with the expensive resample/windowing stubbed out: one failed
-    nib.load must not reach the DataLoader worker, and the volume must be the file's."""
-    nib = pytest.importorskip("nibabel")
+    """The real __getitem__ and `preprocess`, with rave's expensive steps stubbed out: one
+    failed sitk.ReadImage (a RuntimeError, as SimpleITK raises it) must be retried rather than
+    reach the DataLoader worker, and the volume must be the file's."""
+    import nibabel as nib
+    import SimpleITK as sitk                   # pinned requirements: not skippable
     from rsqr_eval.models import pillar0
 
-    vol = np.arange(24, dtype=np.float32).reshape(2, 3, 4)
+    vol = np.arange(24, dtype=np.int16).reshape(2, 3, 4)
     path = tmp_path / "scan.nii.gz"
     nib.save(nib.Nifti1Image(vol, np.eye(4)), str(path))
+    want = torch.from_numpy(sitk.GetArrayFromImage(sitk.ReadImage(str(path))).astype(np.float32))
 
-    real_load, fails = nib.load, {"n": 1}
+    real_read, fails = sitk.ReadImage, {"n": 1}
 
-    def flaky_load(p, *a, **k):
+    def flaky_read(p, *a, **k):
         if fails["n"]:
             fails["n"] -= 1
-            raise FileNotFoundError(f"No such file or no access: '{p}'")
-        return real_load(p, *a, **k)
+            # what SimpleITK really raises for an unreadable file: RuntimeError, not OSError
+            raise RuntimeError(f'sitk::ERROR: The file "{p}" does not exist.')
+        return real_read(p, *a, **k)
 
-    monkeypatch.setattr(nib, "load", flaky_load)
+    class _Proc:
+        def _process_volume(self, img, spacing):
+            return sitk.GetArrayFromImage(img)
+
+    monkeypatch.setattr(sitk, "ReadImage", flaky_read)
     monkeypatch.setattr(_io, "BASE_DELAY", 0.0)
-    monkeypatch.setattr(pillar0, "_resample_and_fit", lambda v, spacing: v)
-    monkeypatch.setattr(pillar0, "_to_windows", lambda v: v)
+    monkeypatch.setattr(pillar0, "_processor", lambda: _Proc())
+    monkeypatch.setattr(pillar0, "hevc_roundtrip", lambda v: v)
+    monkeypatch.setattr(pillar0, "_z_fit", lambda v: v)
+    monkeypatch.setattr(pillar0, "to_channels", lambda v: v)
+    monkeypatch.setattr(pillar0, "IMAGE_SIZE", tuple(want.shape))
 
     class _Index:
         samples = [(str(path),)]
@@ -75,5 +86,5 @@ def test_pillar0_getitem_survives_a_flaky_read(tmp_path, monkeypatch):
             return 1
 
     x, _ = pillar0._Pillar0Dataset(_Index())[0]
-    assert fails["n"] == 0, "the flaky load was never hit"
-    assert torch.equal(x, torch.from_numpy(vol))
+    assert fails["n"] == 0, "the flaky read was never hit"
+    assert torch.equal(x, want)

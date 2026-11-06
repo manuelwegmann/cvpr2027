@@ -16,7 +16,8 @@ Verified against the downloaded checkpoint:
   96^3 and 192^3 both fail, so the size is not negotiable.
 
 The 11 channels are HU windows of one volume ("multiwindow" in the checkpoint name), so the
-disk read is a single scan; the channels are derived in preprocessing.
+disk read is a single scan; the channels are derived in preprocessing, which is the OFFICIAL
+pipeline (rave + pillar-pretrain, METHOD A7): see the preprocessing section below.
 
 Two integration details that are not obvious from the model card:
 
@@ -36,6 +37,7 @@ import os
 import sys
 import types
 
+import numpy as np
 import torch
 import torch.nn as nn
 
@@ -145,115 +147,180 @@ def build_model(checkpoint=None) -> nn.Module:
     return model
 
 
-# ── preprocessing ──────────────────────────────────────────────────────────
+# ── preprocessing: OFFICIAL (rave + pillar-pretrain), METHOD A7 ─────────────
 #
-# RECONSTRUCTED, NOT OFFICIAL. Pillar-0's real preprocessing lives in
-# `rad-vision-engine/configs/ct_abdomen.yaml`, and that repository is not published:
-# github.com/{YalaLab,yalalab}/rad-vision-engine both 404 while pillar-pretrain resolves,
-# and it is absent from PyPI. The paper (arXiv:2511.17803, §A.0.2) gives the *structure* —
-# "a small set of anatomically motivated window presets (e.g. lung, soft tissue,
-# mediastinum, bone)", each "clipped to the specified window width and level, linearly
-# rescaled to [0,1], and treated as a separate channel" — but states no numeric values, and
-# neither do the checkpoint files.
+# Decided 2026-11-05: every Pillar-0 result uses the official pipeline. The archive's own
+# reconstruction (eleven guessed clinical windows over nibabel RAS arrays, [0, 1], -1000 HU
+# padding) fed the model axes and windows it was not trained on and is gone; the archive
+# keeps it. This section is the archive's `pillar0_rave.py`, verified there on 2026-11-03/04
+# (fold G0 passed, full r2 holdout extracted), with only the scan index changed to ours.
+# Nothing is reconstructed that does not have to be: rave's own CT processor and windowing
+# functions are *executed*, and the few steps that live in pillar-pretrain's trainer are
+# transcribed with the source line cited.
 #
-# So these eleven are standard clinical abdomen-pelvis presets chosen to span the
-# diagnostic HU range without near-duplicates. They are a guess at the model's training
-# distribution, and every Pillar-0 number carries that caveat until the real config appears.
+# Pinned sources
+#     rave            YalaLab/rave            20adeb873021c864e9410fae8898b0c8da309769 (2025-12-10)
+#     pillar-pretrain YalaLab/pillar-pretrain ab06083ac0d3706017780fb3e3facd23c4fbd0cd (2025-11-20)
+#     rate-evals      YalaLab/rate-evals      main @ 2026-05-19 (the code behind the paper's Merlin AUROCs)
 #
-# The guard against a silently-wrong guess is `validate_preprocessing()` below: if the
-# reconstruction is wrong the features are out of distribution, and a wrong preprocessing
-# can masquerade as either a weak model or a model with lots of quantization headroom —
-# the second being exactly the signal this project is hunting for. Treat the FP-probe
-# check as a gate, not a footnote.
-WINDOWS = [                       # (name, level, width)
-    ("lung",         -600, 1500),
-    ("fat",          -100,  250),
-    ("soft_tissue",    40,  400),
-    ("liver",          60,  150),
-    ("mediastinum",    50,  350),
-    ("angio",         100,  700),
-    ("spine_soft",     50,  250),
-    ("bone",          400, 1800),
-    ("wide",            0, 2000),
-    ("kidney",         40,  300),
-    ("subdural_like",  75,  215),
-]
-assert len(WINDOWS) == IN_CHANS
+# The recipe follows the training path, except for the final normalisation (see below):
+#     1. `sitk.ReadImage`, array order (Z, Y, X), no reorientation   rave CTProcessor (NIfTI input)
+#     2. resample to 1.5 mm isotropic, linear, outside = 0           rave CTProcessor._resample_volume
+#     3. cast to int16; centre crop/pad H,W to 384 with the volume
+#        minimum; slice selection 2048 = no Z crop                   rave CTProcessor._process_volume,
+#                                                                    configs/ct_abdomen.yaml @ release
+#     --  steps 1-3 are `CTProcessor._process_volume`, called as is, not copied ------------
+#     4. the HEVC cache round trip: HU clipped to [-1024, 3071] and   vision_engine/video_exporter.py
+#        stored at 10 bits (~4 HU per level). The deterministic part   _encode_volume_as_video,
+#        is reproduced; the codec's own noise (x265, crf 6) is not,    utils/data_loader.py decode
+#        and the 16->10->16-bit conversions are ffmpeg's, assumed to
+#        be truncation then bit replication (uncertain to one level).
+#     5. pad Z to 384 with -1024 (centred), centre crop if larger    trainer `load_rve_volume`
+#     6. flip along Z ("to match UCSF orientation")                 trainer; rate-evals rve_dataset.py:335
+#     7. the 11 windows of `rve.get_available_windows("CT")`, via
+#        `rve.apply_windowing`, in that order, each in [0, 1];
+#        min-max per volume                                         trainer `apply_merlin_gpu_transforms`;
+#                                                                   rate-evals `batch_apply_ct_windowing`
+#
+# **No (x - 0.289) / 0.198 afterwards.** pillar-pretrain's config applies it, rate-evals (the
+# code behind the paper's Merlin numbers) does not (`apply_normalization: false`), and the
+# released weights side with rate-evals, measured rather than argued: the first BatchNorm sits
+# behind a linear convolution of the input, so its published running statistics describe the
+# input the model was trained on. On two scans (archive, 2026-11-03) the un-normalised windows
+# put that layer's input mean 0.19-0.24 published s.d. from the stored mean (variance ratio
+# 0.5-0.6); normalised, 5.3-5.7 s.d. (variance ratio 12-16), and the normalised version made
+# `fold_bn` collapse T* (archive job 1022, G0 spread ratio 0.054). `python -m
+# rsqr_eval.preproc_view` repeats that check; run it whenever this section changes.
+#
+# Why 1.5 mm and not the 1.25 in today's configs: rate-evals reads `merlin_cache_1.5mm`, the
+# pretraining README writes that directory, and rave's own default was 1.5 mm at its release
+# commit (cf26556, 2025-11-20); 1.25 arrived in 461292b on 2025-12-10.
+#
+# Where rate-evals departs from the trainer and is NOT followed: it pads Z with -1 HU instead
+# of -1024 (`configs/dataset/abd_ct_merlin.yaml`). -1024 is air and is what the trainer pads
+# with.
+#
+# rave is installed without its declared dependencies (scripts/setup_env.sh); the ones its CT
+# path imports are pinned in requirements.txt. Set ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1 in
+# jobs: ITK sizes its thread pool from the node, not the cpuset.
 
-TARGET_SPACING = 1.5   # mm isotropic; pillar-pretrain caches to "merlin_cache_1.5mm"
+RAVE_COMMIT = "20adeb873021c864e9410fae8898b0c8da309769"
+PRETRAIN_COMMIT = "ab06083ac0d3706017780fb3e3facd23c4fbd0cd"
+
+SPACING = 1.5                         # mm isotropic, see above
+TARGET_SLICES = IMAGE_SIZE[0]         # 384
+RELEASE_SLICE_SELECTION = 2048        # rave configs/ct_abdomen.yaml: never crops abdomen CT
+HU_MIN, HU_MAX = -1024, 3071          # exporter HU map (configs/exporters/video_hevc.yaml)
+Z_PAD_VALUE = -1024.0                 # pillar0_merlin_abd_ct_384.yaml medcsv_pad_value
 
 
-def _to_windows(vol: torch.Tensor) -> torch.Tensor:
-    """[D,H,W] HU -> [11,D,H,W] in [0,1], one channel per preset."""
-    out = torch.empty((len(WINDOWS), *vol.shape), dtype=torch.float32)
-    for i, (_, level, width) in enumerate(WINDOWS):
-        lo, hi = level - width / 2.0, level + width / 2.0
-        out[i] = ((vol.clamp(lo, hi) - lo) / (hi - lo))
-    return out
+def _rave():
+    try:
+        import rve
+        from vision_engine.core.config import Config
+        from vision_engine.processing.ct_processor import CTProcessor
+        import SimpleITK as sitk
+    except ImportError as exc:
+        raise ImportError(
+            "Pillar-0's official preprocessing needs rave and SimpleITK in the venv: "
+            "scripts/setup_env.sh installs both (METHOD A7)") from exc
+    return rve, Config, CTProcessor, sitk
 
 
-def _resample_and_fit(vol: torch.Tensor, spacing) -> torch.Tensor:
-    """Resample to TARGET_SPACING isotropic, then centre crop/pad to IMAGE_SIZE."""
-    import torch.nn.functional as F
-    scale = [float(s) / TARGET_SPACING for s in spacing]
-    new = [max(1, int(round(n * s))) for n, s in zip(vol.shape, scale)]
-    vol = F.interpolate(vol[None, None], size=new, mode="trilinear",
-                        align_corners=False)[0, 0]
-    for axis, target in enumerate(IMAGE_SIZE):
-        n = vol.shape[axis]
-        if n > target:                                   # centre crop
-            start = (n - target) // 2
-            vol = vol.narrow(axis, start, target)
-        elif n < target:                                 # centre pad with air
-            before = (target - n) // 2
-            pad = [0] * 6
-            pad[(2 - axis) * 2] = before
-            pad[(2 - axis) * 2 + 1] = target - n - before
-            vol = F.pad(vol[None, None], pad, value=-1000.0)[0, 0]
+def _processor():
+    """The official CT processor, configured as rave's `configs/ct_abdomen.yaml` at release."""
+    _, Config, CTProcessor, _ = _rave()
+    cfg = Config(modality="CT", anatomy="abdomen", processing={
+        "crop_pad": {"size": [IMAGE_SIZE[1], IMAGE_SIZE[2]]},
+        "resampling": {"target_spacing": [SPACING] * 3},
+        "conversion_backend": "sitk",
+        "slice_selection": {"enabled": True, "slices": RELEASE_SLICE_SELECTION},
+    }, exporter={"compression": "hevc"})
+    # Config refuses no exporter, but the processor never touches it, and the wheel does not
+    # ship rave's configs/ directory, so the yaml's `exporter_config: video_hevc` cannot be
+    # named here. Step 4 below stands in for the exporter.
+    return CTProcessor(cfg)
+
+
+def hevc_roundtrip(vol: np.ndarray) -> np.ndarray:
+    """int16 HU -> the HU the trainer reads back from rave's 10-bit cache (step 4)."""
+    span = float(HU_MAX - HU_MIN)
+    hu = np.clip(vol.astype(np.float32), HU_MIN, HU_MAX)
+    u16 = ((hu - HU_MIN) * 65535.0 / span).astype(np.uint16)     # exporter, truncating
+    v10 = u16 >> 6                                                # gray16le -> yuv420p10le
+    v16 = (v10 << 6) | (v10 >> 4)                                 # decoder back to gray16le
+    return (v16.astype(np.float32) / 65535.0 * span + HU_MIN).astype(np.int16)
+
+
+def _z_fit(vol: torch.Tensor) -> torch.Tensor:
+    """Pad (-1024, centred) or centre-crop Z to 384. Trainer `load_rve_volume`, mode 'center'."""
+    n = vol.shape[0]
+    if n < TARGET_SLICES:
+        diff = TARGET_SLICES - n
+        before = diff // 2
+        vol = torch.nn.functional.pad(vol[None, None].float(),
+                                      (0, 0, 0, 0, before, diff - before),
+                                      mode="constant", value=Z_PAD_VALUE)[0, 0]
+    elif n > TARGET_SLICES:
+        start = (n - TARGET_SLICES) // 2
+        vol = vol[start:start + TARGET_SLICES]
     return vol
 
 
-class _Pillar0Dataset(torch.utils.data.Dataset):
-    """Merlin scans read as raw HU and preprocessed for Pillar-0.
+def to_channels(vol_hu: torch.Tensor) -> torch.Tensor:
+    """[384,384,384] HU (after step 5) -> [11,384,384,384], steps 6-7, via rave's functions."""
+    rve = _rave()[0]
+    vol = torch.flip(vol_hu.float(), dims=[0])
+    windows = rve.get_available_windows("CT")
+    assert len(windows) == IN_CHANS, windows
+    out = torch.empty((len(windows), *vol.shape), dtype=torch.float32)
+    for i, w in enumerate(windows):
+        out[i] = rve.apply_windowing(vol, w, "CT")
+    return out
 
-    The scan list and names come from CT-CLIP's dataset index so both backbones see exactly
-    the same scans under the same names — the shared split and label table are matched by
-    name. Only the pixel pipeline differs, which is the point.
-    """
+
+def preprocess(path: str) -> torch.Tensor:
+    """One NIfTI path -> the [11,384,384,384] tensor the model is fed."""
+    sitk = _rave()[3]
+    from rsqr_eval._io import with_retry
+
+    # sitk.ReadImage reads the voxels eagerly, so one retry covers the open and the read.
+    # SimpleITK reports EVERY failed read as RuntimeError (a missing file included), and
+    # with_retry retries only OSError, so it is re-raised as one: without this the NFS
+    # retry would never fire on this path (the archive's official adapter had that gap).
+    def read():
+        try:
+            return sitk.ReadImage(str(path))
+        except RuntimeError as exc:
+            raise OSError(f"SimpleITK could not read {path}: {exc}") from exc
+    img = with_retry(read, path)
+    vol = _processor()._process_volume(img, np.array(img.GetSpacing()))  # steps 2-3, official
+    vol = torch.from_numpy(hevc_roundtrip(vol).astype(np.float32))        # step 4
+    vol = _z_fit(vol)                                                     # step 5
+    assert tuple(vol.shape) == IMAGE_SIZE, tuple(vol.shape)
+    return to_channels(vol)                                               # steps 6-7
+
+
+class _Pillar0Dataset(torch.utils.data.Dataset):
+    """Merlin scans (`rsqr_eval.data.merlin_index`) through the official preprocessing."""
 
     def __init__(self, index):
-        self._index = index          # CTReportDatasetinfer, used only for paths/names
+        self._index = index
 
     @property
     def samples(self):
-        """Expose the underlying scan index so naming works through the wrapper.
-
-        `sample_name` reads `dataset.samples[i][0]`; without this the wrapper hides it and
-        every split lookup fails.
-        """
+        """The scan index's (path,) rows; `sample_name` reads `dataset.samples[i][0]`."""
         return self._index.samples
 
     def __len__(self):
         return len(self._index)
 
     def __getitem__(self, i):
-        import nibabel as nib
-        from rsqr_eval._io import with_retry
-        path = self._index.samples[i][0]
-
-        # Open AND read inside the retry: nibabel loads lazily, so the voxels come off
-        # disk in get_fdata, which can fail on the flaky mount just like the open.
-        def read():
-            img = nib.as_closest_canonical(nib.load(path))
-            return img.get_fdata(dtype="float32"), img.header.get_zooms()[:3]
-        data, spacing = with_retry(read, path)
-        vol = torch.from_numpy(data)
-        vol = _resample_and_fit(vol, spacing)
-        return _to_windows(vol), 0
+        return preprocess(self._index.samples[i][0]), 0
 
 
 def build_dataset():
-    """Pillar-0's preprocessing over the Merlin scan index (`rsqr_eval.data.merlin_index`)."""
+    """The official preprocessing over the Merlin scan index (`rsqr_eval.data.merlin_index`)."""
     return _Pillar0Dataset(merlin_index.build())
 
 

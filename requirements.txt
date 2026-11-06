@@ -22,5 +22,15 @@ PyYAML==6.0.3
 # data: NIfTI volumes, Merlin's reports spreadsheet
 nibabel==5.4.2
 openpyxl==3.1.5
+# Pillar-0's official preprocessing (METHOD A7): rave itself is installed by
+# scripts/setup_env.sh from the pinned commit WITHOUT its declared dependencies (they include
+# torchio, pytest-cov and a GUI OpenCV, none of which the CT processor uses); these are the
+# ones its CT path imports, pinned to the versions it was run with.
+SimpleITK==2.5.7
+lz4==4.4.5
+opencv-python-headless==5.0.0.93
+pydicom==3.0.2
+scikit-image==0.26.0
+pillow==13.0.0
 # tests
 pytest==9.1.1

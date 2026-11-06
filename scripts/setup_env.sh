@@ -44,11 +44,16 @@ TORCH_PINS=$(grep -E '^torch(vision)?==' requirements.txt)
 # shellcheck disable=SC2086
 $PIP install --index-url "$TORCH_INDEX" --extra-index-url https://pypi.org/simple $TORCH_PINS
 $PIP install -r requirements.txt
+# Pillar-0's official preprocessing (METHOD A7), at the commit the archive verified; its
+# runtime dependencies are pinned in requirements.txt.
+$PIP install --no-deps "rad-vision-engine @ https://github.com/YalaLab/rave/archive/20adeb873021c864e9410fae8898b0c8da309769.zip"
 $PIP install --no-deps -e .
 
 "$VENV/bin/python" - <<'PY'
 import torch, torchvision, transformers, timm, nibabel, openpyxl, sklearn, scipy, pandas
 import rsqr, rsqr_eval, rsqr_eval.data.paths, rsqr_eval.models.pillar0
+from rsqr_eval.models.pillar0 import _rave
+_rave()                                  # rave + SimpleITK importable (official preprocessing)
 print(f"[setup] torch {torch.__version__} (CUDA build {torch.version.cuda}, "
       f"GPU visible: {torch.cuda.is_available()}), transformers {transformers.__version__}, "
       f"timm {timm.__version__}")
@@ -57,7 +62,7 @@ PY
 case $TESTS in
   fast) "$VENV/bin/python" -m pytest -q -p no:cacheprovider tests/test_ptq.py \
           tests/test_coverage_guard.py tests/test_data_layer.py tests/test_chains.py \
-          tests/test_seed_replication.py;;
+          tests/test_seed_replication.py tests/test_pillar0_preprocessing.py;;
   full) "$VENV/bin/python" -m pytest -q -p no:cacheprovider tests/;;
 esac
 echo "[setup] done: source $VENV/bin/activate. Next: data (data/README.md), then"

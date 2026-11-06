@@ -1,7 +1,7 @@
 # Roadmap: moving RSQR to Gefion
 
 The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-11-05: unit E done, awaiting commit; all Hendrix code work complete.**
+move. It is updated after every unit of work. **Last updated: 2026-11-05: units E and F done, awaiting commit; all Hendrix code work complete; Pillar-0 now on the official preprocessing.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
@@ -30,14 +30,16 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d, H, A, B, C and D committed; unit E (environment + publishing prep) done
-   2026-11-05, awaiting commit. **All code work on Hendrix is done.** **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
+   units 3a-3d, H, A, B, C and D committed; unit E (environment + publishing prep) and
+   unit F (official Pillar-0 preprocessing, METHOD A7) done 2026-11-05, awaiting commit.
+   **All code work on Hendrix is done.** **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
    combined reviewer, rigour on the method only). Next: the GPU smoke test and the push (both the user's), then Gefion. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 551 passed, 1 skipped, 0 failed** (after unit E; the same in the
-   repo and in a fresh venv built by `scripts/setup_env.sh`). The skips:
+3. **Current test baseline: 556 passed, 1 skipped, 0 failed** (after unit F; unit E's 551
+   were the same in the repo and in a fresh venv built by `scripts/setup_env.sh`, and unit F's
+   fresh build passed the fast tests, 157, rave included). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
 4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
@@ -149,8 +151,8 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. **Unit E (environment + publishing prep) is done (2026-11-05) and
-  awaits commit.** All Hendrix-side work is complete; what is left is the user's GPU smoke
+- Nothing is running. **Units E (environment + publishing prep) and F (official Pillar-0
+  preprocessing) are done (2026-11-05) and await commit.** All Hendrix-side work is complete; what is left is the user's GPU smoke
   test and push, then Gefion (below). The Gefion profile (`_slurm.py` PROFILES["gefion"])
   stays blank on purpose until filled in on Gefion.
 - Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
@@ -248,6 +250,30 @@ CT-CLIP's `merlin_data` also holds two folders that are not volumes (`teacher_ca
 ### Before publishing
 - [ ] One short GPU smoke test on Hendrix (the user launches it): coverage guard and
   drop-path assert on the real Pillar-0 and ViT.
+  Script: `scripts/gpu_smoke.py` (unit E, 2026-11-05; logic checked on CPU with the two
+  STL-10 backbones via its hidden `--cpu-check`). It also times the guard (the open cost
+  decision). Data on Hendrix: `data/` holds symlinks to the CT-CLIP, qit, archive and
+  torch-cache copies (git-ignored), so `check_data` passes there.
+  **Results (2026-11-05, A40, logs in `logs/smoke/`):** ViT all PASS (job 5633). Pillar-0
+  (jobs 5633/6220/6244/6250): c4, calib (231 ranges, 96 attention), W4A4 eval under the
+  guard in fp32 and bf16 (cosine to FP 0.83), and the planted-matmul negative control all
+  PASS; guard cost +7% per Pillar-0 forward, +64% on the small ViT forward (0.05 s).
+  Two script faults fixed on the way (student copied before any forward, because of the
+  B6 `cpb_mlp` eval memo; eval model freed before training).
+  **OPEN: the Pillar-0 quantized TRAINING step OOMs on an A40** (43.8 GiB of 44.4, clean
+  GPU, `expandable_segments` on), where the archive's training ran on A40s. Saved-for-backward
+  memory on the ViT is the same archive vs port (CPU, within 1.5%, fp32 and bf16), so the
+  suspect is a forward-time temporary or something Pillar-0-specific (linear-P observers,
+  unit 1b, first). Diagnostic `logs/smoke/memstep.py` (git-ignored) runs the same step with
+  the archive's and the port's `rsqr` on one GPU: job `rsqr_memstep`, submitted 2026-11-05;
+  Result, job 6256: the ARCHIVE's quantizer OOMs at the same point (forward, 43.92 vs 43.88
+  GiB), so the port did not regress. Likely cause: both scripts used the UNFOLDED published
+  model, whose 8 stem BatchNorms save fp32 full-resolution inputs for backward; the
+  archive's replicates trained the folded T* (`n_bn 0`) on A40s. `gpu_smoke.py` now folds
+  Pillar-0's BatchNorms first (T*'s architecture). **Not rerun on Hendrix (the user moved
+  to Gefion, 2026-11-05).** On Gefion: run `python scripts/gpu_smoke.py --model pillar0`
+  and `--model stl10_vit_b16` once on an H100 (with
+  `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`), and note the train-step peak.
 - [x] (unit E) Replace the PROTOCOL v1 section references in code, docstrings and `METHOD.md` (e.g.
   "PROTOCOL §6.1") by METHOD item IDs.
 - [x] (unit E) `.gitignore` policy for `.claude/` (a session's `settings.local.json`), `runs/` and
@@ -430,8 +456,8 @@ commit summary handed over.
 
 ## Undecided, the user's call
 
-- **A7:** official (rave) vs reconstructed Pillar-0 preprocessing. Waiting on the user's
-  supervisor. C6 (BatchNorm statistics) is tied to it.
+- **A7: DECIDED 2026-11-05, official.** (Was: official (rave) vs reconstructed Pillar-0 preprocessing. Waiting on the user's
+  supervisor. C6 (BatchNorm statistics) is tied to it.)
 - **`fold_bn --bn-stats published`:** keep until A7 is decided, or remove now. Kept for now
   (C6/A7).
 - **The open implementation questions still open:** open questions 2 (STL-10 budget, data talk), 5 (QAT with an mse activation clip, QAT unit), 11 in part (`fold_bn --ckpt`, gate G3), 12 (`--bn-stats published`, with A7) and 14 (A7).
@@ -447,6 +473,10 @@ commit summary handed over.
   `METHOD.md`: universe, split sizes, budgets, early-stopping values, condition threshold,
   QAT conditions and validation size, number of replicates.
 - [ ] `bash scripts/setup_env.sh`; downloads per `data/README.md`; `sha256sum -c`; `check_data`.
+- [x] **Official Pillar-0 preprocessing (METHOD A7): done on Hendrix, unit F, 2026-11-05.**
+  Run `python -m rsqr_eval.preproc_view --split <a ptq_split.json> --n 2 --out <dir>` (CPU)
+  once on Gefion before the first fold: each scan should read ~0.2 s.d. "official" and ~5-6
+  s.d. "official+norm". C6 / open question 12 (`fold_bn --bn-stats published`) still open.
 - [ ] Fill in the Slurm profile.
 - [ ] Write PROTOCOL v2 and **commit it before the first job**.
 - [ ] First runs (the user launches them).
@@ -480,3 +510,4 @@ commit summary handed over.
 | 2026-11-04 | Unit C (data layer) done: paths resolver, own Merlin index (5,042 = archive, same as CT-CLIP's code), Pillar-0 code/weights from data/checkpoints (state_dict identical to the archive's), check_data, splits writes conditions.json (admits the archive's 15 on its data), --conditions required, protocol15 retired, ctclip.py deleted; split draw made order-independent; 1 combined reviewer, 22 + 7 mutants all caught after fixes; 531 passed, 1 skipped |
 | 2026-11-04 | Unit D done: _slurm STAGES + PROFILES (hendrix values; gefion blanks refuse), `python -m rsqr_eval._slurm flags`, extract pinned to one GPU type; Pillar-0 scripts on the profile (job bodies unchanged); stl10_splits; examples/stl10_seeds.sh; fit marks results.json `completed`; 1 combined reviewer, no number-changing bug, 15 + 8 mutants all caught after fixes; 551 passed, 1 skipped |
 | 2026-11-05 | Unit E done (no reviewer, per the slim procedure): pinned `requirements.txt`, `scripts/setup_env.sh`, `pyproject.toml` 0.1.0 shipping `rsqr_eval`, PROTOCOL v1 refs -> METHOD IDs, `.gitignore`, paths and a scan id scrubbed, README and `CLAUDE.md`; 551 passed / 1 skipped in the repo and in a fresh venv. Two suites at once thrash an 8-core node unless each is pinned to 4 threads. Awaiting commit. |
+| 2026-11-05 | Unit F done: official (rave) preprocessing in `pillar0.py`, bitwise equal to the archive's `pillar0_rave` on a real scan; reconstruction removed; `preproc_view` ported (reproduces the archive's BatchNorm-fit numbers); SimpleITK read errors made retryable; rave pinned in the environment; 13/13 planted bugs caught; one reviewer (no bugs; installed-commit test, ITK pins in a chained body, Pillow pin, non-skippable retry test fixed). 556 passed / 1 skipped. Awaiting commit. |

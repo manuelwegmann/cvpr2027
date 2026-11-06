@@ -108,8 +108,11 @@ PHASE2_EPOCHS=15; PATIENCE=10; WINDOW=5; MIN_EPOCHS=2
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 FIT_CONFIGS="fp,$(echo $BITS | tr ' ' ',')"
 
-THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1"
-ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
+# ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
+THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
+# exported, not prefixed: some bodies chain shell steps (mkdir, ...) before python, and a
+# prefix assignment would apply to the first command only
+ACT="source $R/.venv/bin/activate && cd $R && export $THREADS &&"
 FT_ENV="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"

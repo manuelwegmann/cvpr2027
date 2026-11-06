@@ -147,7 +147,8 @@ def submit(stage: str, extra: Optional[Dict[str, str]] = None) -> str:
         argv.append(a)
     inner = " ".join(shlex.quote(a) for a in argv)
     # BLAS threads pinned to 1: the parallelism that matters is across conditions, and
-    # nested threading would oversubscribe the allocated cores.
+    # nested threading would oversubscribe the allocated cores. ITK too (SimpleITK, in the
+    # official Pillar-0 preprocessing): it sizes its pool from the node, not the cpuset.
     #
     # TORCH_DISABLE_NATIVE_JIT=1: torch installs Triton/cuteDSL overrides for some aten
     # ops, and `aten::bmm` gets one whenever the operands look like an outer product
@@ -161,7 +162,7 @@ def submit(stage: str, extra: Optional[Dict[str, str]] = None) -> str:
     # masked on A100 by an out-of-memory error that happened earlier in the step.
     body = (f"source {shlex.quote(VENV)}/bin/activate && cd {shlex.quote(REPO)} && "
             f"OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 "
-            f"TORCH_DISABLE_NATIVE_JIT=1 "
+            f"TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1 "
             f"python -u -m rsqr_eval.{stage} {inner}")
 
     # Logs land under logs/ rather than the repo root, which otherwise accumulates

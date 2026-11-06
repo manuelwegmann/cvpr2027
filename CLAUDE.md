@@ -57,15 +57,20 @@ every unit. Read it first; the notes below are the background.**
 
 ### Background (2026-10-21)
 
-`METHOD.md` draft 2 (updated 2026-11-02): every item is decided except three groups: A7, the
+**Pillar-0 uses the OFFICIAL (rave) preprocessing from 2026-11-05 on (METHOD A7, the
+user's decision). Built 2026-11-05 (unit F): `rsqr_eval/models/pillar0.py` runs rave's
+pipeline, bitwise identical to the archive's verified `pillar0_rave` adapter; the
+reconstruction is gone. Run `python -m rsqr_eval.preproc_view` (CPU) before a fold whenever
+that preprocessing changes.**
+
+`METHOD.md` draft 2 (updated 2026-11-02): every item is decided except two groups: the
 data-talk items, and the implementation questions still open (METHOD.md "Open
 implementation questions"; nine of the fourteen were decided 2026-11-02). STL-10's role is
 ablation and support for theory, reported descriptively (METHOD F0, F2). The first two:
 
-- **A7, Pillar-0 preprocessing: waiting on the user's supervisor.** The official pipeline
-  (YalaLab/rave) became public and differs from the archive's reconstruction in windows,
-  channel order, normalisation and probably axis order. The full comparison is in METHOD A7.
-  C6 (BatchNorm recalibration) is tied to it.
+- **A7, Pillar-0 preprocessing: DECIDED 2026-11-05, official (rave), and built (unit F).**
+  The official pipeline differs from the archive's reconstruction in windows, channel order,
+  axis order and padding (METHOD A7). C6 (`fold_bn --bn-stats published`) is still open.
 - **The data talk: to be held on Gefion.** Agenda below.
 
 **Code (2026-10-21):** the keep/drop list (`PORTING.md`) was approved group by group with

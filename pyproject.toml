@@ -29,6 +29,9 @@ eval = ["torchvision>=0.28", "scipy", "pandas", "scikit-learn", "matplotlib", "j
         "threadpoolctl", "tqdm", "transformers>=5", "timm", "einops", "safetensors",
         "huggingface_hub", "PyYAML", "nibabel", "openpyxl"]
 test = ["pytest"]
+# Pillar-0's official preprocessing (rave, installed --no-deps from a pinned commit, plus
+# SimpleITK and friends) is not expressible as an extra: build the environment with
+# scripts/setup_env.sh to run the harness on Pillar-0.
 
 [tool.setuptools]
 packages = ["rsqr", "rsqr_eval", "rsqr_eval.models", "rsqr_eval.data"]

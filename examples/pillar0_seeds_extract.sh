@@ -46,7 +46,8 @@ FLOOR=${FLOOR:-1}
 ANALYZE=${ANALYZE:-1}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
-THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1"
+# ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
+THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
 ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
