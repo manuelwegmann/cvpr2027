@@ -29,8 +29,9 @@ Three figures, the same three every job type produces:
 The endpoint statistics are on by default (`--no-stats` for a quick look): nested-CV AUROC
 for every cell, and both D5 endpoints -- DiD and the quantized gap -- at the primary
 (`--endpoint-config`, w4a4) and secondary (`--secondary-config`, w3a4) cells, with
-condition-bootstrap CIs and exact paired tests from the stored out-of-fold scores. The same
-numbers go to endpoints.csv for the cross-replicate report.
+condition-bootstrap CIs and the conditions won, from the stored out-of-fold scores (no
+p-values, METHOD D5 2026-11-09). The same numbers go to endpoints.csv for the
+cross-replicate report.
 """
 
 import argparse

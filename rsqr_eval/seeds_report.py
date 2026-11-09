@@ -21,20 +21,17 @@ every number, so a partial report cannot pass for a complete one.
 
 **Uncertainty convention: mean +/- s.d. over replicates (ddof=1), everywhere** -- tables,
 error bars and bands. Replicates are the unit: each is a full re-split and a re-trained
-student, so their spread is partition-and-training noise. The exceptions are the three
-pre-registered verdicts, each the two-sided 95% t-interval over replicates, printed in
-`summary.txt` only:
+student, so their spread is partition-and-training noise. The headline quantities also
+get the two-sided 95% t-interval over replicates, printed in `summary.txt`. **No verdict
+is drawn from any of them** (METHOD D5, D7, decided 2026-11-09: the numbers are reported
+and commented, nothing is called replicated or not):
 
-  * METHOD D5, both required: the DiD and the quantized gap (student - teacher) at W4A4,
-    on the nested-C AUROC averaged over the conditions. "Replicated" needs BOTH lower
-    bounds > 0; each is also reported on its own. Each replicate's condition bootstrap,
-    sign test and Wilcoxon (from its endpoints.csv) are quoted beside it, never pooled. The
-    swept-C value is printed for reference and never enters a verdict.
-  * METHOD D7: rho@10 at W4A4, student minus teacher. Read as "replicated iff the interval
-    lies above 0" (student above teacher); an interval entirely below 0 also excludes 0 and
-    is printed with its direction, but is not called replicated.
-  * The secondary cell (D3b, w3a4) gets the same two endpoints and intervals, reported
-    without a decision rule.
+  * METHOD D5: the DiD and the quantized gap (student - teacher) at W4A4, on the nested-C
+    AUROC averaged over the conditions. Each replicate's condition-bootstrap interval and
+    the conditions won (from its endpoints.csv) are quoted beside it, never pooled. The
+    swept-C value is printed for reference.
+  * METHOD D7: rho@10 at W4A4, student minus teacher.
+  * The secondary cell (D3b, w3a4) gets the same two quantities and intervals.
 
 **The random-init floor (METHOD D6)** is each replicate's own: the floor nets extracted in
 the same grid job, named in its conditions.json, and turned into signal retained by
@@ -96,8 +93,8 @@ METRICS = [
 ]
 
 DESCRIPTIVE = "Descriptive (METHOD D7)."
-# The planned number of replicates (METHOD D5: n = 3, 2026-11-09; the archive had 5). A
-# verdict on fewer is printed as provisional.
+# The planned number of replicates (METHOD D5: n = 3, 2026-11-09; the archive had 5). An
+# interval over fewer is marked provisional.
 PLANNED_REPLICATES = 3
 FEATURES = ("features.npz",)
 T_LEVEL = 0.95
@@ -209,7 +206,8 @@ def aggregate(arms: Dict[str, pd.DataFrame], metrics=METRICS) -> pd.DataFrame:
 
 
 def t_interval(values, level=T_LEVEL):
-    """Two-sided t-interval for a mean over replicates (METHOD D5, D7): df = n - 1."""
+    """Two-sided t-interval for a mean over replicates (METHOD D5, D7): df = n - 1. Reported
+    as a number; no verdict is drawn from it."""
     from scipy import stats
     v = np.asarray(values, float)
     n = len(v)
@@ -335,14 +333,16 @@ def _interval_lines(v: np.ndarray, label: str):
              f"{(v.std(ddof=1) if n > 1 else float('nan')):.4f}, n={n}"]
     if n >= 2:
         lines.append(f"  {label} {T_LEVEL:.0%} t-interval (df={n - 1}): "
-                     f"[{lo:+.4f}, {hi:+.4f}]")
+                     f"[{lo:+.4f}, {hi:+.4f}]{_provisional(n)}")
+    else:
+        lines.append(f"  {label}: no interval (fewer than 2 replicates)")
     return lines, (m, lo, hi, n)
 
 
 def endpoint_lines(arms, student: str, config: str, endpoint: str, name: str):
     """Per-replicate rows of one endpoint at one config from the replicates' own
-    endpoints.csv -- nested mean, condition-bootstrap CI, wins, sign and Wilcoxon p, the
-    swept mean beside it -- then the across-replicate interval on the nested means.
+    endpoints.csv -- nested mean, condition-bootstrap CI, conditions won, the swept mean
+    beside it -- then the across-replicate interval on the nested means.
     Returns (lines, (mean, lo, hi, n)), the tuple None without nested rows."""
     e = arms.get("endpoints")
     sel = (None if e is None else
@@ -350,14 +350,13 @@ def endpoint_lines(arms, student: str, config: str, endpoint: str, name: str):
     nested = None if sel is None else sel[sel.estimator == "nested"]
     if nested is None or nested.empty:
         return [f"  ({name} at {config}: no nested estimate in report/endpoints.csv -- "
-                f"re-run analyze with its stats on and {config} nested; no verdict)"], None
+                f"re-run analyze with its stats on and {config} nested)"], None
     swept = sel[sel.estimator == "swept"].set_index("replicate")["mean"]
     lines = []
     for _, r in nested.sort_values("replicate").iterrows():
         sw = swept.get(r.replicate)
         lines.append(f"  {r.replicate}  {name} {r['mean']:+.4f}   condition-bootstrap 95% CI "
-                     f"[{r.ci_lo:+.4f}, {r.ci_hi:+.4f}]   wins {int(r.wins)}/{int(r.n)}   "
-                     f"sign p={r.sign_p:.3g}   Wilcoxon p={r.wilcoxon_p:.3g}"
+                     f"[{r.ci_lo:+.4f}, {r.ci_hi:+.4f}]   wins {int(r.wins)}/{int(r.n)}"
                      + (f"   (swept C: {sw:+.4f})" if sw is not None else ""))
     more, t = _interval_lines(nested.sort_values("replicate")["mean"].to_numpy(), name)
     return lines + more, t
@@ -369,48 +368,24 @@ def _provisional(n: int) -> str:
 
 
 def primary_lines(arms, student: str, config: str) -> List[str]:
-    """METHOD D5: both endpoints at the primary cell, each with its own lower-bound call,
-    then the conjunction ("both required")."""
-    lines, calls, n_min = [], [], None
+    """METHOD D5: both headline quantities at the primary cell, each with its per-replicate
+    rows and its interval. No verdict (decided 2026-11-09)."""
+    lines = []
     for endpoint, name in (("did", "DiD"), ("gap", "GAP")):
-        more, t = endpoint_lines(arms, student, config, endpoint, name)
-        lines += more
-        if t is None or t[3] < 2:
-            calls.append(None)
-            continue
-        lines.append(f"  {name}: lower bound > 0: {'yes' if t[1] > 0 else 'no'}")
-        calls.append(t[1] > 0)
-        n_min = t[3] if n_min is None else min(n_min, t[3])
-    if None in calls:
-        lines.append("  both required: no verdict (an endpoint has fewer than 2 replicates)")
-    else:
-        call = "REPLICATED" if all(calls) else "NOT REPLICATED"
-        lines.append(f"  both required (DiD AND gap lower bounds > 0): {call}"
-                     f"{_provisional(n_min)}")
+        lines += endpoint_lines(arms, student, config, endpoint, name)[0]
     return lines
 
 
 def rho_lines(arms, config: str) -> List[str]:
-    """METHOD D7: rho@10 student - teacher at `config`, replicated iff the 95% t-interval
-    excludes 0. The direction is printed: an interval below 0 excludes 0 too, with the
-    student BELOW the teacher."""
+    """METHOD D7: rho@10 student - teacher at `config`, per replicate, with its interval.
+    No verdict (decided 2026-11-09)."""
     d = arms.get("rho_diff")
     d = None if d is None else d[d.config == config].sort_values("replicate")
     if d is None or d.empty:
-        return [f"  (no rho@10 for both models at {config} in spectrum_summary.csv; "
-                f"no verdict)"]
+        return [f"  (no rho@10 for both models at {config} in spectrum_summary.csv)"]
     lines = [f"  {r.replicate}  rho@10 student - teacher {r.rho_diff_at_10:+.4f}"
              for _, r in d.iterrows()]
-    more, (m, lo, hi, n) = _interval_lines(d.rho_diff_at_10.to_numpy(), "rho@10 diff")
-    lines += more
-    if n >= 2:
-        call = ("REPLICATED (student above teacher)" if lo > 0 else
-                "EXCLUDES 0 WITH THE STUDENT BELOW THE TEACHER" if hi < 0 else
-                "NOT REPLICATED")
-        lines.append(f"  interval excludes 0: {call}{_provisional(n)}")
-    else:
-        lines.append("  no verdict (fewer than 2 replicates)")
-    return lines
+    return lines + _interval_lines(d.rho_diff_at_10.to_numpy(), "rho@10 diff")[0]
 
 
 def table(agg: pd.DataFrame, metric: str, digits=4) -> str:
@@ -501,8 +476,8 @@ def draw_all(agg, out, teacher, student, label, n_cond, floor=None, floor_label=
     lines("rho_teacher_at_10", "fig_rho10.png",
           "Alignment with the teacher-FP top-10 PCs", "rho@10 vs teacher FP",
           "Mean per-scan correlation with teacher-FP coordinates over its top-10 principal "
-          "components. Student minus teacher at w4a4 is the pre-registered geometry "
-          "endpoint (METHOD D7); its verdict is in summary.txt.")
+          "components. Student minus teacher at w4a4 is the headline geometry quantity "
+          "(METHOD D7); its interval is in summary.txt.")
     lines("rho_own_at_10", "fig_rho10_own.png",
           "Alignment with own-FP coordinates, top-10 teacher-FP PCs", "rho@10 vs own FP",
           DESCRIPTIVE + " Same basis, each model against its own FP: isolates what "
@@ -751,14 +726,13 @@ def main(argv=None):
         L += [f"=== signal retained (% of teacher FP above the floor nets) in the teacher-FP "
               f"top-k subspace -- {DESCRIPTIVE} ===", piv.to_string(), ""]
 
-    L += [f"=== METHOD D5 primary endpoints at {args.endpoint_config}, nested AUROC: DiD AND "
-          f"quantized gap, both required ===",
+    L += [f"=== METHOD D5 headline quantities at {args.endpoint_config}, nested AUROC: DiD and "
+          f"quantized gap ===",
           *primary_lines(arms, args.student, args.endpoint_config), "",
-          f"=== METHOD D7 geometry endpoint: rho@10 student - teacher at "
+          f"=== METHOD D7 headline geometry quantity: rho@10 student - teacher at "
           f"{args.endpoint_config} ===",
           *rho_lines(arms, args.endpoint_config), "",
-          f"=== D3b secondary cell {args.secondary_config}, nested AUROC: reported, no "
-          f"decision rule ==="]
+          f"=== D3b secondary cell {args.secondary_config}, nested AUROC ==="]
     for endpoint, name in (("did", "DiD"), ("gap", "GAP")):
         L += endpoint_lines(arms, args.student, args.secondary_config, endpoint, name)[0]
     L += ["", "=== random-init floor (METHOD D6, per replicate) ===",

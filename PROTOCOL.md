@@ -13,6 +13,13 @@ PROTOCOL v1 (the archive's, last rewritten 2026-10-15), whose numbers rest on a 
 preprocessing, a log2 attention grid and a scan set chosen by download. Section 12 lists
 what changed.
 
+**What this protocol fixes, and what it does not.** It fixes in advance the data, the
+conditions, the quantization grid, the estimators, and which quantities are the headline
+ones (§8). It sets **no success criterion and no decision rule** [D5, D7]. The results are
+reported as numbers, intervals and plots, and the authors comment on them. Fixing the
+analysis beforehand means no quantity, cell or condition can be picked after the results
+are known.
+
 ---
 
 ## 1. Question
@@ -25,7 +32,7 @@ quantization (PTQ) a search can find? Is the quantized copy also better in absol
 Backbone: Pillar-0, an abdominal-CT foundation model. Task: 30 silver-standard findings
 from radiology reports, read off by linear probes on frozen features.
 
-**Geometry (one pre-registered endpoint).** Does the quantized copy keep the teacher's
+**Geometry (one headline quantity).** Does the quantized copy keep the teacher's
 leading feature directions better than the quantized teacher does?
 
 **Not in this study:** the QAT-initialization arm, i.e. supervised quantization-aware
@@ -163,9 +170,9 @@ computed in floating point. It measures accuracy, not speed, and no speed is cla
   fp in the grid's own job. Signal retained = 100 · (AUROC − floor) / (teacher-FP AUROC −
   floor), as a ratio of means over conditions.
 
-## 8. Endpoints (Pillar-0)
+## 8. Headline quantities (Pillar-0)
 
-### 8.1 Primary, per replicate [D5]
+### 8.1 Per replicate [D5]
 
 At **W4A4**, `ptq_best`, nested AUROC, averaged over the admitted conditions:
 
@@ -174,29 +181,25 @@ At **W4A4**, `ptq_best`, nested AUROC, averaged over the admitted conditions:
 2. **Quantized gap** = student W4A4 − teacher W4A4. Positive: the quantized student is
    better in absolute terms.
 
-Reported beside each, per replicate: a percentile bootstrap over conditions (10,000
-resamples, seed 7), the number of conditions won, an exact sign test and a Wilcoxon
-signed-rank test.
+Reported beside each, per replicate: a percentile bootstrap interval over conditions
+(10,000 resamples, seed 7) and the number of conditions in which the student does better.
 
-### 8.2 Decision rule, across replicates [D5]
+### 8.2 Across replicates [D5]
 
-For each endpoint: the 3 replicate values, their mean ± s.d. (ddof = 1) and the two-sided
-95% t-interval (df = 2, t = 4.303). The claim is **replicated** if and only if **both** lower bounds
-are above 0 ("both required"; a conjunction needs no multiplicity correction). Each verdict
-is also reported separately. Within-replicate intervals are shown beside these and are never
-pooled with them.
+For each quantity: the 3 replicate values, their mean ± s.d. (ddof = 1) and the two-sided
+95% t-interval (df = 2, t = 4.303). No verdict is drawn from them. Within-replicate
+intervals are shown beside these and are never pooled with them.
 
-### 8.3 Geometry endpoint [D7]
+### 8.3 Geometry [D7]
 
 ρ@10 at W4A4 is the mean correlation with the teacher-FP coordinates over the teacher's top
-10 principal components, in the raw (unstandardised) teacher-FP PCA basis. Take
-student − teacher per replicate. **Replicated** iff the 95% t-interval over the 3 replicates (df = 2) lies
-entirely above 0. An interval entirely below 0 is reported with its direction and is not
-called replicated.
+10 principal components, in the raw (unstandardised) teacher-FP PCA basis. Reported:
+student − teacher per replicate, mean ± s.d. and the 95% t-interval over the 3 replicates.
+No verdict.
 
 ### 8.4 Secondary [D3b]
 
-**w3a4**: both endpoints of 8.1 with the same intervals. Descriptive: no decision rule.
+**w3a4**: both quantities of 8.1 with the same intervals.
 
 ### 8.5 Descriptive
 
@@ -211,7 +214,7 @@ called replicated.
 
 Not run in this study (decided 2026-11-09). Its design stays in METHOD E. Running it
 needs an amendment to this protocol first: which conditions, from label counts only [E1];
-the budget [E3]; the validation set [E5]; and a decision rule [E8]. The amendment is
+the budget [E3]; the validation set [E5]; and how it is reported [E8]. The amendment is
 committed before the arm's first job.
 
 ## 10. STL-10 [F0-F2]
@@ -236,7 +239,7 @@ replicate 1 (`[DATA TALK: or all replicates]`), measured on the 8,000-image hold
   any bf16-capable GPU (Ampere or newer). Student training runs on 48 GB or larger cards
   (A40, L40S or H100); its W4A4 step needs about 40 GiB. Low-bit features differ slightly
   between GPU architectures, so all models of one replicate's grid (teacher, student,
-  floor nets) are extracted in one job, on one card. Every endpoint compares models
+  floor nets) are extracted in one job, on one card. Every headline quantity compares models
   within a replicate. Different replicates may run on different card types, and each
   artifact records its card.
 
@@ -249,8 +252,9 @@ replicate 1 (`[DATA TALK: or all replicates]`), measured on the 8,000-image hold
 - Training cells drawn i.i.d. [C1b]; early stopping on [C5]; teacher cache keyed with
   precision [C7].
 - Grid fp/w8a8/w6a6/w4a4/w3a4/w3a3; w3a4 replaces w2a4 as the secondary cell [D3, D3b].
-- Two primary endpoints, both required [D5]; ρ@10 is now pre-registered [D7]. It was post
-  hoc in v1.
+- No decision rules: v1's verdict ("replicated iff the lower bound > 0") is gone. The
+  headline quantities are named in advance and reported with intervals [D5]. ρ@10 is now
+  one of them [D7]; it was post hoc in v1.
 - The floor is part of every replicate's grid job [D6].
 - 3 replicates instead of v1's 5 [D5]. The QAT arm, exploratory in v1, is not run [E].
 - Conditions admitted by a pre-registered count rule on every replicate's holdout, not by a
@@ -260,8 +264,8 @@ replicate 1 (`[DATA TALK: or all replicates]`), measured on the 8,000-image hold
 ## 13. Limitations (stated in the paper)
 
 1. **Three replicates.** At df = 2 the 95% t multiplier is 4.30 (2.78 at five
-   replicates), and the spread rests on three values. The decision rule has little power;
-   a "not replicated" verdict can come from that alone.
+   replicates), and the spread rests on three values, so the intervals across replicates
+   are wide.
 2. No fixed-bit QAT student: the study does not say whether random sampling beats training
    at one operating point. Nor is there a fine-tuning-only control (a student fine-tuned in
    FP), so "fine-tuned at all" is not separated from "fine-tuned under random bit-widths"
@@ -293,7 +297,7 @@ replicate 1 (`[DATA TALK: or all replicates]`), measured on the 8,000-image hold
 ## 14. Deviations
 
 After the commit, any change to this protocol is recorded in Appendix A with the date, the
-reason and whether any endpoint had been seen. A change made after an endpoint was seen is
+reason and whether any result had been seen. A change made after a result was seen is
 reported as such in the paper.
 
 ## Appendix A. Document history
@@ -302,4 +306,5 @@ reported as such in the paper.
 |---|---|
 | 2026-11-09 | v2 drafted from METHOD.md (draft 2, as of 2026-11-05) for the runs on Hendrix; blanks left for the data talk and three decisions (C6, E8 rule, A9). |
 | 2026-11-09 | Universe filled in: the 5,042 Hendrix scans (the user); representativeness check; limitations 12-13. |
+| 2026-11-09 | No decision rules (D5, D7): headline quantities with intervals, commented by the authors; §8 rewritten. |
 | 2026-11-09 | 3 replicates (D5); QAT arm not run (E); no GPU type required, one extract job per replicate's grid (A9); limitations renumbered (n = 3 added, QAT-only ones removed). |

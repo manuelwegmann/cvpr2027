@@ -455,8 +455,8 @@ def add_common_args(ap, *, endpoint):
                     help="the pre-registered secondary cell (METHOD D3b)")
     ap.add_argument("--stats", action=argparse.BooleanOptionalAction, default=True,
                     help="nested-CV AUROC (D4's primary estimator), the endpoint statistics "
-                         "and endpoints.csv. On by default: the endpoints are "
-                         "pre-registered (D5). --no-stats for a quick look.")
+                         "and endpoints.csv. On by default: they are the headline "
+                         "quantities (D5). --no-stats for a quick look.")
     ap.add_argument("--nested-configs", default="all",
                     help="configs that get the nested-CV AUROC: 'all' (default; D5 reports "
                          "absolute AUROC for every cell, and nested is the primary "
@@ -639,23 +639,23 @@ def gap_per_condition(wide: pd.DataFrame, conditions: Sequence[str], teacher: st
 
 
 def endpoint_stats(d: np.ndarray) -> dict:
-    """Mean, condition-bootstrap CI, sign and Wilcoxon tests of per-condition values."""
+    """Mean, condition-bootstrap CI and conditions won (of those with a non-zero value) of
+    per-condition values. No p-values: the report gives estimates and intervals only
+    (METHOD D5, decided 2026-11-09)."""
     mean, lo, hi = stats.bootstrap_mean_over_conditions(d)
-    st, wl = stats.sign_test(d), stats.wilcoxon(d)
-    return dict(mean=mean, ci_lo=lo, ci_hi=hi, n=st["n"], wins=st["n_pos"],
-                sign_p=st["p"], wilcoxon_p=wl["p"])
+    st = stats.sign_test(d)                       # used for its counts only
+    return dict(mean=mean, ci_lo=lo, ci_hi=hi, n=st["n"], wins=st["n_pos"])
 
 
 def did_line(student: str, d: np.ndarray, name: str = "DiD") -> str:
-    """One printed endpoint row: mean, condition-bootstrap CI, sign and Wilcoxon tests."""
+    """One printed endpoint row: mean, condition-bootstrap CI, conditions won."""
     s = endpoint_stats(d)
     return (f"  {student:12s} {name}={s['mean']:+.4f}  95% CI [{s['ci_lo']:+.4f}, "
-            f"{s['ci_hi']:+.4f}]  wins {s['wins']}/{s['n']}  sign p={s['sign_p']:.3g}  "
-            f"wilcoxon p={s['wilcoxon_p']:.3g}")
+            f"{s['ci_hi']:+.4f}]  wins {s['wins']}/{s['n']}")
 
 
 def stats_section(df, prim, chosen, fig_conditions, args):
-    """Both D5 endpoints with CIs and paired tests, on the primary conditions.
+    """Both D5 quantities with condition-bootstrap CIs, on the primary conditions.
 
     Per config: the difference-in-differences and the quantized gap (student q - teacher
     q), each on `auc_nested` (D4's primary estimator; C chosen by inner CV, so it never sees

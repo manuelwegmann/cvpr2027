@@ -4,8 +4,9 @@ What would make the report plausible and wrong, and is planted here:
 
   * the spread must be the SAMPLE s.d. over replicates (ddof=1) -- ddof=0 understates it by
     sqrt(n/(n-1)), 12% at n=5, silently;
-  * the verdicts must be the t-intervals METHOD fixes, checked against scipy: D5's DiD AND
-    quantized gap (both required) and D7's rho@10, on the nested estimator only;
+  * the intervals must be the t-intervals METHOD fixes, checked against scipy: D5's DiD and
+    quantized gap and D7's rho@10, on the nested estimator only -- and no verdict or p-value
+    may appear (METHOD D5/D7, 2026-11-09: numbers and intervals, commented by the authors);
   * the same replicate passed twice must be refused, since it halves the spread and reads
     as agreement;
   * a missing replicate must shrink `n`, not be filled or crash;
@@ -114,8 +115,7 @@ def _endpoints(d, did, student_fp, nested):
                              "role": {"w4a4": "primary", "w3a4": "secondary"}.get(
                                  c, "descriptive"),
                              "estimator": est, "endpoint": ep, "mean": v,
-                             "ci_lo": v - 0.002, "ci_hi": v + 0.002, "n": 2, "wins": 2,
-                             "sign_p": 0.5, "wilcoxon_p": 0.5})
+                             "ci_lo": v - 0.002, "ci_hi": v + 0.002, "n": 2, "wins": 2})
     pd.DataFrame(rows).to_csv(Path(d) / "report" / "endpoints.csv", index=False)
 
 
@@ -160,57 +160,53 @@ def _section(text, head):
     return text.split(head)[1].split("\n===")[0]
 
 
-def test_both_primary_endpoints_and_their_conjunction(tmp_path):
-    """METHOD D5: DiD AND gap at w4a4, each with its t-interval and lower-bound call, then
-    'both required'. Each replicate's own endpoints.csv row is quoted, swept beside."""
+VERDICT_WORDS = ("REPLICATED", "lower bound", "both required", "EXCLUDES", "verdict",
+                 "sign p", "Wilcoxon", "PASS", "FAIL")
+
+
+def test_both_headline_quantities_with_their_intervals_and_no_verdict(tmp_path):
+    """METHOD D5: DiD and gap at w4a4, each with its t-interval. Each replicate's own
+    endpoints.csv row is quoted, swept beside. Nothing in the report is a verdict or a
+    p-value."""
     out, _ = _run(tmp_path, _dirs(tmp_path))
     text = (out / "summary.txt").read_text()
-    prim = _section(text, "METHOD D5 primary endpoints at w4a4")
+    prim = _section(text, "METHOD D5 headline quantities at w4a4")
     v = np.array(list(DID.values()))
     assert f"DiD {T_LABEL} {_interval(v)}" in prim
     assert f"GAP {T_LABEL} {_interval(v - 0.005)}" in prim
     assert ("r1  DiD +0.0100   condition-bootstrap 95% CI [+0.0080, +0.0120]   wins 2/2   "
-            "sign p=0.5   Wilcoxon p=0.5   (swept C: +0.0110)") in prim
-    assert "DiD: lower bound > 0: yes" in prim and "GAP: lower bound > 0: no" not in prim
-    assert "both required (DiD AND gap lower bounds > 0): REPLICATED" in prim
+            "(swept C: +0.0110)") in prim
+    for word in VERDICT_WORDS:
+        assert word not in text, word
 
 
-def test_the_conjunction_fails_when_only_the_did_replicates(tmp_path):
-    """A student whose FP sits 0.02 above the teacher's loses less (DiD > 0) but is not
-    better quantized (gap = did - 0.02 < 0): both required means NOT REPLICATED."""
+def test_a_negative_gap_is_reported_as_its_number(tmp_path):
+    """A student whose FP sits 0.02 below the teacher's loses less (DiD > 0) but is worse
+    quantized (gap = did - 0.02 < 0): both intervals are printed as they are."""
     out, _ = _run(tmp_path, _dirs(tmp_path, student_fp=0.78))
-    prim = _section((out / "summary.txt").read_text(), "METHOD D5 primary endpoints")
-    assert "DiD: lower bound > 0: yes" in prim and "GAP: lower bound > 0: no" in prim
-    assert "both required (DiD AND gap lower bounds > 0): NOT REPLICATED" in prim
+    prim = _section((out / "summary.txt").read_text(), "METHOD D5 headline quantities")
+    v = np.array(list(DID.values()))
+    assert f"DiD {T_LABEL} {_interval(v)}" in prim
+    assert f"GAP {T_LABEL} {_interval(v - 0.02)}" in prim
 
 
-def test_the_rho_verdict_is_a_t_interval_that_must_exclude_zero(tmp_path):
+def test_the_rho_interval_is_a_t_interval_over_replicates(tmp_path):
     out, agg = _run(tmp_path, _dirs(tmp_path))
     v = 0.1 + np.array(list(DID.values()))
     r = agg[(agg.metric == "rho_diff_at_10") & (agg.config == "w4a4")].iloc[0]
     assert (r["mean"], r["sd"]) == pytest.approx((v.mean(), v.std(ddof=1)))
-    rho = _section((out / "summary.txt").read_text(), "METHOD D7 geometry endpoint")
+    rho = _section((out / "summary.txt").read_text(), "METHOD D7 headline geometry quantity")
     assert f"rho@10 diff {T_LABEL} {_interval(v)}" in rho
-    assert "interval excludes 0: REPLICATED (student above teacher)" in rho
+    assert "r1  rho@10 student - teacher +0.1100" in rho
 
 
-def test_a_rho_interval_below_zero_is_not_called_replicated(tmp_path):
+def test_a_rho_interval_below_zero_is_printed_without_a_call(tmp_path):
     out, _ = _run(tmp_path, _dirs(tmp_path, rho_gap=-0.2))
-    rho = _section((out / "summary.txt").read_text(), "METHOD D7 geometry endpoint")
-    assert "EXCLUDES 0 WITH THE STUDENT BELOW THE TEACHER" in rho
-    assert "REPLICATED (student above" not in rho
-
-
-def test_a_verdict_is_called_on_the_lower_bound_not_the_mean(tmp_path):
-    """gap = rho diff = did - 0.0115 per replicate: mean +0.00025 > 0, lower bound < 0. A
-    rule read off the mean would call both replicated."""
-    out, agg = _run(tmp_path, _dirs(tmp_path, student_fp=0.7885, rho_gap=-0.0115))
-    text = (out / "summary.txt").read_text()
-    assert _row_mean(agg, "gap_nested") > 0 and _row_mean(agg, "rho_diff_at_10") > 0
-    prim = _section(text, "METHOD D5 primary endpoints")
-    assert "GAP: lower bound > 0: no" in prim
-    assert "both required (DiD AND gap lower bounds > 0): NOT REPLICATED" in prim
-    assert "interval excludes 0: NOT REPLICATED" in _section(text, "METHOD D7 geometry endpoint")
+    rho = _section((out / "summary.txt").read_text(), "METHOD D7 headline geometry quantity")
+    v = -0.2 + np.array(list(DID.values()))
+    assert f"rho@10 diff {T_LABEL} {_interval(v)}" in rho
+    for word in VERDICT_WORDS:
+        assert word not in rho, word
 
 
 def _row_mean(agg, metric, config="w4a4"):
@@ -222,7 +218,6 @@ def test_the_planned_number_of_replicates_is_not_provisional(tmp_path):
     out, _ = _run(tmp_path, _dirs(tmp_path, dict(list(DID.items())[:3])))
     text = (out / "summary.txt").read_text()
     assert "PROVISIONAL" not in text
-    assert "both required (DiD AND gap lower bounds > 0): REPLICATED\n" in text
 
 
 def test_fewer_than_the_planned_replicates_is_provisional(tmp_path):
@@ -238,8 +233,8 @@ def test_the_secondary_cell_is_w3a4_and_carries_no_decision_rule(tmp_path):
     assert "REPLICATED" not in sec and "lower bound" not in sec
 
 
-def test_no_verdict_without_the_nested_auroc(tmp_path):
-    """The verdicts are defined on nested AUROC (METHOD D4). A replicate whose
+def test_no_estimate_without_the_nested_auroc(tmp_path):
+    """The headline quantities are defined on nested AUROC (METHOD D4). A replicate whose
     endpoints.csv has no nested row at w3a4 says so, never falls back to swept."""
     dirs = _dirs(tmp_path, nested=("w8a8", "w4a4"))
     out, agg = _run(tmp_path, dirs)
@@ -309,7 +304,8 @@ def test_a_single_run_draws_without_spread(tmp_path):
     assert (out / "fig_rho_k.png").exists()
     text = (out / "summary.txt").read_text()
     assert "REPLICATED" not in text
-    assert "no verdict (fewer than 2 replicates)" in _section(text, "METHOD D7 geometry endpoint")
+    assert "no interval (fewer than 2 replicates)" in _section(
+        text, "METHOD D7 headline geometry quantity")
 
 
 def test_replicate_name():

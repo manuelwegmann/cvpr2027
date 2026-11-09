@@ -535,9 +535,9 @@ choice (2026-10-20).
 | D3 | Cell grid: fp, w8a8, w6a6, w4a4, **w3a4, w3a3** | `AGREED` 2026-10-21 | fix |
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
 | D4 | Probe: standardise + balanced logistic regression, 5×5 CV, nested C primary | `AGREED` keep 2026-10-21 | keep |
-| D5 | Two primary endpoints at W4A4: DiD, and student − teacher quantized AUROC; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21 (both required); **n = 3 replicates** `AGREED` 2026-11-09 | fix |
+| D5 | Two headline quantities at W4A4: DiD, and student − teacher quantized AUROC, reported as estimates with intervals, **no verdict**; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21; verdict ("both required") **dropped** 2026-11-09; **n = 3 replicates** `AGREED` 2026-11-09 | fix |
 | D6 | Random-init floor: 3 untrained nets per replicate (Pillar-0 only) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02 | build into the chain |
-| D7 | Geometry arms: one pre-registered endpoint (ρ@10 at W4A4; Pillar-0, STL-10 descriptive), rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21 | fix |
+| D7 | Geometry arms: one headline quantity (ρ@10 at W4A4, student − teacher), with its interval and **no verdict**, rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21; verdict dropped 2026-11-09 | fix |
 | D8 | Agreement statistics, trimmed | `AGREED` 2026-10-21 | fix |
 
 - **D1.** The archive extracts three schemes:
@@ -579,6 +579,19 @@ choice (2026-10-20).
   - No 1-SE rule.
   - The scaler is an invertible affine map, so it changes only the L2 prior. Measured
     effect < 0.01, no consistent sign.
+- **D5. No verdicts (decided 2026-11-09, the user; supersedes the decision rule below).**
+  The results are reported as numbers, intervals and plots, and the authors comment on
+  them. Nothing is called "replicated" or "not replicated" by a rule fixed in advance.
+  - What stays fixed in advance (PROTOCOL v2): the data, conditions, cells and estimators,
+    and which quantities are the headline ones: DiD and the quantized gap at W4A4 (nested
+    AUROC, mean over admitted conditions), and ρ@10 student − teacher at W4A4 (D7). A
+    reader can see that no quantity or cell was picked after the results were known.
+  - Reported for each headline quantity: the per-replicate values, mean ± s.d.
+    (ddof = 1) and the two-sided 95% t-interval over replicates. Within each replicate:
+    the condition-bootstrap interval and the conditions won. The sign-test and Wilcoxon
+    p-values are no longer computed or printed.
+  - The "both required" conjunction, the lower-bound calls and D7's one-sided reading
+    below are history, kept for the record.
 - **D5. Endpoints (decided 2026-10-21; Pillar-0 — STL-10 reports the same quantities
   descriptively, F2).** Two primary endpoints, both at W4A4, `ptq_best`, nested AUROC,
   averaged over the admitted conditions (A5), per replicate:
@@ -674,6 +687,9 @@ choice (2026-10-20).
     C-grid endpoint pin rate may read nonzero at C = 1e4 (the top of D4's grid). Measured
     as a plateau (1e2-1e4 within 0.003 AUROC), so harmless there; whether to extend the
     grid upward for the unscaled probe is the user's call if real data pins.
+  - **Decided 2026-11-09:** ρ@10 at W4A4 (student − teacher) stays the one headline
+    geometry quantity, reported with its interval and no verdict (see D5). The decision
+    rule below and its one-sided reading (2026-11-04) are superseded.
   - **Decided 2026-10-21:** exactly one geometry endpoint is pre-registered (Pillar-0;
     for STL-10 it is descriptive, F2):
     - ρ@10 at W4A4, i.e. the mean correlation with the teacher-FP coordinates over the
@@ -1003,3 +1019,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-09 | D5 | n = 3 Pillar-0 replicates for now (the user); rule unchanged at df = 2 (t = 4.30); `seeds_report`'s planned number = 3. |
 | 2026-11-09 | E | QAT-initialization arm not run for now (the user); out of PROTOCOL v2; an amendment before any QAT job if it returns. |
 | 2026-11-09 | A9 | No GPU type required (the user): any bf16-capable card with enough memory (training: 48 GB+, no A100 node); one replicate's grid is extracted in one job; `merge_features` refuses grids from different GPUs. |
+| 2026-11-09 | D5, D7 | No verdicts (the user): headline quantities (DiD, gap, ρ@10 at W4A4) reported as estimates with 95% t-intervals and commented; "both required", the lower-bound calls and the ρ@10 rule are dropped; sign/Wilcoxon p-values no longer computed. PROTOCOL v2 fixes what is computed, not what counts as success. |
