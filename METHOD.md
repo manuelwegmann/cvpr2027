@@ -60,9 +60,9 @@ choice (2026-10-20).
 |---|---|---|---|
 | A1 | Backbones: Pillar-0 (CT) and STL-10 ResNet18 + ViT-B/16 | `AGREED` | keep 3 adapters, remove the rest |
 | A2 | Scan universe: **the 5,042 Merlin scans on Hendrix** (not the full set), checked representative of the full set's label balance | `AGREED` 2026-11-09 (the user) | built (scan index, unit C) |
-| A3 | Split sizes (holdout / calib / dev / train) | `OPEN (data talk)` | — |
-| A4 | Training budget (epochs vs steps, LR schedule length) | `OPEN (data talk)` | — |
-| A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold + list `OPEN (data talk)` | keep |
+| A3 | Split sizes: holdout 2,500 / calib 256 / dev 256 / train the rest (2,030; 90/10 train/validation inside it) | `AGREED` 2026-11-09 (Pillar-0) | keep |
+| A4 | Training budget: 20 epochs (Pillar-0) | `AGREED` 2026-11-09 | keep |
+| A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold **50/50** `AGREED` 2026-11-09; list from the split draw | keep |
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
 | A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
 | A8 | STL-10 preprocessing and teachers | `AGREED` keep 2026-10-21 | keep |
@@ -434,11 +434,11 @@ choice (2026-10-20).
 | C1 | Bit grid w, a ∈ [4, 8], 25 cells, a fresh draw per micro-batch | `AGREED` | keep |
 | C1b | Cells drawn **i.i.d. uniform** in training (validation keeps its fixed cycle) | `AGREED` 2026-10-21 | fix |
 | C2 | Loss 1 − cos; Adam with defaults; no weight decay, no grad clipping | `AGREED` keep 2026-10-21 | keep |
-| C2b | LR schedule: cosine to 0 over the epoch cap | `AGREED` keep 2026-10-21; stepping `OPEN (data talk)` | — |
+| C2b | LR schedule: cosine to 0 over the epoch cap, stepped once per epoch | `AGREED` keep 2026-10-21; per-epoch stepping `AGREED` 2026-11-09 | keep |
 | C3 | One definition of a percentile clip: two-sided pX everywhere | `AGREED` 2026-10-21 | fix |
 | C4 | No dropout or stochastic depth is active (asserted) | `AGREED` 2026-10-21 | build (assert) |
-| C5 | Early stopping **on**; checkpoint = centre of the best 3-epoch window | `AGREED` (on); values `OPEN (data talk)` | fix |
-| C6 | BatchNorm: Pillar-0 T\* recalibrated and folded; STL-10 published, frozen | `AGREED` keep 2026-10-21; G1 `AGREED` | keep |
+| C5 | Early stopping **on**; checkpoint = centre of the best 3-epoch window; **patience 5** | `AGREED` (on); window 3 / patience 5 `AGREED` 2026-11-09 (Pillar-0) | fix |
+| C6 | BatchNorm: Pillar-0 T\* recalibrated and folded; STL-10 published, frozen | `AGREED` keep 2026-10-21; G1 `AGREED`; **recalibrated confirmed with the official preprocessing 2026-11-09** | keep |
 | C7 | Teacher-feature cache keyed, including precision | `AGREED` 2026-10-21 | fix |
 | C8 | Seeding: the replicate seed drives split, torch and loader; bit draw unseeded | `AGREED` | keep |
 
@@ -486,6 +486,12 @@ choice (2026-10-20).
     ViT-B/16 and Pillar-0. Only `fit` checks; extract/finetune/fold_bn do not (the adapter
     helper is a separate PORTING item).
 - **C5. Early stopping.**
+  - **Decided 2026-11-09 (the user), Pillar-0:** window 3, **patience 5**. Training stops
+    after 5 epochs with a full window and no new best, so the earliest stop is epoch 8 of
+    20; the archive's 10 could not stop before epoch 13 and would almost never fire.
+    `train.py`'s default is 5, and `examples/pillar0_seeds.sh` passes both values
+    explicitly. The cosine schedule still runs to 0 at epoch 20 (C2b), so a run that stops
+    early never reaches the lowest learning rates (disclosed).
   - *Agreed on* (2026-10-20); the archive's Pillar-0 replicates ran with it *off*
     (`rsqr_eval/train.py:79`, `--early-stopping` is opt-in).
   - Selection: the moving average of validation loss over 3 epochs; the saved checkpoint
@@ -504,6 +510,17 @@ choice (2026-10-20).
     batch 16 sits exactly at the limit (398 validation images = 25 batches for 25 cells);
     larger calib/dev sets (A3) or batch > 16 would be refused.
 - **C6.** Pillar-0 has 8 BatchNorm layers, all in the patch-embedding stem.
+  - **Decided 2026-11-09 (the user): recalibrate-and-fold stays, with the official
+    preprocessing (A7).** This is the revisit asked for below. The choice follows the
+    archive's official-preprocessing pilot, the only recipe run end to end on official
+    inputs: fold job 2511 (recalibrated on 256 calib scans; G0 spread ratio 0.47, centred
+    cosine 0.38 to the released model), a 5-epoch student (job 4490), extraction and
+    analysis (4491-4492). No published-statistics teacher was run or compared, so no
+    teacher was chosen on holdout results. Consequences, stated: T\* is Pillar-0 adjusted
+    to Merlin, not the released model unchanged, and differs slightly per replicate (its
+    calib draw). `fold_bn`'s default is already `recalibrated`; the chain is unchanged.
+    `--bn-stats published` stays in the code, unused (open question 12 is now a tidy-up,
+    not a blocker).
   - T\* re-estimates their statistics on the calib scans and folds them into the convs
     (`rsqr_eval/fold_bn.py`), so training and evaluation see one fixed function.
   - Gates: G0 (fatal if between-scan spread falls below 20% of the pretrained model's),
@@ -791,6 +808,11 @@ the arm gets a protocol amendment, committed before its first job. The code (`fi
 
 ## F. STL-10's role
 
+**Decided 2026-11-09 (the user): STL-10 is left out of PROTOCOL v2 for now.** Pillar-0 is
+the time-critical part. STL-10 gets a protocol amendment (its budget, open question 2, and
+its number of replicates) committed before its first job. The items below stay as the
+agreed design.
+
 | ID | Decision | Status | Code |
 |---|---|---|---|
 | F1 | STL-10 ResNet18 + ViT-B/16: 5 seed replicates, the full analysis set, plus decomposition tracking | `AGREED` 2026-10-21 | keep `decomp`; fix `analyze_cls` (Q3), `probe_rank_cls` (D7) |
@@ -1020,3 +1042,7 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-09 | E | QAT-initialization arm not run for now (the user); out of PROTOCOL v2; an amendment before any QAT job if it returns. |
 | 2026-11-09 | A9 | No GPU type required (the user): any bf16-capable card with enough memory (training: 48 GB+, no A100 node); one replicate's grid is extracted in one job; `merge_features` refuses grids from different GPUs. |
 | 2026-11-09 | D5, D7 | No verdicts (the user): headline quantities (DiD, gap, ρ@10 at W4A4) reported as estimates with 95% t-intervals and commented; "both required", the lower-bound calls and the ρ@10 rule are dropped; sign/Wilcoxon p-values no longer computed. PROTOCOL v2 fixes what is computed, not what counts as success. |
+| 2026-11-09 | C5 | Pillar-0 early stopping: window 3, patience 5 (earliest stop epoch 8 of 20); `train.py` default 5. |
+| 2026-11-09 | F | STL-10 out of PROTOCOL v2 for now (the user); an amendment before its first job. |
+| 2026-11-09 | C6 | Pillar-0 T\* keeps recalibrate-and-fold under the official preprocessing (the user), as in the archive pilot (jobs 2511, 4490-4492). |
+| 2026-11-09 | A3, A4, C2b, A5, A2 | Pillar-0 defaults (the user): holdout 2,500 / calib 256 / dev 256 / train 2,030; 20 epochs, cosine stepped per epoch (same training pool as the pilot, so lr 3e-5 keeps its step count); admission 50/50; Merlin's own split column not used. Coverage guard kept on (its cost, +7% A40 / +19% H100 per Pillar-0 forward, accepted). |

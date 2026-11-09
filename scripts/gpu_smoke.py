@@ -237,6 +237,11 @@ def main(argv=None):
         # another modality's patch embed, get none in FP either).
         loss_q, live_q, peak_q = step(True)
         print(f"[smoke] train    w4a4 step peak {peak_q:.1f} GiB", flush=True)
+        # GPU time of one training step with the input already on the card: the floor under
+        # which more dataloader workers stop helping (the step itself is the bound).
+        t_step = _time(lambda: step(True), args.reps)
+        print(f"[smoke] train    w4a4 step time {t_step:.2f} s (median of {args.reps}, input "
+              f"on the GPU; dataloading excluded)", flush=True)
         _, live_fp, peak_fp = step(False)
         lost = sorted(live_fp - live_q)
         check("train", torch.isfinite(torch.tensor(loss_q)).item() and not lost

@@ -419,9 +419,9 @@ def main():
     ap.add_argument("--replicates", type=int, default=3, choices=range(1, 101),
                     metavar="N")
     ap.add_argument("--min-pos", type=int, default=MIN_POS,
-                    help="admission threshold (METHOD A5; OPEN, data talk)")
+                    help="admission threshold (METHOD A5: 50/50, agreed 2026-11-09)")
     ap.add_argument("--min-neg", type=int, default=MIN_NEG,
-                    help="admission threshold (METHOD A5; OPEN, data talk)")
+                    help="admission threshold (METHOD A5: 50/50, agreed 2026-11-09)")
     ap.add_argument("--labels", default=None, help="override the labels CSV")
     args = ap.parse_args()
 

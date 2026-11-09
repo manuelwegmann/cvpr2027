@@ -74,9 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--val-window", type=int, default=3,
                     help="epochs in the moving average of validation loss; the checkpoint "
                          "is the middle epoch of the best window")
-    ap.add_argument("--patience", type=int, default=10,
-                    help="full windows without a new best before stopping. The earliest "
-                         "stop is epoch val-window + patience; set both with the budget.")
+    ap.add_argument("--patience", type=int, default=5,
+                    help="epochs with a full window but no new best before stopping "
+                         "(METHOD C5: 5, decided 2026-11-09). The earliest stop is epoch "
+                         "val-window + patience, i.e. 8.")
+    ap.add_argument("--workers", type=int, default=4,
+                    help="dataloader worker processes. Throughput only (the batch order is "
+                         "seeded in the main process). Give the job at least workers + 2 "
+                         "CPUs and ~6 GB RAM per worker for Pillar-0 (one 2.49 GB volume "
+                         "being built plus two queued); examples/pillar0_seeds.sh does.")
     ap.add_argument("--ckpt", default=None,
                     help="teacher checkpoint to distil FROM. Without it the PRETRAINED "
                          "backbone is used, which for Pillar-0 is not the teacher the "
@@ -197,6 +203,7 @@ def main():
         # student would be trained under a scope it is never evaluated under.
         exempt=tuple(getattr(backbone, "HIGH_PRECISION_LAYERS", ())),
         exempt_bits=int(getattr(backbone, "HIGH_PRECISION_BITS", 8)),
+        num_workers=args.workers,
         _probe=probe,
     )
     print(f"[train] wrote {args.out}/checkpoint_best.pt")

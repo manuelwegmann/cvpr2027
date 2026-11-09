@@ -230,3 +230,13 @@ def test_the_stl10_chain_refuses_a_student_that_did_not_finish(tmp_path):
                          capture_output=True, text=True, env=env)
     assert out.returncode == 0 and "reusing" in out.stderr
     assert "# stl_train_resnet18_r1" not in out.stderr
+
+
+def test_the_pillar0_chain_sizes_the_train_job_to_its_workers():
+    """The train job gets WORKERS + 2 CPUs and passes the same WORKERS to train.py, so the
+    dataloader never has more processes than the job has CPUs."""
+    text = (REPO / "examples" / "pillar0_seeds.sh").read_text()
+    assert re.search(r'^WORKERS=\$\{WORKERS:-\d+\}', text, re.M)
+    assert "cpus-per-task=$((WORKERS + 2))" in text and "mem=$TRAIN_MEM" in text
+    train = [body for res, body in _submits(text) if "rsqr_eval.train" in body]
+    assert train and all("--workers $WORKERS" in b for b in train)

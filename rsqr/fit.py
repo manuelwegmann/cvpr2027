@@ -547,6 +547,7 @@ def fit(
     seed: int = _SEED,
     exempt: Sequence[str] = (),
     exempt_bits: int = 8,
+    num_workers: int = _NUM_WORKERS,
     _probe=None,
 ) -> nn.Module:
     """Fine-tune a quantization-robust copy of `model`.
@@ -607,6 +608,11 @@ def fit(
                     touch Python's `random`, which drives `BitWidthSampler`: the per-step
                     (w, a) draw stays nondeterministic by design, so a run is reproducible
                     in its data but not in its bit-width sequence.
+        num_workers: dataloader worker processes (teacher-cache pass, training and
+                    validation). Throughput only: the batch order comes from the seeded
+                    sampler in the main process, so results do not depend on it. Raise it
+                    when preprocessing on the CPU is slower than the GPU step (Pillar-0's
+                    official preprocessing costs ~15 s of CPU per scan).
         _probe:     PRIVATE, not part of the public surface; None (the default) changes
                     nothing. A measurement hook for studying training dynamics
                     (`rsqr_eval.decomp.Probe` is the one user). `_probe.setup(ctx)` is
@@ -625,6 +631,8 @@ def fit(
     """
     if accum_steps < 1:
         raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
+    if num_workers < 0:
+        raise ValueError(f"num_workers must be >= 0, got {num_workers}")
     if val_window < 1 or patience < 1:
         raise ValueError(f"val_window and patience must be >= 1, got {val_window}, "
                          f"{patience}")
@@ -687,7 +695,7 @@ def fit(
     # ── cache teacher features once over the whole subset, in order ─────────
     cache_loader = DataLoader(
         _Inputs(dataset, subset_idx), batch_size=batch_size, shuffle=False,
-        num_workers=_NUM_WORKERS, pin_memory=pin, collate_fn=_inputs_collate(collate_fn))
+        num_workers=num_workers, pin_memory=pin, collate_fn=_inputs_collate(collate_fn))
 
     cache_file = Path(teacher_cache_path) if teacher_cache_path else None
     precision = "bf16" if use_amp else "fp32"
@@ -721,11 +729,11 @@ def fit(
     collate = _make_collate(collate_fn)
     train_loader = DataLoader(
         _Aligned(dataset, subset_idx, train_pos), batch_size=batch_size, shuffle=True,
-        num_workers=_NUM_WORKERS, pin_memory=pin, collate_fn=collate,
+        num_workers=num_workers, pin_memory=pin, collate_fn=collate,
         generator=loader_gen)
     val_loader = DataLoader(
         _Aligned(dataset, subset_idx, val_pos), batch_size=batch_size, shuffle=False,
-        num_workers=_NUM_WORKERS, pin_memory=pin, collate_fn=collate)
+        num_workers=num_workers, pin_memory=pin, collate_fn=collate)
 
     print(f"[rsqr] device={device.type} amp={use_amp} bn_frozen={n_bn} "
           f"| n_train={len(train_pos)} n_val={len(val_pos)} "
@@ -768,7 +776,7 @@ def fit(
             "batch_size": batch_size, "accum_steps": accum_steps,
             "n_train": len(train_pos), "n_val": len(val_pos),
             "early_stopping": early_stopping, "val_window": val_window,
-            "patience": patience, "n_bn": n_bn,
+            "patience": patience, "n_bn": n_bn, "num_workers": num_workers,
             "seed": seed, "teacher_cache_key": cache_key,
             "teacher_cache_precision": precision,
             "provenance": provenance(config={

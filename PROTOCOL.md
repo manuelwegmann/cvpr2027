@@ -1,8 +1,8 @@
 # RSQR protocol v2 (pre-registration)
 
-> **DRAFT, 2026-11-09. Not binding yet.** It becomes the pre-registration when every
-> `[DATA TALK]` and `[DECIDE]` blank below is filled in and the file is committed, **before
-> the first experiment job**. The commit's hash and date are the proof of registration.
+> **Complete, 2026-11-09; not binding until committed.** Every value is filled in. It
+> becomes the pre-registration when the file is committed, **before the first experiment
+> job**. The commit's hash and date are the proof of registration.
 > Allowed before that commit, because none of it touches a label together with a feature:
 > GPU smoke tests, `check_data`, `preproc_view`, and drawing the splits and counting labels
 > (`python -m rsqr_eval.splits`), which is how the condition list in §4 is produced.
@@ -40,8 +40,8 @@ fine-tuning for one finding, started from the RSQR copy versus from the teacher 
 not run, decided 2026-11-09). If it is run later, it gets an amendment to this protocol,
 committed before its first job.
 
-**STL-10** (ResNet18, ViT-B/16) is an ablation and support for theory, reported
-descriptively with no verdict [F0, F2].
+**STL-10** (ResNet18, ViT-B/16) is an ablation and support for theory. It is not part of
+this registration (§10).
 
 ## 2. Data
 
@@ -53,23 +53,22 @@ descriptively with no verdict [F0, F2].
   positive/negative balance differs (Fisher exact per condition, Holm-corrected over 30,
   0/30 at 0.05). Neither do the masking rates or the mix of Merlin's own train/val/test
   split (χ² p = 0.16). The per-condition table, with prevalence differences and 95%
-  intervals, goes in the supplement. Merlin's own train/val/test column is `[DATA TALK:
-  used / not used]`.
+  intervals, goes in the supplement. Merlin's own train/val/test column is not used:
+  replicate splits are random.
 - **Replicates [D5, C8].** 3 replicates, seeds 1, 2, 3. Each seed
   draws its own split purely at random over the sorted scan names; no draw is rejected
   [A5]. A replicate's seed also fixes torch's random state and the training-batch order. The
   bit-width draw is deliberately unseeded.
-- **Split sizes [A3].** Per replicate: holdout `[DATA TALK: 2,500 in the archive]`, calib
-  `[DATA TALK: 256]`, dev `[DATA TALK: 256]`, train = the rest. The holdout is used only to
+- **Split sizes [A3].** Per replicate: holdout 2,500, calib 256, dev 256, train = the rest
+  (2,030; inside it a random 90/10 cut into 1,827 training and 203 validation scans for
+  early stopping). The holdout is used only to
   score; calib only to set quantization ranges and BatchNorm statistics; dev only to choose
   the PTQ policy; train only to train. Every split, feature file, head and checkpoint carries
   the split's `split_id`, and a mismatch is fatal [H].
 - **Preprocessing [A7].** Pillar-0's official pipeline (YalaLab rave, pinned commit): 1.5 mm
   spacing, SimpleITK axes with the slice axis flipped, z padded with −1024 HU, rave's 11 HU
   windows scaled to [0, 1], 384³ voxels, no further normalisation. STL-10 [A8]: resize
-  96 → 224, ImageNet normalisation, no crop. The fixed holdout is the 8,000 test images.
-  Each replicate re-draws calib / dev / train from the 5,000 training images (calib
-  `[DATA TALK: 512]`, dev `[DATA TALK: 512]`).
+  96 → 224, ImageNet normalisation, no crop (§10).
 
 ## 3. Labels [A6]
 
@@ -81,13 +80,32 @@ archive, 49.1% of atelectasis `-1` rows contained affirmative findings.
 
 ## 4. Conditions [A5]
 
-A condition is admitted if it has at least `[DATA TALK: 50]` positives **and** at least
-`[DATA TALK: 50]` negatives on **every** replicate's holdout, counted from labels only,
+A condition is admitted if it has at least 50 positives **and** at least
+50 negatives on **every** replicate's holdout, counted from labels only,
 before any feature exists. The admitted list is written once to `conditions.json` and
 every stage reads that file.
 
-`[FILL AFTER THE SPLITS ARE DRAWN: the admitted conditions, with their minimum positive and
-negative counts.]`
+**Admitted: 16 of 30 conditions** (drawn 2026-11-09, `runs/pillar0_seeds/conditions.json`;
+smallest count over the three replicate holdouts, seeds 1-3, 2,500 scans each):
+
+| Condition | min. positives | min. negatives |
+|---|---|---|
+| osteopenia | 52 | 553 |
+| prostatomegaly | 53 | 609 |
+| renal hypodensities | 55 | 694 |
+| splenomegaly | 55 | 1638 |
+| submucosal edema | 60 | 62 |
+| cardiomegaly | 62 | 130 |
+| fracture | 66 | 98 |
+| pancreatic atrophy | 72 | 1623 |
+| gallstones | 74 | 97 |
+| hiatal hernia | 148 | 939 |
+| anasarca | 159 | 1007 |
+| ascites | 180 | 78 |
+| renal cyst | 262 | 724 |
+| pleural effusion | 390 | 263 |
+| surgically absent gallbladder | 400 | 1136 |
+| atelectasis | 441 | 526 |
 
 ## 5. Models
 
@@ -95,10 +113,9 @@ negative counts.]`
 
 The pretrained Pillar-0 image tower (HF `YalaLab/Pillar0-AbdomenCT`, pinned revision),
 with its 8 stem BatchNorm layers folded into the preceding convolutions, so that training and
-evaluation see one fixed function. `[DECIDE, C6 / open question 12: fold statistics
-re-estimated on the replicate's calib scans (the archive's method, still METHOD's current
-choice) or the published statistics. METHOD C6 asked for this to be revisited once A7 was
-decided; A7 is decided (official).]` Gates: G0 (fatal if between-scan spread drops below
+evaluation see one fixed function. The folded statistics are **re-estimated on the
+replicate's 256 calib scans** (population mean and variance per channel), so T\* is
+Pillar-0 adjusted to Merlin and differs slightly between replicates. Gates: G0 (fatal if between-scan spread drops below
 20% of the pretrained model's), G1 (split-half noise; a warning only), G2 (fold exactness;
 fatal). STL-10 teachers are the torchvision ImageNet weights with their published BatchNorm
 statistics, frozen.
@@ -113,14 +130,14 @@ statistics, frozen.
   Validation cycles through all 25 cells in a fixed order.
 - **Optimiser [C2, A10]:** Adam (0.9, 0.999, 1e-8), no weight decay, no gradient
   clipping. lr 3e-5 for Pillar-0 (carried over from the pilot, not re-tuned), batch 1. For
-  STL-10, lr 1e-4, batch 16.
-- **Budget and schedule [A4, C2b]:** `[DATA TALK: the budget (epochs, or optimiser steps)
-  and whether the cosine-to-0 schedule steps per epoch (archive) or per step.]` STL-10:
-  `[DATA TALK, open question 2]`.
-- **Early stopping [C5]:** on. The validation loss is averaged over a moving window of
-  `[DATA TALK: 3]` evaluations, and the saved checkpoint is the middle evaluation of the
-  best window. Training stops after `[DATA TALK: 10]` evaluations without a new best. The
-  checkpoint carries that evaluation's observer ranges.
+  STL-10, see §10.
+- **Budget and schedule [A4, C2b]:** 20 epochs. Learning rate: cosine from 3e-5 to 0
+  over the 20 epochs, stepped once per epoch; a run that stops early never reaches the
+  lowest rates.
+- **Early stopping [C5]:** on. The validation loss is averaged over a moving window of 3
+  epochs, and the saved checkpoint is the middle epoch of the best window. Training stops
+  after 5 epochs without a new best, so the earliest stop is epoch 8. The checkpoint
+  carries that epoch's observer ranges.
 - **Precision [B8]:** training in bf16. The validation loss stays in bf16, because it only
   selects the checkpoint and is never reported.
 - **No stochastic layers [C4]:** training refuses to start if any dropout or
@@ -219,12 +236,9 @@ committed before the arm's first job.
 
 ## 10. STL-10 [F0-F2]
 
-`[DATA TALK: number of replicates; METHOD F1 says 5]` replicates per backbone. The same
-quantities as Pillar-0, in top-1 accuracy of a multinomial D4 probe: DiD and quantized gap at
-W4A4 and w3a4, and ρ@10 student − teacher at W4A4. All are reported as mean ± s.d. over
-replicates, with no verdict, no t-interval rule, no within-replicate interval and no floor.
-PCA-truncated probes report accuracy against k only. Loss-decomposition tracking on
-replicate 1 (`[DATA TALK: or all replicates]`), measured on the 8,000-image holdout.
+Not part of this registration. STL-10 (ResNet18, ViT-B/16) is an ablation and support for
+theory, reported descriptively [F0, F2]. Its runs get an amendment to this protocol (its
+budget, number of replicates and decomposition tracking), committed before its first job.
 
 ## 11. Integrity, environment and hardware [H, A9]
 
@@ -259,7 +273,7 @@ replicate 1 (`[DATA TALK: or all replicates]`), measured on the 8,000-image hold
 - 3 replicates instead of v1's 5 [D5]. The QAT arm, exploratory in v1, is not run [E].
 - Conditions admitted by a pre-registered count rule on every replicate's holdout, not by a
   frozen list [A5].
-- STL-10: 5 replicates, descriptive [F].
+- STL-10 is left to a later amendment [F].
 
 ## 13. Limitations (stated in the paper)
 
@@ -306,5 +320,9 @@ reported as such in the paper.
 |---|---|
 | 2026-11-09 | v2 drafted from METHOD.md (draft 2, as of 2026-11-05) for the runs on Hendrix; blanks left for the data talk and three decisions (C6, E8 rule, A9). |
 | 2026-11-09 | Universe filled in: the 5,042 Hendrix scans (the user); representativeness check; limitations 12-13. |
+| 2026-11-09 | Condition list filled in from the split draw: 16 admitted (§4). |
+| 2026-11-09 | Defaults filled in: splits 2,500/256/256, 20 epochs per-epoch cosine, 50/50, Merlin split column unused. |
+| 2026-11-09 | T\* folds re-estimated BatchNorm statistics (C6). |
+| 2026-11-09 | Early stopping patience 5 (C5); STL-10 left to an amendment (F). |
 | 2026-11-09 | No decision rules (D5, D7): headline quantities with intervals, commented by the authors; §8 rewritten. |
 | 2026-11-09 | 3 replicates (D5); QAT arm not run (E); no GPU type required, one extract job per replicate's grid (A9); limitations renumbered (n = 3 added, QAT-only ones removed). |

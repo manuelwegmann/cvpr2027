@@ -61,7 +61,7 @@ def _train_argv(split, out, *extra):
 
 
 def test_train_hands_the_method_defaults_to_fit(tmp_path, monkeypatch, tb):
-    """C5 (on, window 3, patience 10), C8 (the replicate seed), B6 (the adapter's
+    """C5 (on, window 3, patience 5), C8 (the replicate seed), B6 (the adapter's
     exemptions) and exactly the split's train scans. Seed and exemptions are set away from
     rsqr.fit's own defaults, so a dropped argument cannot pass by coincidence."""
     import rsqr
@@ -79,11 +79,28 @@ def test_train_hands_the_method_defaults_to_fit(tmp_path, monkeypatch, tb):
     monkeypatch.setattr(sys, "argv", argv)
     train.main()
     assert seen["early_stopping"] is True
-    assert (seen["val_window"], seen["patience"], seen["seed"]) == (3, 10, 7)
+    assert (seen["val_window"], seen["patience"], seen["seed"]) == (3, 5, 7)
     assert (seen["w_bits"], seen["a_bits"]) == ((4, 5), (4, 5))
     assert (seen["exempt"], seen["exempt_bits"]) == (("a",), 6)
     ds = seen["ds"]
     assert [tb.sample_name(ds.dataset, i) for i in ds.indices] == list(s["train_names"])
+
+
+def test_train_passes_the_worker_count_to_fit(tmp_path, monkeypatch, tb):
+    """`--workers` reaches rsqr.fit (default 4); fit refuses a negative count before any
+    work. Throughput only, so nothing else may change with it."""
+    import rsqr
+    from rsqr_eval import train
+    split, _ = _tiny_split(tmp_path, tb)
+    for extra, want in (([], 4), (["--workers", "3"], 3)):
+        seen = {}
+        monkeypatch.setattr(rsqr, "fit", lambda model, ds, **kw: seen.update(kw))
+        monkeypatch.setattr(sys, "argv", _train_argv(split, tmp_path / f"s{want}", *extra))
+        train.main()
+        assert seen["num_workers"] == want
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="num_workers"):
+        rsqr.fit(torch.nn.Linear(2, 2), [], num_workers=-1)
 
 
 def _trained_student(tmp_path, tb, monkeypatch):

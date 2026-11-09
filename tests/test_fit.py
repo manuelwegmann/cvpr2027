@@ -627,13 +627,14 @@ def test_a_cuda_run_keys_its_teacher_cache_as_bf16(tmp_path):
 
 
 def test_train_cli_defaults_follow_the_method():
-    """C5 early stopping on with window 3 / patience 10 until the budget sets them; F1 the
-    decomposition on the holdout. (The pass-through to rsqr.fit is the train.py
-    end-to-end test's job.)"""
+    """C5 early stopping on with window 3 / patience 5 (decided 2026-11-09); F1 the
+    decomposition on the holdout; 4 dataloader workers unless asked. (The pass-through to
+    rsqr.fit is the train.py end-to-end test's job.)"""
     from rsqr_eval.train import build_parser
     base = ["--model", "x", "--split", "s.json", "--out", "o", "--seed", "1"]
     args = build_parser().parse_args(base)
-    assert args.early_stopping is True and (args.val_window, args.patience) == (3, 10)
+    assert args.early_stopping is True and (args.val_window, args.patience) == (3, 5)
+    assert args.workers == 4
     assert args.decomp_probe == "holdout"
     assert build_parser().parse_args(base + ["--no-early-stopping"]).early_stopping is False
 

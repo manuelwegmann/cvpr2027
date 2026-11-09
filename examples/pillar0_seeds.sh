@@ -8,8 +8,8 @@
 # replicate re-draws EVERYTHING the seed-0 pilot fixed once -- holdout, calib/dev, train
 # pool, T*'s BatchNorm statistics, the label-free 90/10 split and the batch order -- and
 # keeps the hyperparameters frozen at the pilot's (lr 3e-5, 20 epochs, bs 1, w,a in [4,8]).
-# One deliberate difference: early stopping is now on (METHOD C5; train.py's default, window
-# 3 and patience 10 until the budget is set), where the pilot ran the full budget.
+# One deliberate difference: early stopping is now on (METHOD C5: window 3, patience 5,
+# so the earliest stop is epoch 8 of 20), where the pilot ran the full budget.
 # The per-step bit-width draw is deliberately NOT seeded; see rsqr.fit's `seed` docstring.
 #
 # ── step 0 is yours, and it is deliberately not in here ─────────────────────
@@ -25,8 +25,9 @@
 #
 # ── per replicate, one afterok pair ─────────────────────────────────────────
 #
-#   fold   T* with BatchNorm recalibrated on THIS replicate's calib scans   ~25 min, A100
-#   train  s_rand_lr3e-5 distilled from that T*                            ~30 h,   A40
+#   fold   T* with BatchNorm recalibrated on THIS replicate's calib scans   ~25 min
+#   train  s_rand_lr3e-5 distilled from that T*      ~44 h A40 at 4 workers (pilot 4490);
+#          ~20 h estimated on an H100 at 12 workers (ROADMAP, 2026-11-09)
 #
 # Everything a replicate needs later sits in its own directory, and every later stage
 # refuses inputs from a different one (split_id stamps; see rsqr_eval/splits.py):
@@ -52,11 +53,20 @@ R=$PWD
 D=${D:-$R/runs/pillar0_seeds}
 REPLICATES=${REPLICATES:-"1 2 3"}        # METHOD D5: n = 3 (2026-11-09)
 STUDENT=s_rand_lr3e-5
-# 48 GB. Quantized Pillar-0 training peaks at 42.11 GB, and every Pillar-0 student so far
-# ran on an A40 or L40S: the profile's "large" GPU kind. Overrides, any cluster:
-#   TRAIN_GRES / FOLD_GRES   e.g. gpu:l40s:1     TRAIN_TIME   e.g. 60:00:00
+# 48 GB or more: the folded W4A4 training step peaks at 40.1 GiB (smoke 9875/9876), the
+# profile's "large" GPU kind (A40, L40S or H100 on Hendrix). Overrides, any cluster:
+#   TRAIN_GRES / FOLD_GRES   e.g. gpu:h100:1     TRAIN_TIME   e.g. 60:00:00
+# Dataloader workers (throughput only): the official preprocessing costs ~15 s of CPU per
+# scan, so 4 workers cap training at ~3.7 s/scan whatever the GPU. Each worker needs a CPU
+# and ~6-8 GB RAM (one 2.49 GB volume being built plus two queued); the train job asks for
+# WORKERS + 2 CPUs and max(128, 8 * WORKERS + 64) GB.
+#   WORKERS      default 12 (fits the A40 and H100 nodes; an L40S node has only 8 CPUs and
+#                ~57 GB per GPU, so use WORKERS=6 there)
+#   TRAIN_MEM    e.g. 200G to override the memory rule
 # (r1's fold, job 8454, drew a node whose CUDA driver failed and died on the wall clock;
 # fold_bn now refuses to run without a GPU.)
+WORKERS=${WORKERS:-12}
+TRAIN_MEM=${TRAIN_MEM:-$(( WORKERS * 8 + 64 > 128 ? WORKERS * 8 + 64 : 128 ))G}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
@@ -72,7 +82,8 @@ mkdir -p "$LOGS"
 PY=$R/.venv/bin/python; [ -x "$PY" ] || PY=python3
 SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
 FOLD_RES=$($SLURM_FLAGS fold_bn ${FOLD_GRES:+gres=$FOLD_GRES})
-TRAIN_RES=$($SLURM_FLAGS train ${TRAIN_GRES:+gres=$TRAIN_GRES} ${TRAIN_TIME:+time=$TRAIN_TIME})
+TRAIN_RES=$($SLURM_FLAGS train cpus-per-task=$((WORKERS + 2)) mem=$TRAIN_MEM \
+  ${TRAIN_GRES:+gres=$TRAIN_GRES} ${TRAIN_TIME:+time=$TRAIN_TIME})
 
 [ -f "$D/splits_manifest.json" ] || {
   echo "no $D/splits_manifest.json -- draw the splits first (step 0 in this file's header)"
@@ -120,7 +131,8 @@ for r in $REPLICATES; do
   submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
     "$ALLOC python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
 --split $RD/ptq_split.json --seed $SEED \
---w-bits 4 8 --a-bits 4 8 --epochs 20 --lr 3e-5 --batch-size 1 \
+--w-bits 4 8 --a-bits 4 8 --epochs 20 --lr 3e-5 --batch-size 1 --val-window 3 --patience 5 \
+--workers $WORKERS \
 --teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT" >/dev/null
 done
 
