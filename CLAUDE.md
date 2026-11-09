@@ -71,7 +71,10 @@ ablation and support for theory, reported descriptively (METHOD F0, F2). The fir
 - **A7, Pillar-0 preprocessing: DECIDED 2026-11-05, official (rave), and built (unit F).**
   The official pipeline differs from the archive's reconstruction in windows, channel order,
   axis order and padding (METHOD A7). C6 (`fold_bn --bn-stats published`) is still open.
-- **The data talk: to be held on Gefion.** Agenda below.
+- **The data talk: held on Hendrix.** Gefion is inaccessible; on 2026-11-09 the user and
+  the supervisor decided to run the experiments on Hendrix, from this repo, until further
+  notice. The re-scoped facts and options are in `ROADMAP.md` "On Hendrix", item 3; the
+  agenda below is the older background.
 
 **Code (2026-10-21):** the keep/drop list (`PORTING.md`) was approved group by group with
 the user. The verbatim snapshot (76 archive files, byte-identical, listed with sha256 in
@@ -107,8 +110,8 @@ Snapshot baseline (2026-10-21, Hendrix CPU): **369 passed, 1 skipped, 0 failed**
 364 passed, 1 skipped. The unit procedure (copy the tree as the pre-unit baseline,
 implement, three reviewers, fix, verify) is also in `ROADMAP.md`.
 
-Then PROTOCOL v2, committed **before** the first Gefion job, so that pre-registration is
-provable.
+Then PROTOCOL v2 (`PROTOCOL.md`, drafted 2026-11-09), committed **before** the first
+experiment job, so that pre-registration is provable.
 
 **Data and model layout (agreed 2026-10-21): see `data/README.md`.**
 - Every input lives under `data/`: the Merlin download as is, STL-10, the ImageNet weights,
@@ -159,7 +162,7 @@ provable.
   test 8,000 fixed.
 - Condition threshold and list [A5]: the rule type is agreed (minimum positives and
   negatives on every replicate holdout, label counts only); the archive used 50/50. The QAT
-  conditions are chosen from counts on Gefion, before any features exist [E1].
+  conditions are chosen from counts (on Hendrix since 2026-11-09), before any features exist [E1].
 - Training budget [A4, C2b, C5]:
   - Archive: Pillar-0 student = 20 epochs × 2,030 scans, batch 1, ~40 h on an A40,
     data-loading bound (~2.1 s per scan); the LR schedule steps per epoch.
@@ -176,7 +179,7 @@ provable.
 - Done on Hendrix (unit E, 2026-11-04): `requirements.txt` pins the versions the suite was
   run against (Python 3.12, torch 2.13.0, transformers 5.15.0, timm, numpy 2.4.3, …);
   `bash scripts/setup_env.sh [--python P] [--torch-index URL]` builds `.venv`. The torch
-  wheel index defaults to CUDA 13.0; on Gefion, check that it matches the driver.
+  wheel index defaults to CUDA 13.0; Hendrix A40s run it (smoke jobs 2026-11-05); the H100 node is checked by the smoke rerun.
 - The archive's `env/requirements.lock` is not used (it lacks `timm` and pins CT-CLIP).
 - Pillar-0 is built directly, not via `AutoModel`: its config targets transformers 4.53
   and breaks on 5.x.

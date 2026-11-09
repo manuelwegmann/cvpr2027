@@ -59,14 +59,14 @@ choice (2026-10-20).
 | ID | Decision | Status | Code |
 |---|---|---|---|
 | A1 | Backbones: Pillar-0 (CT) and STL-10 ResNet18 + ViT-B/16 | `AGREED` | keep 3 adapters, remove the rest |
-| A2 | Scan universe on the full Merlin set | `OPEN (data talk)` | fix (build a universe file) |
+| A2 | Scan universe: **the 5,042 Merlin scans on Hendrix** (not the full set), checked representative of the full set's label balance | `AGREED` 2026-11-09 (the user) | built (scan index, unit C) |
 | A3 | Split sizes (holdout / calib / dev / train) | `OPEN (data talk)` | — |
 | A4 | Training budget (epochs vs steps, LR schedule length) | `OPEN (data talk)` | — |
 | A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold + list `OPEN (data talk)` | keep |
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
 | A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
 | A8 | STL-10 preprocessing and teachers | `AGREED` keep 2026-10-21 | keep |
-| A9 | One GPU type for every job | deferred 2026-10-21 (not a requirement for now) | — |
+| A9 | GPU type: **any suitable card**; the models compared within a replicate are extracted in one job | `AGREED` 2026-11-09 (the user) | fix (Slurm profile, merge guard) |
 | A10 | lr 3e-5 carried over from the pilot, not re-tuned | `AGREED` | — |
 
 - **A1.** The STL-10 backbones are where the method has headroom (the archive's W4A4 DiD
@@ -105,6 +105,31 @@ choice (2026-10-20).
   a volume is kept iff its name has a report row and a label row, CT-CLIP's rule; ids are
   normalised identically for the index and the labels. On Hendrix it gives the archive's
   5,042 scans, the same set as CT-CLIP's own code (checked by the unit-C review).
+- **A2. Decided 2026-11-09 (the user):** while Gefion is inaccessible, the universe is the
+  5,042 scans already on Hendrix, not the full ~25.5k set. Storage and compute are stated
+  as a limitation in the paper. The full set needs ~3 TB of storage that is not available,
+  and ~400 A40-hours per student at the archive's 20 epochs. This supersedes A1's "full
+  Merlin set" (2026-10-20). A condition may drop out for lack of labelled scans (A5). The
+  subset's positive/negative balance must not differ significantly from the full set's
+  (the user's requirement).
+  - **Check, run 2026-11-09 (label counts only, no features):** the 5,042 scans against the
+    other 20,233 scans with a label row and a report row (25,275 in all). Per condition: a
+    Fisher exact test on positives vs negatives (−1 excluded), Holm-corrected over all 30
+    conditions at 0.05, and the prevalence difference with a Newcombe 95% interval. Masking
+    rates (−1 share) got the same test.
+  - **Result: no condition differs.** 0/30 differ after Holm correction. One condition
+    passes raw p < 0.05: gallstones, prevalence 0.440 in the subset vs 0.379 in the rest,
+    p = 0.03, Holm 0.90. About 1.5 such conditions are expected by chance in 30 tests. The 30
+    p-values look uniform: Fisher's combined p = 0.68, KS p = 0.18. 0/30 conditions differ
+    in masking rate. Merlin's own split mix is also the same: subset 60/20/19% train/val/test
+    vs rest 60/20/20%, χ² p = 0.16. The largest |difference| is 0.086 (thrombosis, 96
+    labelled scans in the subset). The intervals are wide only where few scans are
+    labelled: up to ±0.12 on rare or heavily masked conditions, and ±0.02-0.03 on the
+    common ones.
+  - **Reading.** No significant difference is not proof of equality. A rare condition's
+    interval would also contain a sizeable difference. The paper reports the per-condition
+    table. 3 report ids appear twice in `reports_final.xlsx` (8 rows, same split); for the
+    universe only presence matters.
 - **A6.** *Built 2026-11-04 (unit B):* `labels.load` stores a blank or non-numeric cell as
   `-1` (masked like any missing label; as NaN it would have passed every probe's `!= -1`
   mask) and refuses any other value outside {-1, 0, 1}. The archive's label CSV holds only
@@ -178,6 +203,23 @@ choice (2026-10-20).
     is expected to be all H100, which makes it moot.
   - Revisit if mixed GPU types turn up. The cheap safeguard is to extract each replicate's
     teacher and student in the same job, as in the archive.
+  - **Decided 2026-11-09 (the user): no GPU type is required.** On Hendrix the cards are
+    mixed: A40, L40S, H100, A100. Every job may run on any card that is bf16-capable
+    (Ampere or newer) and large enough. Student training needs about 40 GiB (the folded
+    W4A4 step peaked at 40.1 GiB, smoke job 9876). So it runs on 48 GB or larger cards,
+    never on a 40 GB A100. Hendrix files the 40 and 80 GB A100s under one gres name, so
+    training leaves out every A100 node.
+  - **The one reason that stays, and how it is met.** Low-bit features differ slightly
+    between GPU architectures, so two models compared against each other must be
+    extracted on the same card. Every endpoint is a within-replicate comparison: teacher
+    against student, or against the floor nets. So the rule is: **all models of one
+    replicate's grid are extracted in one job.** The chains already do this (one extract
+    job per replicate). `merge_features` refuses to merge grids extracted on different
+    GPU types. Across replicates the card may differ. That adds a tiny, real source of
+    variation to the replicate spread, which the across-replicate interval already
+    covers. Each artifact records its GPU (provenance).
+  - Training and BatchNorm recalibration are not bitwise reproducible anyway (the bit
+    draw is unseeded, C8), so their card does not matter beyond memory and bf16.
 
 ---
 
@@ -493,7 +535,7 @@ choice (2026-10-20).
 | D3 | Cell grid: fp, w8a8, w6a6, w4a4, **w3a4, w3a3** | `AGREED` 2026-10-21 | fix |
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
 | D4 | Probe: standardise + balanced logistic regression, 5×5 CV, nested C primary | `AGREED` keep 2026-10-21 | keep |
-| D5 | Two primary endpoints at W4A4: DiD, and student − teacher quantized AUROC; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21 (both required); n replicates `OPEN (data talk)` | fix |
+| D5 | Two primary endpoints at W4A4: DiD, and student − teacher quantized AUROC; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21 (both required); **n = 3 replicates** `AGREED` 2026-11-09 | fix |
 | D6 | Random-init floor: 3 untrained nets per replicate (Pillar-0 only) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02 | build into the chain |
 | D7 | Geometry arms: one pre-registered endpoint (ρ@10 at W4A4; Pillar-0, STL-10 descriptive), rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21 | fix |
 | D8 | Agreement statistics, trimmed | `AGREED` 2026-10-21 | fix |
@@ -566,6 +608,14 @@ choice (2026-10-20).
   is printed as provisional (5 is a placeholder until the data talk fixes n). The
   secondary cell (w3a4) gets the same two endpoints and intervals with no decision rule:
   D3b names the cell but no rule for it.
+
+  **Decided 2026-11-09 (the user): n = 3 Pillar-0 replicates for now** (seeds 1, 2, 3).
+  The decision rule is unchanged, now on df = 2. The 95% t multiplier is 4.30, against
+  2.78 at n = 5, so each interval is about 1.5× wider for the same spread. And the s.d.
+  rests on three values. The rule has less power to call "replicated" than at n = 5;
+  stated in the protocol. `seeds_report` treats 3 as the planned number, so fewer is
+  printed as provisional. Adding replicates later (e.g. on Gefion) changes n after the
+  registration. It is then a deviation, reported as such, with the n = 3 verdict kept.
 
   **Absolute AUROC** is reported for every (model, cell) pair (mean ± s.d. over
   replicates). Caveat, stated with it: masking the `-1` labels leaves an easier population,
@@ -646,15 +696,21 @@ choice (2026-10-20).
 
 ---
 
-## E. QAT-initialization arm (in the paper, so pre-registered)
+## E. QAT-initialization arm (NOT RUN for now: decided 2026-11-09)
+
+**Decided 2026-11-09 (the user): the QAT-initialization arm is not run for now.** It is
+left out of PROTOCOL v2, and no QAT job is launched under it. The items below stay as the
+agreed design. If the arm is taken up again, E1, E3's budget and E5 are decided first, and
+the arm gets a protocol amendment, committed before its first job. The code (`finetune`,
+`fit_head`, `analyze_ft`, `examples/pillar0_finetune_seeds.sh`) stays in the repo, unused.
 
 | ID | Decision | Status | Code |
 |---|---|---|---|
-| E1 | Which conditions get the QAT arm | `OPEN (data talk)`: decided on Gefion from label counts | — |
+| E1 | Which conditions get the QAT arm | not run (2026-11-09); was `OPEN (data talk)`, from label counts | — |
 | E2 | W4A4 only | `AGREED` | keep |
-| E3 | Recipe carried over from v3 | `AGREED` keep 2026-10-21; budget `OPEN (data talk)` | keep |
+| E3 | Recipe carried over from v3 | `AGREED` keep 2026-10-21; budget: not run (2026-11-09) | keep |
 | E4 | Head fitted on the train pool only, scaler folded | `AGREED` keep 2026-10-21 | keep |
-| E5 | Validation set for model selection | `OPEN (data talk)` | — |
+| E5 | Validation set for model selection | not run (2026-11-09) | — |
 | E6 | Holdout scored with the *best step's* observer ranges | `AGREED` 2026-10-21 | fix |
 | E7 | Each arm gets its own best PTQ policy (disclosed) | `AGREED` keep 2026-10-21 | keep |
 | E8 | Endpoint and its reading | `AGREED` keep 2026-10-21 | keep |
@@ -943,3 +999,7 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-04 | B8 | cuDNN TF32 for convolutions (PyTorch's default on Ampere+) kept in every pass, extraction and scoring alike; disclosed in the paper's methods. |
 | 2026-11-05 | A7 | **Official (rave) Pillar-0 preprocessing adopted** for every result from now on (the user); the archive's `pillar0_rave.py` recipe, no (x-0.289)/0.198. Port on Gefion before PROTOCOL v2. |
 | 2026-11-05 | A7, G | Unit F: official preprocessing built into `pillar0.py` (bitwise = the archive's `pillar0_rave`), reconstruction removed, `preproc_view` ported; SimpleITK read errors made retryable. |
+| 2026-11-09 | A2 | Universe = the 5,042 Hendrix scans while Gefion is inaccessible (the user); storage/compute a stated limitation. Representativeness check: 0/30 conditions differ in positive/negative balance from the rest of the full set (Fisher exact, Holm 0.05); masking rates and Merlin's split mix also do not differ. |
+| 2026-11-09 | D5 | n = 3 Pillar-0 replicates for now (the user); rule unchanged at df = 2 (t = 4.30); `seeds_report`'s planned number = 3. |
+| 2026-11-09 | E | QAT-initialization arm not run for now (the user); out of PROTOCOL v2; an amendment before any QAT job if it returns. |
+| 2026-11-09 | A9 | No GPU type required (the user): any bf16-capable card with enough memory (training: 48 GB+, no A100 node); one replicate's grid is extracted in one job; `merge_features` refuses grids from different GPUs. |

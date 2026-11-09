@@ -7,6 +7,7 @@ in a cell labelled "untrained", and a merge that pairs mismatched scan orders pr
 full table of confidently wrong numbers. Neither shows up as a crash.
 """
 
+import json
 import os
 import sys
 
@@ -157,6 +158,28 @@ def test_merge_unions_cells_and_preserves_values(tmp_path):
     assert np.array_equal(out["feat_rand_init__fp"], np.load(b)["feat_rand_init__fp"])
     assert set(out["models"]) == {"teacher", "rand_init"}
     assert len(out["cells"]) == 3
+
+
+def _provenance(directory, gpu):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "extract_provenance.json").write_text(json.dumps({"gpu": gpu}))
+
+
+def test_merge_refuses_grids_extracted_on_different_gpus(tmp_path):
+    """METHOD A9: the cells of one grid are compared with each other, and low-bit features
+    differ across GPU architectures, so a merged grid must come from one GPU type."""
+    names = [f"scan{i}" for i in range(6)]
+    _provenance(tmp_path / "grid", "NVIDIA A40")
+    _provenance(tmp_path / "extra", "NVIDIA H100 PCIe")
+    a = _features(tmp_path / "grid" / "features.npz", [("teacher", "fp")], names, 0)
+    b = _features(tmp_path / "extra" / "features.npz", [("rand_init", "fp")], names, 1)
+    with pytest.raises(SystemExit, match="different GPU types"):
+        merge_features.merge([str(a), str(b)])
+    _provenance(tmp_path / "extra", "NVIDIA A40")              # same type: merges
+    assert len(merge_features.merge([str(a), str(b)])["cells"]) == 2
+    _provenance(tmp_path / "extra", None)                      # a CPU run is a different type
+    with pytest.raises(SystemExit, match="different GPU types"):
+        merge_features.merge([str(a), str(b)])
 
 
 def test_merge_refuses_a_different_scan_order(tmp_path):

@@ -19,14 +19,13 @@
 # hold different holdouts, and `extract` would refuse anyway, because T* and the student
 # carry the split_id they were built under.
 #
-# For the same reason all replicates are pinned to ONE gpu type (the profile's "pinned"
-# kind). Each replicate's
-# DiD is internally consistent whatever card it ran on, but keeping the five comparable
-# costs nothing here: extract needs ~6 GB.
+# Replicates may run on different card types (METHOD A9, 2026-11-09): each replicate's
+# endpoints compare models extracted in its own single job, so they are internally
+# consistent whatever card it ran on; the card is recorded in extract_provenance.json.
 #
 # ── knobs ───────────────────────────────────────────────────────────────────
 #
-#   REPLICATES="2 3 4 5"   which to run; a replicate with no trained student is skipped
+#   REPLICATES="2 3"       which to run; a replicate with no trained student is skipped
 #   CONFIGS=...            default is the METHOD D3 grid
 #   FLOOR=0                leave out the three random-init floor nets (on by default, D6)
 #   ANALYZE=0              extract only, no endpoint job
@@ -39,7 +38,7 @@ cd "$(dirname "$0")/.."
 
 R=$PWD
 D=${D:-$R/runs/pillar0_seeds}
-REPLICATES=${REPLICATES:-"1 2 3 4 5"}
+REPLICATES=${REPLICATES:-"1 2 3"}        # METHOD D5: n = 3 (2026-11-09)
 STUDENT=${STUDENT:-s_rand_lr3e-5}
 CONFIGS=${CONFIGS:-fp,w8a8,w6a6,w4a4,w3a4,w3a3}
 FLOOR=${FLOOR:-1}
@@ -57,7 +56,7 @@ mkdir -p "$LOGS"
 # Python 3 will do when the venv does not exist yet.
 PY=$R/.venv/bin/python; [ -x "$PY" ] || PY=python3
 SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
-# extract: the profile's "pinned" GPU (one card type for every replicate) and 40 h -- a
+# extract: any bf16-capable GPU (the profile's "any" kind, METHOD A9) and 40 h -- a
 # 2500-scan Pillar-0 pass is dataloader-bound at ~1 s a scan, and an extract job was once
 # lost to a 24 h limit.
 X_RES=$($SLURM_FLAGS extract)

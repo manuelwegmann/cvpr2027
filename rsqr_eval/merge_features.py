@@ -16,9 +16,15 @@ silently pair each row with the wrong scan.
 
 Downstream stages read cells out of the npz by key, so a merged file needs no special
 handling anywhere else.
+
+The runs must also have used the same GPU type (METHOD A9): low-bit features differ slightly
+across GPU architectures, and the cells of one grid are compared with each other. Each
+input's GPU is read from the `extract_provenance.json` that `extract` writes beside its
+features.npz; two different recorded GPUs are refused.
 """
 
 import argparse
+import json
 import os
 
 import numpy as np
@@ -31,10 +37,37 @@ SHARED = ("names", "labels", "label_names")
 STAMPS = ("feature_set", "split_id")
 
 
+def extract_gpu(path):
+    """The GPU recorded beside `path` by `extract` ("CPU" for a CPU run), or None when there
+    is no extract_provenance.json to read it from."""
+    prov = os.path.join(os.path.dirname(os.path.abspath(path)), "extract_provenance.json")
+    if not os.path.exists(prov):
+        return None
+    with open(prov) as fh:
+        return json.load(fh).get("gpu") or "CPU"
+
+
+def _check_same_gpu(paths):
+    gpus = {p: extract_gpu(p) for p in paths}
+    recorded = {g for g in gpus.values() if g is not None}
+    if len(recorded) > 1:
+        raise SystemExit(
+            "[merge] these grids were extracted on different GPU types: "
+            + "; ".join(f"{p}: {g}" for p, g in gpus.items())
+            + ". Low-bit features differ slightly across GPU architectures, so cells from "
+              "them are not compared within one grid (METHOD A9). Re-extract the added "
+              "models on the base grid's GPU type.")
+    unknown = [p for p, g in gpus.items() if g is None]
+    if recorded and unknown:
+        print(f"[merge] warning: no extract_provenance.json beside {unknown}; their GPU "
+              f"cannot be checked against {sorted(recorded)}")
+
+
 def merge(paths, allow_overwrite=False):
     from rsqr_eval._analysis import open_features
     files = [(p, open_features(p, expect=None, allow_pickle=True)) for p in paths]
     base_path, base = files[0]
+    _check_same_gpu(paths)
 
     for path, z in files[1:]:
         for k in SHARED:

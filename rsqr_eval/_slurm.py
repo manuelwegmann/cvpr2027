@@ -17,17 +17,18 @@ VENV = os.environ.get("VENV", f"{REPO}/.venv")
 
 # ── what each stage needs, independent of the cluster ─────────────────────────
 #
-# `gpu`: None (CPU only), "any" (any bf16-capable card), "large" (>= 48 GB: quantized
-# Pillar-0 training peaks at 42.11 GB, commit b567769), or "pinned" (one fixed card type:
-# low-bit extraction is not bitwise reproducible across GPU architectures, ~1e-4 on FP
-# features amplified to 0.3 at 2-bit, so every extract that is compared must share one). Memory is host RAM: a 3-D
+# `gpu`: None (CPU only), "any" (any bf16-capable card), or "large" (>= 48 GB: the folded
+# Pillar-0 W4A4 training step peaks at 40.1 GiB, smoke job 9876). No stage is pinned to a
+# card type (METHOD A9, 2026-11-09): low-bit features differ slightly across GPU
+# architectures, so everything compared within a replicate is extracted in ONE job (the
+# chains do), and merge_features refuses grids from different GPUs. Memory is host RAM: a 3-D
 # backbone's dataloader workers each hold a full Pillar-0 volume (2.49 GB), so 6 workers
 # with prefetch need 128G. Times are Hendrix-measured; the four completed Pillar-0 trains
 # took 40:05-40:15, hence 48 h.
 STAGES: Dict[str, Dict[str, str]] = {
     "train":    {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "48:00:00"},
     "finetune": {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "40:00:00"},
-    "extract":  {"gpu": "pinned", "mem": "96G", "cpus-per-task": "6", "time": "40:00:00"},
+    "extract":  {"gpu": "any", "mem": "96G", "cpus-per-task": "6", "time": "40:00:00"},
     # One forward per calib scan plus the gates; the node matters more than the card
     # (fold_bn refuses a CPU fallback).
     "fold_bn":  {"gpu": "any", "mem": "128G", "cpus-per-task": "6", "time": "06:00:00"},
@@ -63,20 +64,26 @@ NO_BF16 = ("hendrixgpu05fl,hendrixgpu06fl,hendrixgpu09fl,hendrixgpu10fl,hendrixg
 # existed -- an intermittent NFS fault. Kept out of every Hendrix GPU job.
 HENDRIX_FLAKY = "hendrixgpu22fl"
 
+# Every A100 node. Hendrix files 40 GB and 80 GB A100s under the one gres type `a100`
+# with no feature tag (jobs 4849/4850 OOMed on a 40 GB card), so a `large` job, which
+# needs ~40 GiB, leaves them all out. With the pre-Ampere nodes and the flaky one also out,
+# `gpu:1` then lands on an A40 (hendrixgpu03fl), an L40S (hendrixgpu23-26fl) or an H100
+# (hendrixgpu16fl), sinfo 2026-11-09. A node added later is not covered: check sinfo.
+HENDRIX_A100 = ("hendrixfut01fl,hendrixfut03fl,hendrixgpu01fl,hendrixgpu02fl,hendrixgpu04fl,"
+                "hendrixgpu07fl,hendrixgpu08fl,hendrixgpu14fl,hendrixgpu15fl,hendrixgpu21fl")
+
 PROFILES: Dict[str, Dict[str, Optional[str]]] = {
     "hendrix": {
         "gres_any": "gpu:1",
-        # A40 (48 GB). NEVER gpu:a100: Hendrix files 40 GB and 80 GB A100s under that one
-        # gres type with no feature tag (jobs 4849/4850 OOMed on a 40 GB card).
-        "gres_large": "gpu:a40:1",
-        "gres_pinned": "gpu:a40:1",              # every archive grid was extracted on A40
-        "exclude_gpu": f"{NO_BF16},{HENDRIX_FLAKY}",
+        "gres_large": "gpu:1",
+        "exclude_gpu": f"{NO_BF16},{HENDRIX_FLAKY}",   # every GPU stage
+        "exclude_large": HENDRIX_A100,                 # added for `large` stages
         "partition": "", "account": "",          # not used on Hendrix
     },
-    # FILL IN on Gefion (the data talk): every card is an H100, so both GPU kinds are
-    # probably the same gres; partition and account are site-specific.
+    # FILL IN on Gefion: every card is an H100, so both GPU kinds are probably the same
+    # gres; partition and account are site-specific.
     "gefion": {
-        "gres_any": None, "gres_large": None, "gres_pinned": None, "exclude_gpu": "",
+        "gres_any": None, "gres_large": None, "exclude_gpu": "",
         "partition": None, "account": None,
     },
 }
@@ -112,8 +119,9 @@ def resources(stage: str, extra: Optional[Dict[str, str]] = None) -> Dict[str, s
             out[k] = prof[k]
     if gpu:
         out["gres"] = prof[f"gres_{gpu}"]
-        if prof.get("exclude_gpu"):
-            out["exclude"] = prof["exclude_gpu"]
+        exclude = ",".join(x for x in (prof.get("exclude_gpu"), prof.get(f"exclude_{gpu}")) if x)
+        if exclude:
+            out["exclude"] = exclude
     out.update(need)
     for k, v in (extra or {}).items():
         if k.startswith("+"):

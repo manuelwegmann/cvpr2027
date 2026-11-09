@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seed replication of Pillar-0 RSQR training: five independent (split, T*, student) triples.
+# Seed replication of Pillar-0 RSQR training: independent (split, T*, student) triples (3, METHOD D5).
 #
 #   bash examples/pillar0_seeds.sh            # print the chain, submit nothing
 #   bash examples/pillar0_seeds.sh --submit   # queue it
@@ -18,7 +18,7 @@
 # before any GPU time is spent -- it lists every replicate's per-condition counts and the
 # conditions admitted over all of them (draws are purely random; none is rejected):
 #
-#   python -m rsqr_eval.splits --n-holdout 2500 --replicates 5 --out runs/pillar0_seeds
+#   python -m rsqr_eval.splits --n-holdout 2500 --replicates 3 --out runs/pillar0_seeds
 #
 # which also writes runs/pillar0_seeds/conditions.json, the admitted condition list every
 # analysis stage reads (METHOD A5; universe = the Merlin scan index under RSQR_DATA).
@@ -50,7 +50,7 @@ cd "$(dirname "$0")/.."
 
 R=$PWD
 D=${D:-$R/runs/pillar0_seeds}
-REPLICATES=${REPLICATES:-"1 2 3 4 5"}
+REPLICATES=${REPLICATES:-"1 2 3"}        # METHOD D5: n = 3 (2026-11-09)
 STUDENT=s_rand_lr3e-5
 # 48 GB. Quantized Pillar-0 training peaks at 42.11 GB, and every Pillar-0 student so far
 # ran on an A40 or L40S: the profile's "large" GPU kind. Overrides, any cluster:

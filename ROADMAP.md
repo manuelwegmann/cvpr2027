@@ -1,7 +1,10 @@
-# Roadmap: moving RSQR to Gefion
+# Roadmap: the RSQR rebuild, run on Hendrix
 
-The living status file: what is done, what is running, and what is left before and after the
-move. It is updated after every unit of work. **Last updated: 2026-11-05: units E and F done, awaiting commit; all Hendrix code work complete; Pillar-0 now on the official preprocessing.**
+The living status file: what is done, what is running, and what is left. It is updated after
+every unit of work. **Last updated: 2026-11-09: Gefion is inaccessible; the user and the
+supervisor decided to run the experiments on Hendrix, from this repo, until further notice
+(section "On Hendrix"). Units E and F committed (`9d32715`). PROTOCOL v2 drafted, waiting
+for the data talk.**
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
@@ -9,10 +12,9 @@ Ground rules:
 - The user does all git and launches all jobs. On Hendrix a job is handed over as a raw
   `sbatch --wrap=...` (mirroring `rsqr_eval/_slurm.py`'s `RESOURCES`, venv activation and
   thread pins incl. `TORCH_DISABLE_NATIVE_JIT=1`), never as `--submit`: the login-node import
-  stalls on NFS. Until `scripts/setup_env.sh` exists the wrap activates the archive venv
-  (`<archive>/.venv`) and sets `PYTHONPATH=<repo>`;
-  `_slurm.py`'s `{REPO}/.venv` does not exist yet. The Gefion
-  convention is decided with the Slurm profile.
+  stalls on NFS. The wrap activates the repo's own `.venv` (built by
+  `scripts/setup_env.sh` on Hendrix 2026-11-09), as `_slurm.py` does; the archive venv
+  with `PYTHONPATH=<repo>` is no longer needed.
 - One unit per commit.
 
 Where the details live:
@@ -30,10 +32,11 @@ Where the details live:
 
 1. Read this file, then `CLAUDE.md`.
 2. **Step 3 is complete.** Step 4: units 1a, 1b and 2 committed (unit 2 = `2098bd8`);
-   units 3a-3d, H, A, B, C and D committed; unit E (environment + publishing prep) and
-   unit F (official Pillar-0 preprocessing, METHOD A7) done 2026-11-05, awaiting commit.
-   **All code work on Hendrix is done.** **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
-   combined reviewer, rigour on the method only). Next: the GPU smoke test and the push (both the user's), then Gefion. Q11's fold_bn parts stay open. Pending
+   units 3a-3d, H, A, B, C, D, E and F committed (E+F = `9d32715`).
+   **All code work is done.** **From here on, follow "How a unit is done from 2026-11-04"** (units A-E, one
+   combined reviewer, rigour on the method only). **Next: "On Hendrix" below** (the
+   experiments run on Hendrix since 2026-11-09): GPU smoke rerun, the data talk, PROTOCOL v2
+   committed, first runs. Q11's fold_bn parts stay open. Pending
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
@@ -42,9 +45,9 @@ Where the details live:
    fresh build passed the fast tests, 157, rave included). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
    a synthetic split in the step-4 QAT-arm unit) and `tests/test_fit.py` CUDA-only test.
-4. **The test command** (on Hendrix, until `scripts/setup_env.sh` exists; bare `python` on
-   Hendrix is Python 3.6 and must not be used):
-   `cd <repo> && PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 <archive>/.venv/bin/python3 -m pytest tests/ -q -p no:cacheprovider -rfEs`
+4. **The test command** (bare `python` on Hendrix is Python 3.6 and must not be used):
+   `cd <repo> && .venv/bin/python -m pytest tests/ -q -p no:cacheprovider -rfEs`
+   (before the repo venv existed: `PYTHONPATH=$PWD PYTHONDONTWRITEBYTECODE=1 <archive>/.venv/bin/python3 -m pytest ...`)
 5. Still yours to decide whenever convenient: see "Undecided, the user's call" below.
 
 ## Done
@@ -151,12 +154,10 @@ Where the details live:
 
 ## In progress
 
-- Nothing is running. **Units E (environment + publishing prep) and F (official Pillar-0
-  preprocessing) are done (2026-11-05) and await commit.** All Hendrix-side work is complete; what is left is the user's GPU smoke
-  test and push, then Gefion (below). The Gefion profile (`_slurm.py` PROFILES["gefion"])
-  stays blank on purpose until filled in on Gefion.
-- Unit 2 is committed (`2098bd8`); the record alignment of 2026-11-02 (METHOD, ROADMAP,
-  PORTING, PORTING_trims, CLAUDE.md) may still be uncommitted: check `git status`.
+- Nothing is running (2026-11-09). Code work is complete and committed (`9d32715`). What
+  is left is "On Hendrix" below: the GPU smoke rerun (the user launches it), the data talk,
+  PROTOCOL v2, then the first runs. The Gefion profile (`_slurm.py` PROFILES["gefion"])
+  stays blank; the Hendrix profile is the one in use.
 
 ## Next, on Hendrix (all before publishing)
 
@@ -270,10 +271,9 @@ CT-CLIP's `merlin_data` also holds two folders that are not volumes (`teacher_ca
   GiB), so the port did not regress. Likely cause: both scripts used the UNFOLDED published
   model, whose 8 stem BatchNorms save fp32 full-resolution inputs for backward; the
   archive's replicates trained the folded T* (`n_bn 0`) on A40s. `gpu_smoke.py` now folds
-  Pillar-0's BatchNorms first (T*'s architecture). **Not rerun on Hendrix (the user moved
-  to Gefion, 2026-11-05).** On Gefion: run `python scripts/gpu_smoke.py --model pillar0`
-  and `--model stl10_vit_b16` once on an H100 (with
-  `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`), and note the train-step peak.
+  Pillar-0's BatchNorms first (T*'s architecture). **Not yet rerun; the fold has never run on a GPU.**
+  Rerun on Hendrix (Gefion inaccessible, 2026-11-09): the commands are under "On Hendrix",
+  item 2.
 - [x] (unit E) Replace the PROTOCOL v1 section references in code, docstrings and `METHOD.md` (e.g.
   "PROTOCOL §6.1") by METHOD item IDs.
 - [x] (unit E) `.gitignore` policy for `.claude/` (a session's `settings.local.json`), `runs/` and
@@ -467,19 +467,102 @@ commit summary handed over.
 - **The record files at publish time** (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`,
   `PROVENANCE.md`, `ROADMAP.md`): keep as is, scrub the Hendrix paths, or move out.
 
-## On Gefion
+## On Hendrix (the experiments; decided 2026-11-09)
 
-- [ ] Data and venv talk with the agent there. It settles every `OPEN (data talk)` item in
-  `METHOD.md`: universe, split sizes, budgets, early-stopping values, condition threshold,
-  QAT conditions and validation size, number of replicates.
-- [ ] `bash scripts/setup_env.sh`; downloads per `data/README.md`; `sha256sum -c`; `check_data`.
-- [x] **Official Pillar-0 preprocessing (METHOD A7): done on Hendrix, unit F, 2026-11-05.**
-  Run `python -m rsqr_eval.preproc_view --split <a ptq_split.json> --n 2 --out <dir>` (CPU)
-  once on Gefion before the first fold: each scan should read ~0.2 s.d. "official" and ~5-6
-  s.d. "official+norm". C6 / open question 12 (`fold_bn --bn-stats published`) still open.
-- [ ] Fill in the Slurm profile.
-- [ ] Write PROTOCOL v2 and **commit it before the first job**.
-- [ ] First runs (the user launches them).
+Gefion is inaccessible. The user and the supervisor decided on 2026-11-09 to run the
+experiments on Hendrix, from this repo, until further notice. This section replaces the
+former "On Gefion" list; if Gefion comes back, its items (downloads per `data/README.md`,
+the `gefion` Slurm profile) return with it. Job hand-over stays as in the ground rules: a
+raw `sbatch --wrap`, launched by the user.
+
+1. [ ] **venv.** `bash scripts/setup_env.sh` (default CUDA 13.0 wheels). Driver check: the
+   2026-11-05 smoke jobs ran `torch 2.13.0+cu130` on Hendrix A40s (hendrixgpu03fl), so the
+   A40 driver takes the cu130 wheel. The H100 node (hendrixgpu16fl) has not run this wheel
+   yet; the smoke jobs below print `nvidia-smi`'s driver version first.
+2. [ ] **GPU smoke rerun** (the user launches it; ~5 min each). From the repo root:
+   ```
+   X=hendrixgpu05fl,hendrixgpu06fl,hendrixgpu09fl,hendrixgpu10fl,hendrixgpu11fl,hendrixgpu12fl,hendrixgpu13fl,hendrixgpu17fl,hendrixgpu18fl,hendrixgpu19fl,hendrixgpu20fl,hendrixgpu22fl
+   W="source $PWD/.venv/bin/activate && cd $PWD && (nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader || true) && OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python -u scripts/gpu_smoke.py"
+   S="--job-name=rsqr_gpu_smoke --output=logs/smoke/rsqr_gpu_smoke-%j.out --error=logs/smoke/rsqr_gpu_smoke-%j.out --mem=128G --cpus-per-task=6 --time=01:00:00 --exclude=$X"
+   sbatch $S --gres=gpu:a40:1  --wrap="$W --model pillar0"        # does the folded T* step fit an A40?
+   sbatch $S --gres=gpu:h100:1 --wrap="$W --model pillar0"        # peak without the 44.4 GiB ceiling + H100 driver
+   sbatch $S --gres=gpu:a40:1  --wrap="$W --model stl10_vit_b16"  # ViT in the new venv
+   ```
+   **Result, job 9876 (H100 PCIe 80 GB, driver 610.57.04, cu130 works): all checks PASS**
+   with the fold: c4, calib (231 ranges, 96 attention), W4A4 eval fp32/bf16 (cosine to FP
+   0.76/0.77), guard negative control, train. **Folded W4A4 train-step peak 40.1 GiB** (FP
+   step 27.0), under the A40's 44.4 GiB. Guard cost +19% per Pillar-0 forward on the H100
+   (0.47 → 0.55 s). The A40 Pillar-0 job (9875) and the A40 ViT job (9877) were still
+   queued on 2026-11-09.
+   What to read: the line `folded 8 BatchNorm layers`, then `train w4a4 step peak`. The
+   archive's folded replicates peaked at 42.11 GB (39.2 GiB) on A40s; an A40 has 44.4 GiB.
+   If the A40 run still OOMs, training goes to the H100 node (4 cards, one node) and the
+   `gres_large` profile value changes; that is a capacity question for the data talk.
+3. [ ] **The data talk, re-scoped to Hendrix.** **Universe decided 2026-11-09 (the user):
+   option A, the 5,042 scans, with storage and compute as a paper limitation. The required
+   check passed: the label balance matches the full set (METHOD A2; 0/30 conditions differ,
+   Fisher + Holm).** **Also decided 2026-11-09: D5 n = 3; the QAT arm (E) is not run;
+   A9 no GPU type required** (METHOD log). Still open: A3, A4/C2b/C5, A5 threshold, Merlin's
+   split column, open question 2 (STL-10 budget; whether STL-10 also drops to 3 replicates).
+   The rest of this item is the background that decision was made on. Settles every `OPEN (data talk)` item in
+   `METHOD.md`: universe (A2), split sizes (A3), budget (A4, C2b stepping, C5 window and
+   patience), condition threshold (A5), replicates (D5), QAT conditions, budget and
+   validation size (E1, E3, E5), STL-10 budget (open question 2). Facts (2026-11-09):
+   - **Data here:** 5,097 Merlin volumes, 597 GB, under the CT-CLIP checkout in home;
+     `check_data` passes (5,042 in the index, 55 without a report or label row). Home has
+     136 GB free of 1 TB. The full set is ~25.5k scans, ~3 TB. No project storage yet:
+     `/maps/projects/ml` (the ML section's project) has per-person folders but none for this
+     user, and no write access; it has to be requested.
+   - **GPUs (sinfo 2026-11-09), partition `gpu`, 2-day job limit:** A40 48 GB: 9 usable
+     cards on one node (hendrixgpu03fl; hendrixgpu22fl's 4 are excluded as flaky). H100:
+     4 cards on one node (hendrixgpu16fl). L40S 48 GB: 16 cards (hendrixgpu23-26), never
+     used by this project. A100s are never requested for `large`/`pinned` (40 and 80 GB
+     cards share one gres name).
+   - **Training cost:** the archive's students took 40:05-40:15 on an A40 for 20 epochs ×
+     2,030 scans (data-loading bound). `rsqr.fit` has **no resume**: one student has to
+     finish inside one 48-hour job.
+   - **Conditions admitted at A5's 50/50 rule** (label counts only; 5 random holdouts,
+     scratch simulation, not the `splits` draw): 5,042 set with a 2,500 holdout: 13-15
+     (osteopenia, prostatomegaly and renal_hypodensities sit at 45-49 positives in the worst
+     draw; the `splits` seeds 1-5 admit the archive's 15, METHOD A5). Full set: 12 at a
+     2,500 holdout, ~19 at 5,000, ~28 at 10,000. Extraction cost grows with the holdout.
+   - **The options:**
+
+     | | A. the 5,042 set (here now) | B. full set, 20 epochs | C. full set, the archive's step count |
+     |---|---|---|---|
+     | Storage | none new | ~3 TB project storage, ~2.4 TB AzCopy download | as B |
+     | Student | ~40 A40-h, fits one job | ~400 A40-h: ~9 chained jobs | ~40 A40-h (~2 passes over ~20k scans) |
+     | 5 students | ~200 A40-h | ~2,000 A40-h on 9 cards | ~200 A40-h |
+     | New code | none | resume (model, Adam, schedule, observers, early-stop window, loader position; C8) | validation every N steps (C2b/C5 in steps) |
+     | lr 3e-5 (A10) | same step count as tuned | 10× the steps it was tuned for (A4) | same step count |
+     | METHOD changes | A1/A2 (not the full set); D7's "out-of-sample" wording; E1 disclosure | A4/C2b/C5 values | A4, C2b, C5 restated in steps |
+
+     Consequences of A to disclose: these are the scans the archive was run on. The lr
+     was chosen on a pilot holdout from them (v1 limitation 8). D7's ρ@10 test becomes a
+     new-replicate test on the same scans, not new data. E1's "label counts only, never a
+     known difference" holds only formally, since the archive's QAT results on these scans
+     are known.
+4. [x] **Data check on Hendrix:** `check_data` passed 2026-11-09 (`data/` = symlinks to
+   the CT-CLIP, qit, archive and torch-cache copies).
+5. [ ] **Official preprocessing check** (METHOD A7): run
+   `python -m rsqr_eval.preproc_view --split <a ptq_split.json> --n 2 --out <dir>` (CPU) in
+   the new venv before the first fold. Each scan should read ~0.2 s.d. "official" and ~5-6
+   s.d. "official+norm". Unit F checked it on Hendrix with the archive's venv.
+6. [x] **Slurm (unit G, 2026-11-09; METHOD A9).** No card type is pinned. `large`
+   (train, finetune, mem_probe) = `gpu:1` without the A100 nodes: an A40, L40S or H100, 29
+   cards instead of 9. `any` (fold_bn, extract) = `gpu:1`. Every GPU stage leaves out the
+   pre-Ampere nodes and hendrixgpu22fl. `merge_features` refuses grids extracted on
+   different GPUs. Replicate defaults are 3 in the Pillar-0 chains, `splits` and
+   `seeds_report`.
+7. [ ] **Decision before PROTOCOL v2 can be committed** (besides the data talk): C6 (T\*
+   by recalibrate-and-fold or by the published statistics). METHOD C6 asked for this to be
+   revisited once A7 was decided, and A7 is decided. Open questions 11 and 12 go with it.
+   (E8 is moot: the QAT arm is not run.) Also still the user's: the coverage guard's cost
+   (+7% A40, +19% H100 per Pillar-0 forward).
+8. [ ] **PROTOCOL v2.** Draft written 2026-11-09 (`PROTOCOL.md`); every value still open is
+   marked `[DATA TALK]` or `[DECIDE]`. Fill them in, then the user **commits it before the
+   first experiment job**. The smoke tests and CPU data checks are not experiment jobs.
+9. [ ] First runs (the user launches them).
 
 ## Log
 
@@ -511,3 +594,6 @@ commit summary handed over.
 | 2026-11-04 | Unit D done: _slurm STAGES + PROFILES (hendrix values; gefion blanks refuse), `python -m rsqr_eval._slurm flags`, extract pinned to one GPU type; Pillar-0 scripts on the profile (job bodies unchanged); stl10_splits; examples/stl10_seeds.sh; fit marks results.json `completed`; 1 combined reviewer, no number-changing bug, 15 + 8 mutants all caught after fixes; 551 passed, 1 skipped |
 | 2026-11-05 | Unit E done (no reviewer, per the slim procedure): pinned `requirements.txt`, `scripts/setup_env.sh`, `pyproject.toml` 0.1.0 shipping `rsqr_eval`, PROTOCOL v1 refs -> METHOD IDs, `.gitignore`, paths and a scan id scrubbed, README and `CLAUDE.md`; 551 passed / 1 skipped in the repo and in a fresh venv. Two suites at once thrash an 8-core node unless each is pinned to 4 threads. Awaiting commit. |
 | 2026-11-05 | Unit F done: official (rave) preprocessing in `pillar0.py`, bitwise equal to the archive's `pillar0_rave` on a real scan; reconstruction removed; `preproc_view` ported (reproduces the archive's BatchNorm-fit numbers); SimpleITK read errors made retryable; rave pinned in the environment; 13/13 planted bugs caught; one reviewer (no bugs; installed-commit test, ITK pins in a chained body, Pillow pin, non-skippable retry test fixed). 556 passed / 1 skipped. Awaiting commit. |
+| 2026-11-09 | Gefion inaccessible: the experiments move to Hendrix (the user and the supervisor). "On Gefion" becomes "On Hendrix"; venv built; smoke rerun commands handed over (A40 + H100 Pillar-0, A40 ViT); data talk re-scoped with Hendrix facts (storage, GPUs, no resume, admission counts, options A/B/C); PROTOCOL v2 drafted with `[DATA TALK]`/`[DECIDE]` blanks. |
+| 2026-11-09 | Universe decided (the user): the 5,042 Hendrix scans; storage/compute a paper limitation. Representativeness check vs the other 20,233 labelled scans passed (0/30 conditions differ in positive/negative balance, Fisher + Holm; masking and Merlin split mix too). Recorded in METHOD A2 and PROTOCOL §2/§13. |
+| 2026-11-09 | H100 smoke (job 9876) all PASS with the fold: train-step peak 40.1 GiB. Decided (the user): D5 n = 3, QAT arm not run, A9 no GPU type (METHOD log, PROTOCOL). Unit G: Slurm profile unpinned (train on any 48 GB+ bf16 card, no A100 node; extract on any), `merge_features` GPU guard + test, replicate defaults 3 (Pillar-0 chains, `splits`, `seeds_report`), tests updated. |

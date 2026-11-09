@@ -36,10 +36,18 @@ def test_every_stage_that_can_submit_has_resources():
 def test_the_hendrix_profile_spells_each_gpu_kind(monkeypatch):
     monkeypatch.setenv("RSQR_CLUSTER", "hendrix")
     train, extract, fold = (_slurm.resources(s) for s in ("train", "extract", "fold_bn"))
-    assert train["gres"] == "gpu:a40:1"            # >= 48 GB; never gpu:a100 here
-    assert extract["gres"] == "gpu:a40:1"          # one card type for every extract
-    assert fold["gres"] == "gpu:1"
-    assert "hendrixgpu05fl" in train["exclude"]    # no bf16 on the pre-Ampere nodes
+    # METHOD A9 (2026-11-09): no card type is pinned; every GPU stage asks for any card
+    assert train["gres"] == extract["gres"] == fold["gres"] == "gpu:1"
+    for r in (train, extract, fold):
+        assert "hendrixgpu05fl" in r["exclude"]    # no bf16 on the pre-Ampere nodes
+        assert "hendrixgpu22fl" in r["exclude"]    # the flaky node
+    # training needs ~40 GiB: every A100 node is out (40 and 80 GB share one gres name),
+    # which leaves the A40, L40S and H100 nodes
+    train_out = set(train["exclude"].split(","))
+    assert set(_slurm.HENDRIX_A100.split(",")) <= train_out
+    assert not {"hendrixgpu03fl", "hendrixgpu16fl", "hendrixgpu23fl", "hendrixgpu24fl",
+                "hendrixgpu25fl", "hendrixgpu26fl"} & train_out
+    assert "hendrixgpu01fl" not in extract["exclude"].split(",")   # extract fits a 40 GB A100
     assert "gres" not in _slurm.resources("analyze")
     assert "exclude" not in _slurm.resources("analyze")
     assert (train["mem"], train["time"]) == ("128G", "48:00:00")
@@ -60,7 +68,7 @@ def test_a_profile_with_blanks_refuses_instead_of_guessing(monkeypatch):
         _slurm.resources("analyze")                # partition/account are blank too
     monkeypatch.setitem(_slurm.PROFILES, "gefion", dict(
         _slurm.PROFILES["gefion"], gres_any="gpu:h100:1", gres_large="gpu:h100:1",
-        gres_pinned="gpu:h100:1", partition="p", account="a"))
+        partition="p", account="a"))
     r = _slurm.resources("extract")
     assert (r["gres"], r["partition"], r["account"]) == ("gpu:h100:1", "p", "a")
     assert "exclude" not in r
@@ -76,7 +84,8 @@ def test_the_flags_cli_needs_only_the_standard_library(monkeypatch):
          "mem=32G"], cwd=REPO, capture_output=True, text=True,
         env=dict(os.environ, PYTHONPATH=str(REPO), RSQR_CLUSTER="hendrix"))
     assert out.returncode == 0, out.stderr
-    assert "--gres=gpu:a40:1" in out.stdout and "--mem=32G" in out.stdout
+    assert "--gres=gpu:1" in out.stdout and "--mem=32G" in out.stdout
+    assert "hendrixgpu21fl" in out.stdout                     # an A100 node, left out
     heavy = [m for m in ("numpy", "torch", "pandas") if re.search(rf"\| {m}$", out.stderr, re.M)]
     assert not heavy, heavy
 
@@ -146,10 +155,10 @@ def _submits(text):
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
-def test_every_extract_job_runs_on_the_pinned_gpu(script):
-    """Compared extracts must share one GPU architecture (low-bit features differ across
-    them): every job running rsqr_eval.extract takes its resources from the profile's
-    `extract` stage, whose GPU kind is `pinned`."""
+def test_every_extract_job_takes_the_extract_stage_resources(script):
+    """Every job running rsqr_eval.extract takes its resources from the profile's `extract`
+    stage. No card type is pinned (METHOD A9): what keeps compared features on one GPU is
+    that each replicate's grid is ONE extract job, and merge_features' GPU check."""
     text = script.read_text()
     pinned = set(re.findall(r'(\w+)=\$\(\$SLURM_FLAGS extract\b', text))
     jobs = [res for res, body in _submits(text) if "rsqr_eval.extract" in body]
@@ -157,7 +166,7 @@ def test_every_extract_job_runs_on_the_pinned_gpu(script):
         assert res.lstrip("$") in pinned, (script.name, res)
     if "rsqr_eval.extract" in text:
         assert jobs, "the parser found no extract job: it would pass vacuously"
-    assert _slurm.STAGES["extract"]["gpu"] == "pinned"
+    assert _slurm.STAGES["extract"]["gpu"] == "any"
 
 
 def test_the_stl10_chain_dry_run_trains_extracts_and_reports(tmp_path):

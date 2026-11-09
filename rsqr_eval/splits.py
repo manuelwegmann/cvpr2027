@@ -36,8 +36,8 @@ silently compared against a cell built under another.
 Draw the replicate base splits (purely at random, METHOD A5) over the Merlin scan index,
 and write the admitted condition list every analysis stage reads:
 
-    python -m rsqr_eval.splits --n-holdout 2500 --replicates 5 --out runs/pillar0_seeds
-    # -> runs/pillar0_seeds/{r1..r5/split.json, splits_manifest.json, conditions.json}
+    python -m rsqr_eval.splits --n-holdout 2500 --replicates 3 --out runs/pillar0_seeds
+    # -> runs/pillar0_seeds/{r1..r3/split.json, splits_manifest.json, conditions.json}
 """
 
 import argparse
@@ -416,7 +416,7 @@ def main():
                          "default: the Merlin scan index under RSQR_DATA")
     ap.add_argument("--out", required=True, help="parent directory for r1..rN")
     ap.add_argument("--n-holdout", type=int, default=2500)
-    ap.add_argument("--replicates", type=int, default=5, choices=range(1, 101),
+    ap.add_argument("--replicates", type=int, default=3, choices=range(1, 101),
                     metavar="N")
     ap.add_argument("--min-pos", type=int, default=MIN_POS,
                     help="admission threshold (METHOD A5; OPEN, data talk)")

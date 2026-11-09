@@ -19,7 +19,7 @@
 #
 # ── knobs ───────────────────────────────────────────────────────────────────
 #
-#   REPLICATES="2 3 4 5"   which to run; a replicate without features.npz is skipped
+#   REPLICATES="2 3"       which to run; a replicate without features.npz is skipped
 #   CONFIGS=all            probe_rank_grid grid; 'all' = every config in the file (D3)
 #   REPORT=0               per-replicate jobs only, no seeds_report job
 #
@@ -32,7 +32,7 @@ cd "$(dirname "$0")/.."
 
 R=$PWD
 D=${D:-$R/runs/pillar0_seeds}
-REPLICATES=${REPLICATES:-"1 2 3 4 5"}
+REPLICATES=${REPLICATES:-"1 2 3"}        # METHOD D5: n = 3 (2026-11-09)
 STUDENT=${STUDENT:-s_rand_lr3e-5}
 CONFIGS=${CONFIGS:-all}
 REPORT=${REPORT:-1}

@@ -1,7 +1,7 @@
 """Cross-seed report: the standard analyses of every replicate, combined into one set.
 
     python -m rsqr_eval.seeds_report \
-        --replicates runs/pillar0_seeds/r{1,2,3,4,5}/grid \
+        --replicates runs/pillar0_seeds/r{1,2,3}/grid \
         --student s_rand_lr3e-5 --out runs/pillar0_seeds/report --label Pillar-0
 
 Reads what the per-replicate stages already wrote (`examples/pillar0_seeds_report.sh` runs
@@ -96,9 +96,9 @@ METRICS = [
 ]
 
 DESCRIPTIVE = "Descriptive (METHOD D7)."
-# The planned number of replicates. A verdict on fewer is printed as provisional. The
-# Gefion n is OPEN (data talk); 5 is the archive's design.
-PLANNED_REPLICATES = 5
+# The planned number of replicates (METHOD D5: n = 3, 2026-11-09; the archive had 5). A
+# verdict on fewer is printed as provisional.
+PLANNED_REPLICATES = 3
 FEATURES = ("features.npz",)
 T_LEVEL = 0.95
 

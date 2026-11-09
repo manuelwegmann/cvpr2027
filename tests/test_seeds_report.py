@@ -172,8 +172,7 @@ def test_both_primary_endpoints_and_their_conjunction(tmp_path):
     assert ("r1  DiD +0.0100   condition-bootstrap 95% CI [+0.0080, +0.0120]   wins 2/2   "
             "sign p=0.5   Wilcoxon p=0.5   (swept C: +0.0110)") in prim
     assert "DiD: lower bound > 0: yes" in prim and "GAP: lower bound > 0: no" not in prim
-    assert ("both required (DiD AND gap lower bounds > 0): REPLICATED  -- PROVISIONAL, "
-            "4 of 5 replicates") in prim
+    assert "both required (DiD AND gap lower bounds > 0): REPLICATED" in prim
 
 
 def test_the_conjunction_fails_when_only_the_did_replicates(tmp_path):
@@ -219,10 +218,17 @@ def _row_mean(agg, metric, config="w4a4"):
 
 
 def test_the_planned_number_of_replicates_is_not_provisional(tmp_path):
-    out, _ = _run(tmp_path, _dirs(tmp_path, dict(DID, r5=0.013)))
+    assert seeds_report.PLANNED_REPLICATES == 3                # METHOD D5, 2026-11-09
+    out, _ = _run(tmp_path, _dirs(tmp_path, dict(list(DID.items())[:3])))
     text = (out / "summary.txt").read_text()
     assert "PROVISIONAL" not in text
     assert "both required (DiD AND gap lower bounds > 0): REPLICATED\n" in text
+
+
+def test_fewer_than_the_planned_replicates_is_provisional(tmp_path):
+    out, _ = _run(tmp_path, _dirs(tmp_path, dict(list(DID.items())[:2])))
+    text = (out / "summary.txt").read_text()
+    assert "-- PROVISIONAL, 2 of 3 replicates" in text
 
 
 def test_the_secondary_cell_is_w3a4_and_carries_no_decision_rule(tmp_path):
