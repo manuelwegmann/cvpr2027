@@ -548,6 +548,8 @@ def fit(
     exempt: Sequence[str] = (),
     exempt_bits: int = 8,
     num_workers: int = _NUM_WORKERS,
+    prefetch_factor: int = 2,
+    pin_memory: bool = True,
     _probe=None,
 ) -> nn.Module:
     """Fine-tune a quantization-robust copy of `model`.
@@ -613,7 +615,17 @@ def fit(
                     sampler in the main process, so results do not depend on it. Raise it
                     when preprocessing on the CPU is slower than the GPU step (Pillar-0's
                     official preprocessing costs ~15 s of CPU per scan).
-        _probe:     PRIVATE, not part of the public surface; None (the default) changes
+        prefetch_factor: finished batches each worker may hold ready (PyTorch's default,
+                    2). Ignored without workers. Throughput and host RAM only. With large
+                    inputs this sets the RAM bill: a Pillar-0 input is 2.49 GB, so 12
+                    workers at 2 keep up to ~60 GB of finished volumes queued (job 408
+                    was killed by the host-RAM limit). 1 halves that.
+        pin_memory: copy each batch into page-locked host memory before the GPU
+                    transfer (CUDA only). Speeds up small, frequent transfers; for one
+                    2.49 GB volume every ~2 s it saves little and costs a second copy of
+                    every queued volume in RAM, so the Pillar-0 runs may turn it off.
+                    Neither knob changes results.
+        _probe:    PRIVATE, not part of the public surface; None (the default) changes
                     nothing. A measurement hook for studying training dynamics
                     (`rsqr_eval.decomp.Probe` is the one user). `_probe.setup(ctx)` is
                     called once after epoch 0, with the teacher cache, the train/val
@@ -633,6 +645,8 @@ def fit(
         raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
     if num_workers < 0:
         raise ValueError(f"num_workers must be >= 0, got {num_workers}")
+    if prefetch_factor < 1:
+        raise ValueError(f"prefetch_factor must be >= 1, got {prefetch_factor}")
     if val_window < 1 or patience < 1:
         raise ValueError(f"val_window and patience must be >= 1, got {val_window}, "
                          f"{patience}")
@@ -647,7 +661,12 @@ def fit(
         else:
             device = torch.device("cpu")
     use_amp = device.type == "cuda"  # bf16 autocast: CUDA only (safe/off elsewhere)
-    pin = device.type == "cuda"
+    pin = bool(pin_memory) and device.type == "cuda"
+    # One set of loader settings for all three loaders; PyTorch refuses prefetch_factor
+    # without worker processes.
+    loader_kw = {"num_workers": num_workers, "pin_memory": pin}
+    if num_workers > 0:
+        loader_kw["prefetch_factor"] = prefetch_factor
     out = Path(output_dir) if output_dir else None
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
@@ -695,7 +714,7 @@ def fit(
     # ── cache teacher features once over the whole subset, in order ─────────
     cache_loader = DataLoader(
         _Inputs(dataset, subset_idx), batch_size=batch_size, shuffle=False,
-        num_workers=num_workers, pin_memory=pin, collate_fn=_inputs_collate(collate_fn))
+        collate_fn=_inputs_collate(collate_fn), **loader_kw)
 
     cache_file = Path(teacher_cache_path) if teacher_cache_path else None
     precision = "bf16" if use_amp else "fp32"
@@ -729,11 +748,10 @@ def fit(
     collate = _make_collate(collate_fn)
     train_loader = DataLoader(
         _Aligned(dataset, subset_idx, train_pos), batch_size=batch_size, shuffle=True,
-        num_workers=num_workers, pin_memory=pin, collate_fn=collate,
-        generator=loader_gen)
+        collate_fn=collate, generator=loader_gen, **loader_kw)
     val_loader = DataLoader(
         _Aligned(dataset, subset_idx, val_pos), batch_size=batch_size, shuffle=False,
-        num_workers=num_workers, pin_memory=pin, collate_fn=collate)
+        collate_fn=collate, **loader_kw)
 
     print(f"[rsqr] device={device.type} amp={use_amp} bn_frozen={n_bn} "
           f"| n_train={len(train_pos)} n_val={len(val_pos)} "
@@ -777,6 +795,7 @@ def fit(
             "n_train": len(train_pos), "n_val": len(val_pos),
             "early_stopping": early_stopping, "val_window": val_window,
             "patience": patience, "n_bn": n_bn, "num_workers": num_workers,
+            "prefetch_factor": prefetch_factor, "pin_memory": pin,
             "seed": seed, "teacher_cache_key": cache_key,
             "teacher_cache_precision": precision,
             "provenance": provenance(config={

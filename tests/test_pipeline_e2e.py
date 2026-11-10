@@ -103,6 +103,24 @@ def test_train_passes_the_worker_count_to_fit(tmp_path, monkeypatch, tb):
         rsqr.fit(torch.nn.Linear(2, 2), [], num_workers=-1)
 
 
+def test_train_passes_the_loader_memory_knobs_to_fit(tmp_path, monkeypatch, tb):
+    """`--prefetch-factor` and `--no-pin-memory` reach rsqr.fit (defaults 2 and pinned:
+    PyTorch's own); fit refuses a prefetch below 1. Host RAM only (job 408)."""
+    import rsqr
+    from rsqr_eval import train
+    split, _ = _tiny_split(tmp_path, tb)
+    for extra, want in (([], (2, True)),
+                        (["--prefetch-factor", "1", "--no-pin-memory"], (1, False))):
+        seen = {}
+        monkeypatch.setattr(rsqr, "fit", lambda model, ds, **kw: seen.update(kw))
+        monkeypatch.setattr(sys, "argv", _train_argv(split, tmp_path / f"p{want[0]}", *extra))
+        train.main()
+        assert (seen["prefetch_factor"], seen["pin_memory"]) == want
+    monkeypatch.undo()
+    with pytest.raises(ValueError, match="prefetch_factor"):
+        rsqr.fit(torch.nn.Linear(2, 2), [], prefetch_factor=0)
+
+
 def _trained_student(tmp_path, tb, monkeypatch):
     from rsqr_eval import train
     split, _ = _tiny_split(tmp_path, tb)

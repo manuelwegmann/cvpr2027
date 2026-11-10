@@ -57,6 +57,29 @@ def test_fit_runs(tmp_path):
     assert out.shape == (4, 8) and torch.isfinite(out).all()
 
 
+@pytest.mark.parametrize("workers", [0, 2])
+def test_loader_memory_knobs_reach_every_loader_and_results(tmp_path, monkeypatch, workers):
+    """prefetch_factor goes to all three loaders (teacher cache, train, val) when there are
+    workers, and is left out without them (PyTorch refuses it there); pin_memory is honoured
+    and recorded as applied (on CPU never pinned)."""
+    import sys
+    fit_mod = sys.modules["rsqr.fit"]
+    seen = []
+    real = fit_mod.DataLoader
+
+    def spy(*a, **kw):
+        seen.append(kw)
+        return real(*a, **kw)
+    monkeypatch.setattr(fit_mod, "DataLoader", spy)
+    _fit(tmp_path, epochs=1, num_workers=workers, prefetch_factor=1, pin_memory=False)
+    assert len(seen) == 3
+    for kw in seen:
+        assert kw["num_workers"] == workers and kw["pin_memory"] is False
+        assert kw.get("prefetch_factor") == (1 if workers else None)
+    r = _results(tmp_path)
+    assert (r["prefetch_factor"], r["pin_memory"]) == (1, False)
+
+
 def test_caller_model_is_left_untouched(tmp_path):
     """RSQR trains a deepcopy; mutating the caller's model would be a silent side effect."""
     model = _model()

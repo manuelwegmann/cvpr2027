@@ -232,6 +232,62 @@ def test_the_stl10_chain_refuses_a_student_that_did_not_finish(tmp_path):
     assert "# stl_train_resnet18_r1" not in out.stderr
 
 
+def test_the_pillar0_l40s_script_runs_a_separate_copy_of_the_replicate(tmp_path):
+    """Dry run in a scratch copy: the replicate's inputs are copied into their own folder
+    (teacher cache excluded) and the source is never written; an L40S train job sized to its
+    workers, with the lean loader, writing only there; extract afterok train, analyze afterok
+    extract; refusals for a finished student and for a staged copy that differs."""
+    for d in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+    src = tmp_path / "runs" / "pillar0_seeds"
+    rs = src / "r1"
+    rs.mkdir(parents=True)
+    for f in ("T_star.pt", "T_star.json", "ptq_split.json", "teacher_cache.pt"):
+        (rs / f).write_text(f)
+    (rs / "split.json").write_text(json.dumps({"seed": 7}))
+    for f in ("conditions.json", "splits_manifest.json"):
+        (src / f).write_text(f)
+    before = {p: p.stat().st_mtime_ns for p in src.rglob("*")}
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="hendrix",
+               SKIP_QUEUE_CHECK="1")
+    run = lambda: subprocess.run(["bash", "examples/pillar0_seed_l40s.sh"], cwd=tmp_path,
+                                 capture_output=True, text=True, env=env)
+    out = run()
+    assert out.returncode == 0, out.stdout + out.stderr
+    d = tmp_path / "runs" / "pillar0_seeds_l40s"
+    rd = d / "r1"
+    for f in ("T_star.pt", "T_star.json", "ptq_split.json", "split.json"):
+        assert (rd / f).read_bytes() == (rs / f).read_bytes()
+    assert not (rd / "teacher_cache.pt").exists()
+    assert (d / "conditions.json").exists() and (d / "splits_manifest.json").exists()
+    assert {p: p.stat().st_mtime_ns for p in src.rglob("*")} == before
+    jobs = {m.group(1): m.group(2)
+            for m in re.finditer(r"# (\S+)[^\n]*\n(sbatch[^\n]*)", out.stderr)}
+    assert set(jobs) == {"seed_train_r1_l40s", "seedx_r1_l40s", "seeda_r1_l40s"}
+    for body in jobs.values():
+        assert "runs/pillar0_seeds/" not in body
+    t = jobs["seed_train_r1_l40s"]
+    assert "--gres=gpu:l40s:1" in t and "--cpus-per-task=8" in t and "--mem=96G" in t
+    assert "--workers\\ 6\\ --prefetch-factor\\ 1\\ --no-pin-memory" in t
+    assert "--seed\\ 7\\ " in t and "pillar0_seeds_l40s/r1/s_rand_lr3e-5" in t
+    assert "--dependency=afterok:PENDING_seed_train_r1_l40s" in jobs["seedx_r1_l40s"]
+    assert f"--gres={_slurm.resources('extract')['gres']}" in jobs["seedx_r1_l40s"]
+    assert "--dependency=afterok:PENDING_seedx_r1_l40s" in jobs["seeda_r1_l40s"]
+    assert "pillar0_seeds_l40s/conditions.json" in jobs["seeda_r1_l40s"]
+    assert run().returncode == 0                      # staging again is a no-op
+    (rd / "ptq_split.json").write_text("other")
+    out = run()
+    assert out.returncode != 0 and "differs" in out.stdout
+    (rd / "ptq_split.json").write_bytes((rs / "ptq_split.json").read_bytes())
+    (rd / "s_rand_lr3e-5").mkdir()
+    (rd / "s_rand_lr3e-5" / "results.json").write_text("{}")
+    out = run()
+    assert out.returncode != 0 and "refusing" in out.stdout
+
+
 def test_the_pillar0_chain_sizes_the_train_job_to_its_workers():
     """The train job gets WORKERS + 2 CPUs and passes the same WORKERS to train.py, so the
     dataloader never has more processes than the job has CPUs."""

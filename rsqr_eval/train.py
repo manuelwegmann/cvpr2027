@@ -83,6 +83,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "seeded in the main process). Give the job at least workers + 2 "
                          "CPUs and ~6 GB RAM per worker for Pillar-0 (one 2.49 GB volume "
                          "being built plus two queued); examples/pillar0_seeds.sh does.")
+    ap.add_argument("--prefetch-factor", type=int, default=2,
+                    help="finished batches each worker may hold ready (PyTorch default 2). "
+                         "Throughput and host RAM only; 1 halves the queued Pillar-0 "
+                         "volumes (2.49 GB each).")
+    ap.add_argument("--no-pin-memory", dest="pin_memory", action="store_false",
+                    help="skip the page-locked copy of each batch before the GPU transfer. "
+                         "Saves one host-RAM copy of every queued volume; results unchanged.")
     ap.add_argument("--ckpt", default=None,
                     help="teacher checkpoint to distil FROM. Without it the PRETRAINED "
                          "backbone is used, which for Pillar-0 is not the teacher the "
@@ -204,6 +211,8 @@ def main():
         exempt=tuple(getattr(backbone, "HIGH_PRECISION_LAYERS", ())),
         exempt_bits=int(getattr(backbone, "HIGH_PRECISION_BITS", 8)),
         num_workers=args.workers,
+        prefetch_factor=args.prefetch_factor,
+        pin_memory=args.pin_memory,
         _probe=probe,
     )
     print(f"[train] wrote {args.out}/checkpoint_best.pt")
