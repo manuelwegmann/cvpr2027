@@ -13,7 +13,7 @@ grid wide enough to bracket the optimum: a diagnostic sweep found 10/120 cells w
 C < 1e-5 and 3/120 wanting C > 1e3, which the original grid clipped.
 """
 
-from typing import List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
@@ -154,6 +154,47 @@ def evaluate_cell(X, y, fold_sets, C_grid: Sequence[float] = C_GRID,
     mean, sd = curve[best_C]
     return {"best_C": best_C, "auc": mean, "auc_sd": sd,
             "curve": {f"{c:g}": v[0] for c, v in curve.items()}}, scores_at[best_C]
+
+
+def val_fit_auc(Xv, yv, Xt, yt, fold_sets, C_grid: Sequence[float] = C_GRID,
+                estimator=pipeline) -> Tuple[Dict, np.ndarray]:
+    """The Pillar-0 probe (METHOD D4, decided 2026-11-11): C chosen on val, fit on val,
+    scored once on test.
+
+    1. **Choose C on val only.** `fold_sets` are stratified folds over the VAL labels
+       (`folds_for(yv, 5, 5, seed)`: 5 folds x 5 repeats, built once per condition by the
+       caller and shared by every cell). For each C, the probe is fit on each training fold
+       and scored on its held-out fold; the score of that C is the MEAN of the per-fold
+       AUROCs over all 25 held-out folds (per-fold AUROC, not one pooled out-of-fold
+       AUROC). C is the grid value with the highest mean; a tie goes to the first value in
+       `C_grid` order. No 1-SE rule.
+    2. **Refit on all of val** with that C.
+    3. **Score test once.** That test AUROC is the estimator. Test labels enter nothing but
+       this last AUROC, so the test set chooses nothing, not even inside a fold.
+
+    `-1` labels are the caller's to mask, on val and on test separately. `estimator` is
+    `pipeline` for the headline probe and `unscaled` for the PCA-truncated probes (D7).
+
+    Returns `(result, test_scores)`: `result` holds `best_C`, `auc` (the test AUROC),
+    `cv_auc` (the val-CV mean AUROC at `best_C`) and `curve` (the val-CV mean per C, keyed
+    `f"{C:g}"`); `test_scores` are the refit probe's decision values on the test rows.
+    """
+    Xv, Xt = np.asarray(Xv), np.asarray(Xt)
+    yv, yt = np.asarray(yv), np.asarray(yt)
+    means = []
+    for C in C_grid:
+        per_fold = [auc(yv[te], estimator(C).fit(Xv[tr], yv[tr]).decision_function(Xv[te]))
+                    for folds in fold_sets for tr, te in folds]
+        if not np.all(np.isfinite(per_fold)):
+            raise ValueError("a held-out val fold holds a single class, so its AUROC is "
+                             "undefined; the condition has too few val positives or "
+                             "negatives for the fold count")
+        means.append(float(np.mean(per_fold)))
+    best = int(np.argmax(means))                  # first maximum: ties go to C_grid order
+    best_C = C_grid[best]
+    scores = estimator(best_C).fit(Xv, yv).decision_function(Xt)
+    return ({"best_C": best_C, "auc": auc(yt, scores), "cv_auc": means[best],
+             "curve": {f"{c:g}": m for c, m in zip(C_grid, means)}}, scores)
 
 
 def nested_accuracy(X, y, fold_sets, inner_folds: int, seed: int) -> Tuple[float, float]:

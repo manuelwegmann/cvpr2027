@@ -5,10 +5,23 @@
 #   bash examples/pillar0_seeds_extract.sh --submit   # queue it
 #
 # One extract job per replicate, covering that replicate's teacher, student AND the three
-# random-init floor nets (METHOD D6, fp only) in a single pass, followed by an afterok
-# analyze job that writes its tables. Per replicate this produces both METHOD D5 endpoints
-# (DiD and quantized gap) at w4a4 (primary) and w3a4 (secondary), nested AUROC for every
-# cell, signal retained above the floor, and endpoints.csv for the cross-replicate report.
+# random-init floor nets (METHOD D6, fp only), followed by an afterok analyze job that writes
+# its tables. The extract job runs two extractions back to back on the same card (METHOD A9):
+#
+#   1. official test -> $RD/grid      (`--feature-set holdout`; calibrates on calib, selects
+#                                      the PTQ policies on dev, extracts)
+#   2. official val  -> $RD/grid_val  (`--feature-set val`), reusing the SAME calibration and
+#                                      selected policies: grid's ptq_split.json,
+#                                      ptq_selected.json and calibration/ are COPIED into
+#                                      grid_val first, and extract runs with --skip-selection.
+#                                      extract then calibrates nothing (every calibration file
+#                                      is present) and searches nothing; the floor nets are
+#                                      rebuilt from (T*, seed), which is deterministic.
+#
+# The probes are fit on val and scored on test (METHOD D4, 2026-11-11), so analyze gets both
+# files. Per replicate this produces both METHOD D5 endpoints (DiD and quantized gap) at w4a4
+# (primary) and w3a4 (secondary), test AUROC for every cell, signal retained above the
+# floor, and endpoints.csv for the cross-replicate report.
 #
 # ── why one job per replicate, and never one job across replicates ──────────
 #
@@ -30,9 +43,12 @@
 #   FLOOR=0                leave out the three random-init floor nets (on by default, D6)
 #   ANALYZE=0              extract only, no endpoint job
 #   EXTRACT_TIME=HH:MM:SS  the extract job's wall time (default: the profile's 40 h, sized
-#                          for a 2,500-scan holdout; the holdout pass grows with A3's size)
+#                          for a 2,500-scan holdout; the job now extracts test AND val, so
+#                          size it for both passes)
 #
-# RESUMABLE: a replicate whose grid/features.npz exists is skipped.
+# RESUMABLE: a replicate is complete, and skipped, only when BOTH grid/features.npz and
+# grid_val/features.npz exist. Otherwise its whole extract job runs again (both passes, one
+# card), reusing whatever calibration grid/ already holds.
 #
 # Raw sbatch --wrap, not --submit: the login-node import stalls on NFS.
 set -euo pipefail
@@ -49,7 +65,9 @@ DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $R && $THREADS"
+# `export`, not a `VAR=x cmd` prefix: the extract body chains two extractions with &&,
+# and a prefix would pin threads for the first one only.
+ACT=". $R/.venv/bin/activate && cd $R && export $THREADS &&"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
@@ -86,8 +104,8 @@ for r in $REPLICATES; do
     echo "# r$r: no trained student yet, skipping" >&2
     continue
   fi
-  if [ -f "$RD/grid/features.npz" ]; then
-    echo "# r$r: reusing $RD/grid/features.npz (no extract job)" >&2
+  if [ -f "$RD/grid/features.npz" ] && [ -f "$RD/grid_val/features.npz" ]; then
+    echo "# r$r: reusing $RD/grid/features.npz and $RD/grid_val/features.npz (no extract job)" >&2
     continue
   fi
   [ -f "$RD/T_star.pt" ] || { echo "missing $RD/T_star.pt"; exit 1; }
@@ -98,12 +116,20 @@ for r in $REPLICATES; do
     CKPTS="$CKPTS --ckpt rand_s$s=random@$RD/T_star.pt#$s"
   done
 
+  # Test, then val in the same job (one card, METHOD A9). The copies (not symlinks) make
+  # grid_val a self-contained record of the calibration and policies its features used.
   J_X=$(submit "seedx_r$r" "" "$X_RES" \
     "python -u -m rsqr_eval.extract --model pillar0 --split $RD/ptq_split.json \
-$CKPTS --configs $CONFIGS --feature-set holdout --out $RD/grid")
+$CKPTS --configs $CONFIGS --feature-set holdout --out $RD/grid \
+&& mkdir -p $RD/grid_val/calibration \
+&& cp $RD/grid/ptq_split.json $RD/grid/ptq_selected.json $RD/grid_val/ \
+&& cp -R $RD/grid/calibration/. $RD/grid_val/calibration/ \
+&& python -u -m rsqr_eval.extract --model pillar0 --split $RD/ptq_split.json \
+$CKPTS --configs $CONFIGS --skip-selection --feature-set val --out $RD/grid_val")
 
   [ "$ANALYZE" = 1 ] && submit "seeda_r$r" "$J_X" "$CPU_RES" \
     "python -u -m rsqr_eval.analyze --features $RD/grid/features.npz \
+--fit-features $RD/grid_val/features.npz \
 --conditions $D/conditions.json --out $RD/grid/report" >/dev/null
 done
 

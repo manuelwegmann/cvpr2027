@@ -30,8 +30,9 @@
 # plus the teacher pass, less with early stopping (earliest stop: epoch 8).
 #
 # Afterwards (afterok): the replicate's extract (profile `extract` resources, any card,
-# teacher + student + 3 floor nets in one job, METHOD A9/D6) and analyze, with the same
-# bodies as examples/pillar0_seeds_extract.sh.
+# teacher + student + 3 floor nets in one job, METHOD A9/D6; test into grid/, then val into
+# grid_val/ with grid's calibration and policies) and analyze (fit on val, scored on test,
+# METHOD D4), with the same bodies as examples/pillar0_seeds_extract.sh.
 #
 # ── knobs ───────────────────────────────────────────────────────────────────
 #   REP=1             the replicate
@@ -106,7 +107,9 @@ for f in T_star.pt T_star.json split.json ptq_split.json; do stage "$RS/$f" "$RD
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $R && $THREADS"
+# `export`, not a `VAR=x cmd` prefix: the extract body chains two extractions with &&,
+# and a prefix would pin threads for the first one only.
+ACT=". $R/.venv/bin/activate && cd $R && export $THREADS &&"
 ALLOC="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
@@ -154,11 +157,17 @@ fi
 
 J_X=$(submit "seedx_r${REP}_l40s" "$J_T" "$X_RES" \
   "python -u -m rsqr_eval.extract --model pillar0 --split $RD/ptq_split.json \
-$CKPTS --configs $CONFIGS --feature-set holdout --out $RD/grid")
+$CKPTS --configs $CONFIGS --feature-set holdout --out $RD/grid \
+&& mkdir -p $RD/grid_val/calibration \
+&& cp $RD/grid/ptq_split.json $RD/grid/ptq_selected.json $RD/grid_val/ \
+&& cp -R $RD/grid/calibration/. $RD/grid_val/calibration/ \
+&& python -u -m rsqr_eval.extract --model pillar0 --split $RD/ptq_split.json \
+$CKPTS --configs $CONFIGS --skip-selection --feature-set val --out $RD/grid_val")
 
 if [ "$ANALYZE" = 1 ]; then
   submit "seeda_r${REP}_l40s" "$J_X" "$CPU_RES" \
     "python -u -m rsqr_eval.analyze --features $RD/grid/features.npz \
+--fit-features $RD/grid_val/features.npz \
 --conditions $D/conditions.json --out $RD/grid/report" >/dev/null
 fi
 

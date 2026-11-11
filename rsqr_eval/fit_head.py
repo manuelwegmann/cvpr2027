@@ -10,10 +10,10 @@ backbone, and `rsqr_eval.finetune` refuses to start without one. One head per
 fit on FP features is the wrong head for a backbone running at W2A4.
 
 **The floor.** The same head, scored once on the holdout, is the number a finetune has to
-beat to have done anything. It is *not* the AUROC in `probe_results.csv`: that one is 5x5
-cross-validation *inside* the 2500-scan holdout, whereas a finetune trains on the 2030-scan
-train pool and is tested on the holdout. Those are different estimators over different
-data, and comparing them directly is the class of unfair comparison this project was
+beat to have done anything. It is *not* the AUROC in `probe_results.csv`: that one is a
+probe fit on official val (C by 5x5 cross-validation inside val; METHOD D4, 2026-11-11),
+whereas a finetune trains on the train pool and is tested on the holdout. Those are
+different estimators over different data, and comparing them directly is the class of unfair comparison this project was
 rewritten to remove. So `C` is chosen by cross-validation **within the train pool only**,
 the head is fit once on the whole train pool, and the holdout is touched exactly once.
 

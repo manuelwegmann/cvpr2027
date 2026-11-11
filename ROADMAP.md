@@ -3,9 +3,9 @@
 The living status file: what is done, what is running, and what is left. It is updated after
 every unit of work. **Last updated: 2026-11-11: data talk held; Pillar-0 uses Merlin's
 official (patient-disjoint) split (METHOD A2/A3/A5/C5/D4). The split unit is built
-(section "On Gefion", item 7), and so is the scheduler unit (36,540 steps, per-step cosine,
-validation every 3,654). Next: the probe unit (fit on val, score on test), then PROTOCOL
-commit -> launch.** The "On Hendrix" section below is history.
+(section "On Gefion", item 7), and so are the scheduler unit (36,540 steps, per-step cosine,
+validation every 3,654) and the probe unit (fit on val, score on test). Next: `splits
+--official` -> PROTOCOL §4 -> the user commits PROTOCOL v2 -> launch.** The "On Hendrix" section below is history.
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
@@ -41,8 +41,8 @@ Where the details live:
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 628 passed, 1 skipped, 0 failed** (Gefion login node, 2026-11-11, after the
-   scheduler unit; 612 after the split unit). Before: 578 passed, 1 skipped, 0 failed (Gefion login node,
+3. **Current test baseline: 664 passed, 1 skipped, 0 failed** (Gefion login node, 2026-11-11, after the
+   probe unit; 628 after the scheduler unit, 612 after the split unit). Before: 578 passed, 1 skipped, 0 failed (Gefion login node,
    2026-11-10, after the gefion profile, the `/bin/sh` job-prefix fix and the dataloader
    timeout; clean also under `-W error::RuntimeWarning`; the skip is the CUDA-only test, which the Gefion
    smoke job runs). Earlier: 556 after unit F; unit E's 551
@@ -526,11 +526,17 @@ each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_012
      pass-by-pass order, so a round's workers exit before validation), `train
      --max-steps/--val-every`, `examples/pillar0_seeds.sh` MAX_STEPS/VAL_EVERY and
      `--patience 3`; `tests/test_step_schedule.py`. Epoch mode unchanged.
-   - [ ] **Probe unit** (METHOD D4, D7): inner CV on val (folds/repeats), the descriptive
-     estimator replacing swept C, PCA-truncated probes and the ρ@10 basis set; `analyze`,
-     `probe_rank_grid`, `seeds_report` reading a val and a test feature file;
-     `examples/pillar0_seeds_extract.sh` extracting `--feature-set val` beside the holdout.
-     METHOD first.
+   - [x] **Probe unit** (2026-11-11; METHOD D4/D7, the user): C by stratified 5-fold ×
+     5-repeat CV on val, refit on all of val, scored once on test; swept C and the
+     nested-in-holdout estimator dropped (one estimator, `val_fit`); PCA-truncated probes the
+     same per k; teacher-FP basis on test (ρ@10 unchanged). `probing.val_fit_auc`;
+     `analyze` and `probe_rank_grid` take `--fit-features` (val) and refuse a val file of
+     another split, cells, floor nets, labels, GPU type, or sharing a scan with test;
+     `seeds_report` reads `val_fit` only and refuses older outputs (endpoints, signal
+     retained, summary_by_cell, PCA probes); the extract job runs test then val on one card,
+     reusing calibration and policies (`--skip-selection`); STL-10 and QAT code unchanged.
+     **Extract wall time:** two passes over ~10,100 scans; pass `EXTRACT_TIME` (e.g.
+     96:00:00) rather than the profile's 40 h.
    The pre-talk background, kept for the record:
    - A3 holdout. Admitted conditions at 50/50 over seeds 1-3 (the real `splits` draw, run
      2026-11-10 in a scratch dir, labels only): 2,500 -> 13; 3,750 -> 17; 5,000 -> 19;
@@ -544,11 +550,12 @@ each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_012
      another route.
    - The Hendrix runs on the 5,042 set (job 1447, the L40S copy of r1) are superseded by
      A2: cancel or record their status.
-8. [ ] Scheduler and probe units -> fill PROTOCOL `[DECIDE]` blanks -> `python -m
+8. [ ] `python -m
    rsqr_eval.splits --official --replicates 3 --out runs/pillar0_seeds` -> §4 table
    from `conditions.json` -> `preproc_view` on a holdout scan or two -> **the user commits
-   PROTOCOL v2** -> `RSQR_CLUSTER=gefion EPOCHS=.. [N_TRAIN=..] WORKERS=.. TRAIN_TIME=..
-   bash examples/pillar0_seeds.sh --submit`.
+   PROTOCOL v2** -> `RSQR_CLUSTER=gefion WORKERS=.. TRAIN_TIME=.. bash
+   examples/pillar0_seeds.sh --submit` -> `EXTRACT_TIME=.. bash
+   examples/pillar0_seeds_extract.sh --submit` -> `examples/pillar0_seeds_report.sh`.
 9. [ ] **Add-on, outside METHOD/PROTOCOL: backbone comparison** (2026-11-11, the user's
    request): Pillar-0 vs Merlin vs nnFoundation CNN/ViT, pretrained and random init (D6
    rule), fp32 frozen features + D4 nested probes, Merlin's official test split (5,082
@@ -701,3 +708,4 @@ raw `sbatch --wrap`, launched by the user.
 | 2026-11-10 | Dataloader timeout (the user's call, after the fork() warning): `rsqr.fit.LOADER_TIMEOUT` = 600 s on every loader with workers (fit's teacher-cache, train and val loaders; `extract`; `fold_bn`), so a hung worker raises instead of holding a job until `--time` (Gefion has no wall-time limit). Slowest legitimate batch ~1 min (I/O retry backoff ~30 s + preprocessing; first batch at 48 workers 32.5 s). `fit(loader_timeout=)`, `train --loader-timeout` (0 = wait forever); recorded in results.json, not in the config hash; no result changes. Tests: pass-through to all three fit loaders and results.json, a stalled worker fails fit in ~2 s, negative/NaN refused, train/extract/fold_bn carry it; 3 planted bugs all caught. 578 passed, 1 skipped. |
 | 2026-11-11 | **Data talk (the user and the supervisor): Merlin's official split.** METHOD A2/A3/A4/A5/C2b/C5/C8/D4/D5 and PROTOCOL §2/§4/§5.2/§7/§8/§12/§13 updated (scheduler and probe details left `[DECIDE]`). Split unit: `splits --official`, `merlin_index.official_split`, val/early-stop in the split (fingerprinted only when present), `rsqr.fit(val_dataset=)`, `train` on the early-stopping scans (refuses an official split without them), `extract --feature-set val`; `tests/test_official_split.py` (34). 1 combined reviewer: no method bug; the no-val path is identical to the baseline (split ids, cache key, config hash, loss curve, checkpoint bitwise); 22 mutants, 17 caught, the 5 survivors closed with 5 tests, plus 1 for the new refusal. Fixes: train refuses val without early-stop scans; fit docstring on its cache key; help texts. Suite: 612 passed, 1 skipped, 0 failed. |
 | 2026-11-11 | **Scheduler unit** (METHOD A4/C2b/C5, the user): 36,540 optimizer steps (the pilot's 20 × 1,827), cosine stepped per optimizer step, validation every 3,654 steps (10 rounds), window 3 / patience 3 rounds; PROTOCOL §5.2/§12 filled. `rsqr.fit` step mode (`max_steps`, `val_every`, `_PassOrder`, `_train_steps`; one loader per round so its workers exit before validation), `train --max-steps/--val-every`, chain MAX_STEPS/VAL_EVERY/--patience 3; step mode records `epochs` as unset. `tests/test_step_schedule.py` (16), `tests/test_chains.py` updated. 1 combined reviewer: no method bug (LR checked after every step in 5 setups, max error 2e-19); epoch mode identical to the baseline in 5 setups (curves, checkpoint sha, cache key, config hash); 14 mutants, 9 caught, the 5 survivors (incl. per-micro-batch scheduler, missing 1/accum, accum ignored) closed by 5 tests. 628 passed, 1 skipped. |
+| 2026-11-11 | **Probe unit** (METHOD D4/D7, the user): C by 5-fold × 5-repeat CV on val, refit on val, scored once on test; swept and nested-in-holdout estimators dropped; PCA probes the same; basis on test. Implemented by one agent from a written spec (`probing.val_fit_auc`, `analyze`/`probe_rank_grid --fit-features`, `seeds_report` on `val_fit` only, extract chain test + val in one job, L40S chain too); dead helpers removed (`repeat_auc`, `sd_pivot`, `paired_sd_lines`, `nested_configs`). 1 combined reviewer: no method bug; STL-10/QAT outputs hash-identical to the baseline (56 files); 26 mutants, 24 caught, the 2 survivors (L40S chain) closed by a test. Hardening after review: val/test GPU-type check, `val_fit` stamp in the PCA-probe CSVs (refused by `seeds_report` and `--figures-only` when missing). 664 passed, 1 skipped. |

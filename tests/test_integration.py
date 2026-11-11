@@ -1,7 +1,8 @@
 """End-to-end validation of stage 3 on a planted effect.
 
-Builds a synthetic features.npz in exactly the layout `extract.py` writes, with a
-known RSQR-shaped effect: the teacher's signal collapses under "quantization" while the
+Builds a synthetic test features.npz and its val twin in exactly the layout `extract.py`
+writes (the probes are fit on val and scored on test, METHOD D4), with a known RSQR-shaped
+effect: the teacher's signal collapses under "quantization" while the
 student's barely moves. Then runs the real probing code and checks
 the planted difference comes back out with the right sign and roughly the right size.
 
@@ -28,7 +29,7 @@ STRENGTH = {("teacher", "fp"): 1.10, ("teacher", "w4a4"): 0.25,
             ("student", "fp"): 1.00, ("student", "w4a4"): 0.85}
 
 
-def _build_npz(path, n_scans=500, dim=32, n_cond=6, seed=0):
+def _build_npz(path, n_scans=500, dim=32, n_cond=6, seed=0, prefix="scan"):
     rng = np.random.default_rng(seed)
     label_names = [f"cond_{i}" for i in range(n_cond)]
 
@@ -42,7 +43,7 @@ def _build_npz(path, n_scans=500, dim=32, n_cond=6, seed=0):
         labels[observed, c] = y[observed].astype(np.float32)
 
     payload = {
-        "names": np.array([f"scan_{i}" for i in range(n_scans)]),
+        "names": np.array([f"{prefix}_{i}" for i in range(n_scans)]),
         "labels": labels,
         "label_names": np.array(label_names),
         "models": np.array(MODELS),
@@ -70,8 +71,8 @@ def _build_npz(path, n_scans=500, dim=32, n_cond=6, seed=0):
 
 
 def _args(**kw):
-    base = dict(folds=5, inner_folds=3, repeats=2, seed=0, endpoint_config="w4a4",
-                secondary_config="w3a4", nested_configs="all", stats=False, n_jobs=2)
+    base = dict(folds=5, repeats=2, seed=0, endpoint_config="w4a4",
+                secondary_config="w3a4", stats=False, n_jobs=2)
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -79,14 +80,16 @@ def _args(**kw):
 @pytest.fixture(scope="module")
 def probed(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("integration")
-    features = tmp / "features.npz"
+    features, val = tmp / "features.npz", tmp / "features_val.npz"
     conditions = _build_npz(features)
+    assert _build_npz(val, n_scans=400, seed=1, prefix="val") == conditions
     d = np.load(features, allow_pickle=False)
+    dv = np.load(val, allow_pickle=False)
     cells = []
     for entry in (str(x) for x in d["cells"]):
         model, config, scheme, key = entry.split("|")
         cells.append(dict(model=model, config=config, scheme=scheme, key=key))
-    df, store = probe_grid(d, conditions, cells, _args())
+    df, store = probe_grid(d, dv, conditions, cells, _args())
     return df, conditions, store, d
 
 
@@ -141,13 +144,17 @@ def test_endpoint_sign_flips_when_the_roles_are_swapped(probed):
 
 
 def test_folds_are_shared_across_cells_so_comparisons_are_paired(probed):
-    """Every cell must be scored on the same scans, or the pairing is a fiction."""
+    """Every cell must be scored on the same test scans and fit on the same val scans, or
+    the pairing is a fiction."""
     df, conditions, store, _ = probed
     assert df.groupby("condition").size().nunique() == 1
     for cond in conditions:
         y = store[f"__y__|{cond}"]
         lengths = {len(v) for k, v in store.items() if k.startswith(f"{cond}|")}
         assert lengths == {len(y)}, f"{cond}: cells scored on different sample counts"
+        sub = df[df.condition == cond]
+        for col in ("n_pos", "n_neg", "n_pos_val", "n_neg_val"):
+            assert sub[col].nunique() == 1, (cond, col)
 
 
 def test_masked_labels_are_excluded(probed):
@@ -158,4 +165,8 @@ def test_masked_labels_are_excluded(probed):
         assert len(y) < 500, f"{cond}: masked scans leaked into the probe"
         assert 350 < len(y) < 460, f"{cond}: unexpected retained count {len(y)}"
         assert set(np.unique(y)) == {0, 1}, f"{cond}: labels must be binary after masking"
+    # and on the val side the probe is fit on, masked separately
+    df = probed[0]
+    n_val = df.n_pos_val + df.n_neg_val
+    assert (n_val < 400).all() and (n_val > 280).all()
 

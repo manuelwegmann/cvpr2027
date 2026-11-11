@@ -6,9 +6,11 @@ genuinely differ, and this repo's history says that is exactly when a single scr
 branching on everything starts dropping columns from tables without a word (`_analysis.py`
 exists for the same reason). What does NOT differ lives here.
 
-The two findings the whole analysis rests on are enforced by `probe_curve`, which is the one
-place the CT grid chooses either estimator (`probe_rank_cls` has its own accuracy job, on the
-same raw basis with the same unscaled anchor):
+The two findings the whole analysis rests on are enforced by `val_fit_curve`, the one place
+the CT grid chooses either estimator (Pillar-0: fit on official val, scored on official test,
+METHOD D4/D7 2026-11-11), and by `probe_curve`, its cross-validated sibling for a single
+labelled set (`probe_rank_cls` has its own accuracy job, on the same raw basis with the same
+unscaled anchor):
 
   * **projections go through `probing.unscaled`.** `probing.pipeline` standardizes its input,
     which on PCA coordinates whitens them -- a component holding 1e-6 of the leading
@@ -113,6 +115,37 @@ def probe_curve(P, X, y, fold_sets, ks: Sequence[int], cum_var: np.ndarray,
     jobs.append(delayed(_cell)(X, y, fold_sets, probing.unscaled,
                                dict(tag, probe=RAW, k=int(X.shape[1]),
                                     n_dims=int(X.shape[1]), cum_var=np.nan)))
+    return Parallel(n_jobs=n_jobs, prefer="processes")(jobs)
+
+
+def _val_fit_cell(Pv, yv, Pt, yt, fold_sets, estimator, tag: Dict) -> Dict:
+    """One val-fit, test-scored probe (`probing.val_fit_auc`). The joblib payload."""
+    res, _ = probing.val_fit_auc(Pv, yv, Pt, yt, fold_sets, estimator=estimator)
+    curve = res.pop("curve")
+    return dict(**tag, n_pos=int((yt == 1).sum()), n_neg=int((yt == 0).sum()),
+                n_pos_val=int((yv == 1).sum()), n_neg_val=int((yv == 0).sum()),
+                **res, **{f"cv_auc_C{c}": v for c, v in curve.items()})
+
+
+def val_fit_curve(Pv, Xv, yv, Pt, Xt, yt, fold_sets, ks: Sequence[int],
+                  cum_var: np.ndarray, tag: Dict, n_jobs: int) -> List[Dict]:
+    """`probe_curve` for the Pillar-0 probes (METHOD D4/D7, 2026-11-11): one PCA row per k
+    plus the anchor row, each FIT on val and SCORED on test.
+
+    `Pv`/`Pt` are the val and test rows already projected onto the one basis and already
+    masked; `Xv`/`Xt` the same rows unprojected, for the anchor. For every k and for the
+    anchor, C is chosen by the val cross-validation in `fold_sets` (the same folds for
+    every k and every cell), the probe is refit on all of val and scored once on test,
+    always through `probing.unscaled`. `auc` is the test AUROC; `cv_auc` the val-CV mean at
+    the chosen C. `tag` is merged into every row, as in `probe_curve`.
+    """
+    jobs = [delayed(_val_fit_cell)(Pv[:, :k], yv, Pt[:, :k], yt, fold_sets, probing.unscaled,
+                                   dict(tag, probe=PCA, k=int(k), n_dims=int(k),
+                                        cum_var=float(cum_var[k - 1])))
+            for k in ks]
+    jobs.append(delayed(_val_fit_cell)(Xv, yv, Xt, yt, fold_sets, probing.unscaled,
+                                       dict(tag, probe=RAW, k=int(Xt.shape[1]),
+                                            n_dims=int(Xt.shape[1]), cum_var=np.nan)))
     return Parallel(n_jobs=n_jobs, prefer="processes")(jobs)
 
 

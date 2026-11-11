@@ -5,8 +5,10 @@ What would make the report plausible and wrong, and is planted here:
   * the spread must be the SAMPLE s.d. over replicates (ddof=1) -- ddof=0 understates it by
     sqrt(n/(n-1)), 12% at n=5, silently;
   * the intervals must be the t-intervals METHOD fixes, checked against scipy: D5's DiD and
-    quantized gap and D7's rho@10, on the nested estimator only -- and no verdict or p-value
-    may appear (METHOD D5/D7, 2026-11-09: numbers and intervals, commented by the authors);
+    quantized gap and D7's rho@10, on the one Pillar-0 estimator (the probe fit on val and
+    scored on test, "val_fit", METHOD D4 2026-11-11) -- and no verdict or p-value may
+    appear (METHOD D5/D7, 2026-11-09: numbers and intervals, commented by the authors);
+  * outputs of the retired estimators (nested / swept C) must be refused, never averaged in;
   * the same replicate passed twice must be refused, since it halves the spread and reads
     as agreement;
   * a missing replicate must shrink `n`, not be filled or crash;
@@ -32,19 +34,20 @@ STUDENT = "s_rand_lr3e-5"
 DID = {"r1": 0.010, "r2": 0.012, "r3": 0.014, "r4": 0.011}
 DROP = {"fp": 0.0, "w8a8": 0.001, "w4a4": 0.012, "w3a4": 0.030, "w3a3": 0.050}
 FLOORS = ["rand_s0", "rand_s1", "rand_s2"]
-NESTED_CONFIGS = ("w8a8", "w4a4", "w3a4", "w3a3")
+END_CONFIGS = ("w8a8", "w4a4", "w3a4", "w3a3")
 
 
-def _nested_auc(model, c, did, student_fp):
-    """Condition-mean nested AUROC. The student's FP differs from the teacher's, so its
-    DiD (= did) and its quantized gap (= did + student_fp - 0.80) are different numbers."""
+def _auc(model, c, did, student_fp):
+    """Condition-mean test AUROC of the val-fit probe. The student's FP differs from the
+    teacher's, so its DiD (= did) and its quantized gap (= did + student_fp - 0.80) are
+    different numbers."""
     if model == "teacher":
         return 0.80 - DROP[c]
     return student_fp - DROP[c] + (did if c != "fp" else 0.0)
 
 
 def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CONFIGS,
-               student_fp=0.795, rho_gap=0.1, floor_models=FLOORS, nested=NESTED_CONFIGS):
+               student_fp=0.795, rho_gap=0.1, floor_models=FLOORS, ends=END_CONFIGS):
     d = root / rep / "grid"
     (d / "report" / "spectrum").mkdir(parents=True)
     (d / "report" / "probe_rank_grid").mkdir(parents=True)
@@ -58,22 +61,21 @@ def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CON
 
     rows, sig = [], []
     for m in ("teacher", STUDENT):
-        a_fp = _nested_auc(m, "fp", did, student_fp)
+        a_fp = _auc(m, "fp", did, student_fp)
         for c in configs:
-            a = _nested_auc(m, c, did, student_fp)
-            rows.append({"model": m, "config": c, "auc": a + 0.02,
-                         # swept sits above nested by a config-dependent amount, so a
-                         # drop taken from the wrong column is a different number
-                         "auc_primary": a + 0.017 + 0.002 * CONFIGS.index(c),
-                         "auc_nested": a, "auc_sd": 0.002,
+            a = _auc(m, c, did, student_fp)
+            # `auc` is over the figure conditions only and sits above by a config-dependent
+            # amount, so a report reading the wrong column is a different number
+            rows.append({"model": m, "config": c, "auc": a + 0.017 + 0.002 * CONFIGS.index(c),
+                         "auc_primary": a,
                          "drop_from_own_fp": (a_fp - a) if c != "fp" else np.nan,
                          "did": np.nan, "fidelity_cos": 1.0})
             sig.append({"model": m, "config": c,
                         "signal_retained": 100 * (a - floor) / (0.80 - floor),
-                        "estimator": "auc_nested", "floor": floor, "teacher_fp": 0.80})
+                        "estimator": "val_fit", "floor": floor, "teacher_fp": 0.80})
     pd.DataFrame(rows).to_csv(d / "report" / "summary_by_cell.csv", index=False)
     pd.DataFrame(sig).to_csv(d / "report" / "signal_retained.csv", index=False)
-    _endpoints(d, did, student_fp, [c for c in configs if c in nested])
+    _endpoints(d, did, student_fp, [c for c in configs if c in ends])
 
     ss, sp, pg, mg = [], [], [], []
     for m in ("teacher", STUDENT):
@@ -89,7 +91,7 @@ def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CON
                 sp.append({"model": m, "config": c, "scheme": scheme, "k": k,
                            "rho_vs_teacher_fp": rho / k ** 0.1})
                 pg.append({"model": m, "config": c, "k": k, "auc_mean": 0.8,
-                           "ret_mean": 0.9 + did})
+                           "ret_mean": 0.9 + did, "estimator": "val_fit"})
             mg.append({"model": m, "config": c, "median_abs_shift_own_sd": 0.2 + did,
                        "median_sd_ratio_own": 1.0, "n_dims": 10})
     pd.DataFrame(ss).to_csv(d / "report/spectrum/spectrum_summary.csv", index=False)
@@ -100,22 +102,17 @@ def _replicate(root, rep, did, split_id=None, conditions=("a", "b"), configs=CON
     return str(d)
 
 
-def _endpoints(d, did, student_fp, nested):
-    """analyze's endpoints.csv: nested DiD = did and gap = did + student_fp - 0.80 at every
-    quantized cell; the swept values sit 0.001 above, so a report reading the wrong
-    estimator is off by 0.001."""
+def _endpoints(d, did, student_fp, ends, estimator="val_fit"):
+    """analyze's endpoints.csv: DiD = did and gap = did + student_fp - 0.80 at every
+    quantized cell in `ends`, all on the val-fit estimator."""
     rows = []
-    for c in [c for c in CONFIGS if c != "fp"]:
-        for est in ("nested", "swept"):
-            if est == "nested" and c not in nested:
-                continue
-            for ep, v in (("did", did), ("gap", did + student_fp - 0.80)):
-                v += 0.001 if est == "swept" else 0.0
-                rows.append({"student": STUDENT, "config": c,
-                             "role": {"w4a4": "primary", "w3a4": "secondary"}.get(
-                                 c, "descriptive"),
-                             "estimator": est, "endpoint": ep, "mean": v,
-                             "ci_lo": v - 0.002, "ci_hi": v + 0.002, "n": 2, "wins": 2})
+    for c in [c for c in CONFIGS if c != "fp" and c in ends]:
+        for ep, v in (("did", did), ("gap", did + student_fp - 0.80)):
+            rows.append({"student": STUDENT, "config": c,
+                         "role": {"w4a4": "primary", "w3a4": "secondary"}.get(
+                             c, "descriptive"),
+                         "estimator": estimator, "endpoint": ep, "mean": v,
+                         "ci_lo": v - 0.002, "ci_hi": v + 0.002, "n": 2, "wins": 2})
     pd.DataFrame(rows).to_csv(Path(d) / "report" / "endpoints.csv", index=False)
 
 
@@ -133,17 +130,20 @@ def _dirs(tmp_path, reps=DID, **kw):
 def test_mean_and_sample_sd_over_replicates(tmp_path):
     out, agg = _run(tmp_path, _dirs(tmp_path))
     v = np.array(list(DID.values()))
-    row = agg[(agg.metric == "did_nested") & (agg.config == "w4a4")].iloc[0]
+    row = agg[(agg.metric == "did") & (agg.config == "w4a4")].iloc[0]
     assert row["mean"] == pytest.approx(v.mean())
     assert row["sd"] == pytest.approx(v.std(ddof=1))
     assert row["n"] == len(v)
-    gap = agg[(agg.metric == "gap_nested") & (agg.config == "w4a4")].iloc[0]
+    gap = agg[(agg.metric == "gap") & (agg.config == "w4a4")].iloc[0]
     assert gap["mean"] == pytest.approx(v.mean() - 0.005)
-    swept = agg[(agg.metric == "did") & (agg.config == "w4a4")].iloc[0]
-    assert swept["mean"] == pytest.approx(v.mean() + 0.001)
-    drop = agg[(agg.metric == "drop_from_own_fp_nested") & (agg.model == STUDENT)
+    drop = agg[(agg.metric == "drop_from_own_fp") & (agg.model == STUDENT)
                & (agg.config == "w4a4")].iloc[0]
     assert drop["mean"] == pytest.approx(0.012 - v.mean())
+    auc = agg[(agg.metric == "auc_primary") & (agg.model == STUDENT)
+              & (agg.config == "w4a4")].iloc[0]
+    assert auc["mean"] == pytest.approx(0.795 - 0.012 + v.mean())   # not the `auc` column
+    # one estimator: no nested or swept variant of any metric survives
+    assert not [m for m in set(agg.metric) if "nested" in m or "swept" in m]
     # an unfiltered scheme_b row would drag this to ~-4
     rho = agg[(agg.metric == "rho_teacher_at_10") & (agg.model == STUDENT)
               & (agg.config == "w4a4")].iloc[0]
@@ -166,17 +166,17 @@ VERDICT_WORDS = ("REPLICATED", "lower bound", "both required", "EXCLUDES", "verd
 
 def test_both_headline_quantities_with_their_intervals_and_no_verdict(tmp_path):
     """METHOD D5: DiD and gap at w4a4, each with its t-interval. Each replicate's own
-    endpoints.csv row is quoted, swept beside. Nothing in the report is a verdict or a
-    p-value."""
+    endpoints.csv row is quoted. Nothing in the report is a verdict or a p-value, and no
+    other estimator is printed beside it."""
     out, _ = _run(tmp_path, _dirs(tmp_path))
     text = (out / "summary.txt").read_text()
     prim = _section(text, "METHOD D5 headline quantities at w4a4")
     v = np.array(list(DID.values()))
     assert f"DiD {T_LABEL} {_interval(v)}" in prim
     assert f"GAP {T_LABEL} {_interval(v - 0.005)}" in prim
-    assert ("r1  DiD +0.0100   condition-bootstrap 95% CI [+0.0080, +0.0120]   wins 2/2   "
-            "(swept C: +0.0110)") in prim
-    for word in VERDICT_WORDS:
+    assert ("r1  DiD +0.0100   condition-bootstrap 95% CI [+0.0080, +0.0120]   wins 2/2"
+            "\n") in prim
+    for word in VERDICT_WORDS + ("swept", "nested", "NESTED"):
         assert word not in text, word
 
 
@@ -233,14 +233,14 @@ def test_the_secondary_cell_is_w3a4_and_carries_no_decision_rule(tmp_path):
     assert "REPLICATED" not in sec and "lower bound" not in sec
 
 
-def test_no_estimate_without_the_nested_auroc(tmp_path):
-    """The headline quantities are defined on nested AUROC (METHOD D4). A replicate whose
-    endpoints.csv has no nested row at w3a4 says so, never falls back to swept."""
-    dirs = _dirs(tmp_path, nested=("w8a8", "w4a4"))
+def test_no_estimate_without_a_val_fit_row(tmp_path):
+    """The headline quantities are defined on the val-fit test AUROC (METHOD D4). A
+    replicate whose endpoints.csv has no row at w3a4 says so, and nothing fills it."""
+    dirs = _dirs(tmp_path, ends=("w8a8", "w4a4"))
     out, agg = _run(tmp_path, dirs)
     sec = _section((out / "summary.txt").read_text(), "D3b secondary cell w3a4")
-    assert "no nested estimate" in sec and "r1  DiD" not in sec
-    assert set(agg[agg.metric == "did_nested"].config) == {"w8a8", "w4a4"}
+    assert "no estimate in report/endpoints.csv" in sec and "r1  DiD" not in sec
+    assert set(agg[agg.metric == "did"].config) == {"w8a8", "w4a4"}
 
 
 def test_the_t_interval_helper_matches_scipy():
@@ -344,8 +344,8 @@ def test_density_figures_across_replicates(tmp_path):
 
 
 def test_signal_retained_is_each_replicates_own_against_its_floor_nets(tmp_path):
-    """METHOD D6: read from each replicate's signal_retained.csv (nested AUROC, its own floor
-    nets). Fixture floor r_i = 0.65 + 0.01 i, teacher fp 0.80: teacher w4a4 (0.788)
+    """METHOD D6: read from each replicate's signal_retained.csv (val-fit test AUROC, its own
+    floor nets). Fixture floor r_i = 0.65 + 0.01 i, teacher fp 0.80: teacher w4a4 (0.788)
     retains 100 * (0.138 - 0.01 i) / (0.15 - 0.01 i)."""
     out, agg = _run(tmp_path, _dirs(tmp_path))
     sr = agg[agg.metric == "signal_retained"].set_index(["model", "config"])
@@ -360,7 +360,7 @@ def test_signal_retained_is_each_replicates_own_against_its_floor_nets(tmp_path)
     text = (out / "summary.txt").read_text()
     floor = _section(text, "random-init floor (METHOD D6, per replicate)")
     for i, rep in enumerate(DID, start=1):
-        assert (f"{rep}: {0.65 + 0.01 * i:.4f} (auc_nested), floor nets rand_s0, rand_s1, "
+        assert (f"{rep}: {0.65 + 0.01 * i:.4f} (val_fit), floor nets rand_s0, rand_s1, "
                 f"rand_s2") in floor
     assert "PROVISIONAL" not in floor and "chance" not in text
 
@@ -373,18 +373,22 @@ def test_a_replicate_without_floor_nets_is_refused(tmp_path):
         _run(tmp_path, dirs)
 
 
-def test_signal_retained_on_mixed_estimators_is_refused(tmp_path):
+@pytest.mark.parametrize("estimator", ["auc_nested", "auc"])
+def test_signal_retained_on_a_retired_estimator_is_refused(tmp_path, estimator):
+    """(h) The old analyze wrote signal retained on nested AUROC, or on swept AUROC as a
+    fallback; either is another estimator and is refused, by replicate."""
     dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
     f = Path(dirs[1]) / "report" / "signal_retained.csv"
-    pd.read_csv(f).assign(estimator="auc").to_csv(f, index=False)
-    with pytest.raises(SystemExit, match="mixes estimators"):
+    pd.read_csv(f).assign(estimator=estimator).to_csv(f, index=False)
+    with pytest.raises(SystemExit, match=rf"retired estimator: r2: .*\['{estimator}'\]"):
         _run(tmp_path, dirs)
 
 
 def test_captions_and_titles_take_the_condition_count_from_the_replicates(tmp_path):
     out, _ = _run(tmp_path, _dirs(tmp_path, conditions=("a", "b", "c")))
     text = (out / "summary.txt").read_text()
-    assert "Probe AUROC, 3 conditions, NESTED C" in text and "15 primary" not in text
+    assert "Probe AUROC, 3 conditions, fit on val, scored on test" in text
+    assert "15 primary" not in text
 
 
 def test_log_axis_is_still_available(tmp_path):
@@ -403,23 +407,59 @@ def drawn(monkeypatch):
     return seen
 
 
-def test_the_auroc_figure_draws_the_nested_floor_and_annotates_the_endpoint_cells(
+def test_the_auroc_figure_draws_the_floor_and_annotates_the_endpoint_cells(
         tmp_path, drawn):
+    """The AUROC figure and signal retained are on the same (val-fit) estimator, so the
+    floor line is drawn, from the replicates' own floor nets."""
     _run(tmp_path, _dirs(tmp_path))
     floors = 0.65 + 0.01 * np.arange(1, len(DID) + 1)
     assert drawn["fig_auroc.png"]["hline"] == pytest.approx(floors.mean())
     assert drawn["fig_signal_retained.png"]["annotate"] == ("w4a4", "w3a4")
+    assert "official val" in drawn["fig_auroc.png"]["caption"]
+    for f in ("fig_auroc.png", "fig_signal_retained.png", "fig_drop.png"):
+        assert "nested" not in drawn[f]["caption"] and "SWEPT" not in drawn[f]["caption"]
 
 
-def test_signal_retained_on_swept_auroc_is_labelled_and_draws_no_floor_line(tmp_path, drawn):
+@pytest.mark.parametrize("estimators", [("nested", "swept"), ("nested",), ("swept",)])
+def test_endpoints_of_a_retired_estimator_are_refused(tmp_path, estimators):
+    """(h) A replicate analysed by the old analyze (nested and swept C, cross-validated
+    inside the holdout) is refused with its name, not averaged in or silently dropped."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02, "r3": 0.03})
+    frames = []
+    for est in estimators:
+        _endpoints(dirs[2], 0.03, 0.795, END_CONFIGS, estimator=est)
+        frames.append(pd.read_csv(Path(dirs[2]) / "report" / "endpoints.csv"))
+    pd.concat(frames).to_csv(Path(dirs[2]) / "report" / "endpoints.csv", index=False)
+    with pytest.raises(SystemExit, match=r"retired estimator: r3: .*endpoints.csv"):
+        _run(tmp_path, dirs)
+    assert not (tmp_path / "report" / "summary.txt").exists()
+
+
+def test_a_mixed_endpoints_file_is_refused(tmp_path):
+    """(h) val_fit rows beside old ones are no better: the file is not one analysis."""
     dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
-    for d in dirs:
-        f = Path(d) / "report" / "signal_retained.csv"
-        pd.read_csv(f).assign(estimator="auc").to_csv(f, index=False)
-    out, _ = _run(tmp_path, dirs)
-    assert drawn["fig_auroc.png"]["hline"] is None
-    assert "SWEPT" in drawn["fig_signal_retained.png"]["caption"]
-    assert "on SWEPT AUROC" in (out / "summary.txt").read_text()
+    f = Path(dirs[0]) / "report" / "endpoints.csv"
+    e = pd.read_csv(f)
+    pd.concat([e, e.assign(estimator="swept")]).to_csv(f, index=False)
+    with pytest.raises(SystemExit, match=r"r1: .*\['swept'\]"):
+        _run(tmp_path, dirs)
+
+
+def test_an_old_summary_by_cell_is_refused(tmp_path):
+    """(h) The old summary_by_cell carried the nested condition means and a per-repeat sd."""
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    f = Path(dirs[1]) / "report" / "summary_by_cell.csv"
+    pd.read_csv(f).assign(auc_nested=0.8, auc_sd=0.002).to_csv(f, index=False)
+    with pytest.raises(SystemExit, match=r"r2: .*summary_by_cell.csv carries"):
+        _run(tmp_path, dirs)
+
+
+def test_an_endpoints_file_without_an_estimator_column_is_refused(tmp_path):
+    dirs = _dirs(tmp_path, {"r1": 0.01, "r2": 0.02})
+    f = Path(dirs[1]) / "report" / "endpoints.csv"
+    pd.read_csv(f).drop(columns="estimator").to_csv(f, index=False)
+    with pytest.raises(SystemExit, match="no estimator column"):
+        _run(tmp_path, dirs)
 
 
 def test_a_replicate_without_conditions_json_is_refused(tmp_path):
@@ -473,3 +513,14 @@ def test_a_replicate_without_features_npz_is_refused(tmp_path):
     os.remove(os.path.join(dirs[1], "features.npz"))
     with pytest.raises(SystemExit, match="no features.npz"):
         _run(tmp_path, dirs, "--no-densities")
+
+
+def test_pca_probes_without_the_val_fit_stamp_are_refused(tmp_path):
+    """probe_rank_grid_mean.csv from before 2026-11-11 (C by CV inside the holdout) carries
+    no estimator stamp; averaging it into the D7 arm would mix estimators (review of the
+    probe unit)."""
+    dirs = [_replicate(tmp_path, f"r{i}", v) for i, v in ((1, 0.01), (2, 0.02), (3, 0.03))]
+    p = Path(dirs[1]) / "report/probe_rank_grid/probe_rank_grid_mean.csv"
+    pd.read_csv(p).drop(columns="estimator").to_csv(p, index=False)
+    with pytest.raises(SystemExit, match="probe_rank_grid_mean.csv has no estimator"):
+        _run(tmp_path, dirs)

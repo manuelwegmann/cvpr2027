@@ -4,12 +4,14 @@
 #   bash examples/pillar0_seeds_report.sh            # print the jobs, submit nothing
 #   bash examples/pillar0_seeds_report.sh --submit   # queue them
 #
-# Per replicate with grid/features.npz (pillar0_seeds_extract.sh writes it, and its analyze
-# job writes the probe tables), ONE CPU job running in sequence:
+# Per replicate with grid/features.npz and grid_val/features.npz (pillar0_seeds_extract.sh
+# writes both in one job, and its analyze job writes the probe tables), ONE CPU job running
+# in sequence:
 #
 #   spectrum          rho_k in the teacher-FP PC basis           report/spectrum/
 #   probe_rank_grid   probes on the top-k teacher-FP PCs, every   report/probe_rank_grid/
-#                     config -- its teacher/fp cell is the teacher-alone sweep (tested)
+#                     config, fit on val (grid_val) and scored on
+#                     test, basis from test (METHOD D4/D7)
 #   marginals         density panels per config + the summary     report/marginals/
 #                     table seeds_report averages
 #
@@ -19,7 +21,7 @@
 #
 # ── knobs ───────────────────────────────────────────────────────────────────
 #
-#   REPLICATES="2 3"       which to run; a replicate without features.npz is skipped
+#   REPLICATES="2 3"       which to run; a replicate without both feature files is skipped
 #   CONFIGS=all            probe_rank_grid grid; 'all' = every config in the file (D3)
 #   REPORT=0               per-replicate jobs only, no seeds_report job
 #
@@ -80,8 +82,9 @@ GRIDS=()
 for r in $REPLICATES; do
   G=$D/r$r/grid
   F=$G/features.npz
-  if [ ! -f "$F" ]; then
-    echo "# r$r: no $F yet, skipping" >&2
+  FV=$D/r$r/grid_val/features.npz
+  if [ ! -f "$F" ] || [ ! -f "$FV" ]; then
+    echo "# r$r: no $F and $FV yet, skipping" >&2
     continue
   fi
   GRIDS+=("$G")
@@ -90,8 +93,9 @@ for r in $REPLICATES; do
   [ -f "$O/spectrum/spectrum_summary.csv" ] || steps+=(
     "python -u -m rsqr_eval.spectrum --features $F --out $O/spectrum")
   [ -f "$O/probe_rank_grid/probe_rank_grid_mean.csv" ] || steps+=(
-    "python -u -m rsqr_eval.probe_rank_grid --features $F --out $O/probe_rank_grid \
---conditions $D/conditions.json --configs $CONFIGS --plot-models $STUDENT")
+    "python -u -m rsqr_eval.probe_rank_grid --features $F --fit-features $FV \
+--out $O/probe_rank_grid --conditions $D/conditions.json --configs $CONFIGS \
+--plot-models $STUDENT")
   [ -f "$O/marginals/marginals_summary.csv" ] || steps+=(
     "python -u -m rsqr_eval.marginals --features $F --out $O/marginals \
 --student $STUDENT --configs all --label 'Pillar-0 r$r'")

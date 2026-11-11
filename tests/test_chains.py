@@ -439,3 +439,134 @@ def test_the_pillar0_chain_sizes_the_train_job_to_its_workers():
     assert "cpus-per-task=$((WORKERS + 2))" in text and "mem=$TRAIN_MEM" in text
     train = [body for res, body in _submits(text) if "rsqr_eval.train" in body]
     assert train and all("--workers $WORKERS" in b for b in train)
+
+
+# ── the Pillar-0 extract and report chains: val beside test (METHOD D4, A9) ─────
+
+def _pillar0_copy(tmp_path, reps=(1,)):
+    for d in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True, exist_ok=True)
+    if not (venv / "python").exists():
+        (venv / "python").symlink_to(sys.executable)
+    d = tmp_path / "runs" / "pillar0_seeds"
+    for r in reps:
+        (d / f"r{r}" / "s_rand_lr3e-5").mkdir(parents=True)
+        (d / f"r{r}" / "s_rand_lr3e-5" / "checkpoint_best.pt").write_text("x")
+        (d / f"r{r}" / "T_star.pt").write_text("x")
+    (d / "conditions.json").write_text("{}")
+    return d
+
+
+def _dry_jobs(out):
+    """{job name: its sbatch line, with printf %q's backslash escapes undone}."""
+    return {m.group(1): re.sub(r"\\(.)", r"\1", m.group(2))
+            for m in re.finditer(r"# (\S+)[^\n]*\n(sbatch[^\n]*)", out.stderr)}
+
+
+def test_the_extract_chain_extracts_test_and_val_in_one_job(tmp_path):
+    """(i) METHOD D4/A9: ONE extract job per replicate runs the test extraction, copies
+    grid's split, selected policies and calibration into grid_val, and extracts official val
+    there with --skip-selection and the same models; analyze fits on grid_val."""
+    d = _pillar0_copy(tmp_path, reps=(1, 2))
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion",
+               REPLICATES="1 2")
+    run = lambda: subprocess.run(["bash", "examples/pillar0_seeds_extract.sh"],
+                                 cwd=tmp_path, capture_output=True, text=True, env=env)
+    out = run()
+    assert out.returncode == 0, out.stdout + out.stderr
+    jobs = _dry_jobs(out)
+    assert set(jobs) == {"seedx_r1", "seeda_r1", "seedx_r2", "seeda_r2"}
+    for r in (1, 2):
+        rd = f"{d}/r{r}"
+        x = jobs[f"seedx_r{r}"]
+        calls = x.split("python -u -m rsqr_eval.extract")
+        assert len(calls) == 3, "both extractions belong to one job"
+        test_call, val_call = calls[1], calls[2]
+        assert f"--feature-set holdout --out {rd}/grid " in test_call
+        assert "--skip-selection" not in test_call
+        assert (f"mkdir -p {rd}/grid_val/calibration && cp {rd}/grid/ptq_split.json "
+                f"{rd}/grid/ptq_selected.json {rd}/grid_val/ && cp -R {rd}/grid/calibration/. "
+                f"{rd}/grid_val/calibration/ && ") in test_call
+        assert "ln " not in x                                     # copies, not symlinks
+        assert f"--skip-selection --feature-set val --out {rd}/grid_val" in val_call
+        ck = lambda c: re.findall(r"--ckpt (\S+)", c)
+        assert ck(test_call) == ck(val_call) and len(ck(test_call)) == 5   # T*, S, 3 floors
+        assert f"rand_s2=random@{rd}/T_star.pt#2" in ck(val_call)
+        assert test_call.count(f"--split {rd}/ptq_split.json") == 1
+        assert val_call.count(f"--split {rd}/ptq_split.json") == 1
+        assert f"--gres={_slurm.resources('extract')['gres']}" in x
+        a = jobs[f"seeda_r{r}"]
+        assert f"--dependency=afterok:PENDING_seedx_r{r}" in a
+        assert (f"rsqr_eval.analyze --features {rd}/grid/features.npz "
+                f"--fit-features {rd}/grid_val/features.npz") in a
+        # the thread pins reach BOTH extractions: exported, not a one-command prefix
+        assert "export OMP_NUM_THREADS=1" in x
+
+    # complete only with BOTH feature files
+    (d / "r1" / "grid").mkdir()
+    (d / "r1" / "grid" / "features.npz").write_text("x")
+    assert "seedx_r1" in _dry_jobs(run())
+    (d / "r1" / "grid_val").mkdir()
+    (d / "r1" / "grid_val" / "features.npz").write_text("x")
+    out = run()
+    assert "seedx_r1" not in _dry_jobs(out) and "seedx_r2" in _dry_jobs(out)
+    assert "r1: reusing" in out.stderr
+
+
+def test_the_extract_chain_job_runs_under_plain_sh_and_copies_the_selection(tmp_path):
+    """(i) The captured --wrap body of the extract job runs under /bin/sh (dash on Gefion)
+    with a stub python; its copies land in grid_val as regular files."""
+    d = _pillar0_copy(tmp_path)
+    stub = _fake_job_env(tmp_path)
+    g = d / "r1" / "grid"
+    (g / "calibration").mkdir(parents=True)
+    for f, text in (("ptq_split.json", "split"), ("ptq_selected.json", "sel"),
+                    ("calibration/teacher.npz", "cal-t"),
+                    ("calibration/s_rand_lr3e-5.npz", "cal-s")):
+        (g / f).write_text(text)
+    out = subprocess.run(["bash", "examples/pillar0_seeds_extract.sh", "--submit"],
+                         cwd=tmp_path, capture_output=True, text=True,
+                         env=dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}",
+                                  PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion",
+                                  REPLICATES="1"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    bodies = [b for b in (tmp_path / "wraps").read_text().split("\0") if b]
+    assert len(bodies) == 2                                   # extract, analyze
+    for body in bodies:
+        assert not body.startswith("source ")
+        res = _run_under_sh(body, tmp_path)
+        assert res.returncode == 0, (body[:80], res.stderr)
+    v = d / "r1" / "grid_val"
+    for f, text in (("ptq_split.json", "split"), ("ptq_selected.json", "sel"),
+                    ("calibration/teacher.npz", "cal-t"),
+                    ("calibration/s_rand_lr3e-5.npz", "cal-s")):
+        assert (v / f).read_text() == text and not (v / f).is_symlink(), f
+    assert not (v / "calibration" / "calibration").exists()
+    # a rerun (calibration already there) copies into it again, never nests
+    assert _run_under_sh(bodies[0], tmp_path).returncode == 0
+    assert not (v / "calibration" / "calibration").exists()
+
+
+def test_the_report_chain_fits_the_rank_probes_on_val(tmp_path):
+    """(i) probe_rank_grid gets the replicate's grid_val features; a replicate without them
+    is skipped."""
+    d = _pillar0_copy(tmp_path, reps=(1, 2))
+    for r in (1, 2):
+        (d / f"r{r}" / "grid").mkdir()
+        (d / f"r{r}" / "grid" / "features.npz").write_text("x")
+    (d / "r1" / "grid_val").mkdir()
+    (d / "r1" / "grid_val" / "features.npz").write_text("x")
+    out = subprocess.run(["bash", "examples/pillar0_seeds_report.sh"], cwd=tmp_path,
+                         capture_output=True, text=True,
+                         env=dict(os.environ, PYTHONPATH=str(tmp_path),
+                                  RSQR_CLUSTER="gefion", REPLICATES="1 2"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    jobs = _dry_jobs(out)
+    assert "seedr_r1" in jobs and "seedr_r2" not in jobs
+    assert "r2: no" in out.stderr
+    rd = f"{d}/r1"
+    assert (f"rsqr_eval.probe_rank_grid --features {rd}/grid/features.npz "
+            f"--fit-features {rd}/grid_val/features.npz") in jobs["seedr_r1"]
+    assert f"--replicates {rd}/grid " in jobs["seeds_report"] + " "

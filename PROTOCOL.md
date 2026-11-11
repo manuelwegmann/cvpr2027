@@ -1,8 +1,8 @@
 # RSQR protocol v2 (pre-registration)
 
 > **Redrafted 2026-11-10 for the full Merlin set on Gefion (METHOD A2), and 2026-11-11 for
-> Merlin's official split; not binding until committed.** Values still open are marked
-> `[DECIDE]`: the probe's inner-CV details (D4; probe unit). It
+> Merlin's official split; not binding until committed.** The one value still open is the
+> condition list (§4), filled in from `python -m rsqr_eval.splits --official`. It
 > becomes the pre-registration when the file is committed, **before the first experiment
 > job**. The commit's hash and date are the proof of registration.
 > Allowed before that commit, because none of it touches a label together with a feature:
@@ -188,12 +188,13 @@ computed in floating point. It measures accuracy, not speed, and no speed is cla
 - **Extraction precision [B8]:** fp32 for every reported number. cuDNN TF32 convolutions
   stay at PyTorch's default (on).
 - **Probe [D4]:** standardise, then class-balanced logistic regression. C grid 1e-7…1e4
-  (12 values). **C is chosen by cross-validation inside official val
-  `[DECIDE: folds, repeats]`, the probe is refit on all of val with that C, and it is
-  scored once on official test.** Folds are shared across cells. Metric: test AUROC per
-  condition. Val and test are patient-disjoint, so no patient sits on both sides of a
-  probe, and the test set chooses nothing. `[DECIDE: the descriptive estimator replacing
-  swept C, if any]`.
+  (12 values). **C is chosen by stratified 5-fold cross-validation inside official val,
+  repeated 5 times (highest mean AUROC over the 25 held-out folds, no 1-SE rule); the
+  probe is refit on all of val with that C and scored once on official test.** Folds are
+  shared across cells. Metric: test AUROC per condition. Val and test are
+  patient-disjoint, so no patient sits on both sides of a probe, and the test set chooses
+  nothing. This is the only estimator: every AUROC in this protocol is a val-fit probe
+  scored on test (no swept-C variant).
 - **Floor [D6]:** three untrained networks of T\*'s architecture per replicate, extracted at
   fp in the grid's own job. Signal retained = 100 · (AUROC − floor) / (teacher-FP AUROC −
   floor), as a ratio of means over conditions.
@@ -224,7 +225,8 @@ the PTQ search, training), not the sampling of the test scans.
 ### 8.3 Geometry [D7]
 
 ρ@10 at W4A4 is the mean correlation with the teacher-FP coordinates over the teacher's top
-10 principal components, in the raw (unstandardised) teacher-FP PCA basis. Reported:
+10 principal components, in the raw (unstandardised) teacher-FP PCA basis, computed on the
+test scans (label-free). Reported:
 student − teacher per replicate, mean ± s.d. and the 95% t-interval over the 3 replicates.
 No verdict.
 
@@ -237,8 +239,9 @@ No verdict.
 - Absolute test AUROC for every (model, cell), mean ± s.d. over replicates. Masking −1
   labels leaves an easier population, so absolute AUROC is optimistic. Gaps between models
   on the same scans are not affected.
-- Swept-C tables; signal retained [D6]; ρ_k curves, PCA-truncated probes (100% reference =
-  the same unstandardised probe on the unprojected features) and marginals [D7].
+- Signal retained [D6]; ρ_k curves, PCA-truncated probes (fit on val and scored on test
+  in the test teacher-FP basis; 100% reference = the same unstandardised probe on the
+  unprojected features) and marginals [D7].
 - Agreement statistics: centred cosine, CKA, spread, var_kept, effective rank [D8].
 
 ## 9. QAT-initialization arm [E]
@@ -286,8 +289,8 @@ budget, number of replicates and decomposition tracking), committed before its f
 - 3 replicates instead of v1's 5 [D5]. The QAT arm, exploratory in v1, is not run [E].
 - Merlin's official train/val/test split (patient-disjoint) replaces random scan-level
   splits [A2, A3]; one fixed test set for all replicates.
-- Probes fit on official val and scored on official test, replacing 5×5 CV inside the
-  holdout [D4].
+- Probes fit on official val (C by 5 × 5 CV there) and scored on official test, replacing
+  5×5 nested CV inside the holdout; swept C dropped [D4, D7].
 - Early stopping on 1,000 official-val scans instead of a 90/10 cut of the train pool,
   every 3,654 steps, window 3 / patience 3 rounds; the cosine stepped per optimizer step
   over the pilot's 36,540 steps [C5, C2b, A4].
@@ -354,3 +357,4 @@ reported as such in the paper.
 | 2026-11-10 | Redrafted for the full Merlin set on Gefion (METHOD A2, the user): 25,275 scans (§2); the 5,042 universe, its representativeness check and the 16-condition list removed; split sizes, budget and condition list back to `[DATA TALK]` (A3, A4, A5); patient caveat; teacher provenance checked (§5.1); label audit re-run on the full set (§4); hardware = Gefion H100 (§11); limitations 11-13 replaced. |
 | 2026-11-11 | Merlin's official split (METHOD A2/A3, the user and the supervisor): test = official test, val = official val (probes fit there; 1,000 for early stopping), calib/dev from official train; admission on val and test (21 counted); probe fit on val and scored on test (D4); per-step cosine over the pilot's step count (A4/C2b; exact values `[DECIDE]`); §2, §4, §5.2, §7, §8, §12, §13 updated (limitation 11 rewritten, 14 added). |
 | 2026-11-11 | Budget and early stopping filled in (METHOD A4/C2b/C5, the user): 36,540 optimizer steps, per-step cosine, validation every 3,654 steps, window 3 / patience 3 rounds (§5.2, §12). |
+| 2026-11-11 | Probe details filled in (METHOD D4/D7, the user): C by 5-fold × 5-repeat CV on val, refit on val, scored on test; swept C dropped; PCA-truncated probes the same; teacher-FP basis on test (§7, §8.3, §8.5, §12). |

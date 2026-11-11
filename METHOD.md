@@ -643,10 +643,10 @@ choice (2026-10-20).
 | D2 | Policy search scored on **raw (uncentred)** cosine to own FP, as in the archive | `AGREED` 2026-10-21 | keep |
 | D3 | Cell grid: fp, w8a8, w6a6, w4a4, **w3a4, w3a3** | `AGREED` 2026-10-21 | fix |
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
-| D4 | Probe: standardise + balanced logistic regression. **Pillar-0: C chosen by CV on official val, the probe fit on all of val, scored once on official test** (replaces 5×5 CV inside the holdout) | `AGREED` keep 2026-10-21; **val-fit / test-scored `AGREED` 2026-11-11; details OPEN** (probe unit) | fix (probe unit) |
+| D4 | Probe: standardise + balanced logistic regression. **Pillar-0: C chosen by 5-fold × 5-repeat CV on official val, the probe refit on all of val, scored once on official test**; swept C dropped | `AGREED` keep 2026-10-21; **val-fit / test-scored and its details `AGREED` 2026-11-11** | fix (probe unit) |
 | D5 | Two headline quantities at W4A4: DiD, and student − teacher quantized AUROC, reported as estimates with intervals, **no verdict**; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21; verdict ("both required") **dropped** 2026-11-09; **n = 3 replicates** `AGREED` 2026-11-09 | fix |
 | D6 | Random-init floor: 3 untrained nets per replicate (Pillar-0 only) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02 | build into the chain |
-| D7 | Geometry arms: one headline quantity (ρ@10 at W4A4, student − teacher), with its interval and **no verdict**, rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21; verdict dropped 2026-11-09 | fix |
+| D7 | Geometry arms: one headline quantity (ρ@10 at W4A4, student − teacher), with its interval and **no verdict**, rest descriptive; raw teacher-FP PCA basis **(computed on official test, Pillar-0)** and ratio of means everywhere; PCA-truncated probes fit on val, scored on test | `AGREED` 2026-10-21; verdict dropped 2026-11-09; **test basis, val-fit PCA probes `AGREED` 2026-11-11** | fix (probe unit) |
 | D8 | Agreement statistics, trimmed | `AGREED` 2026-10-21 | fix |
 
 - **D1.** The archive extracts three schemes:
@@ -687,13 +687,25 @@ choice (2026-10-20).
   has ~1.4 scans per patient). The test set no longer chooses anything, not even inside a
   fold. Unchanged: the estimator (standardise → balanced logistic regression), the C grid,
   the metric (AUROC per condition), and that every cell of a replicate uses the same folds.
-  - *OPEN, decided in the probe unit before its code:* the inner CV on val (folds,
-    repeats, the selection score); what replaces "swept C" as the descriptive estimator, or
-    whether it goes (choosing C on test would be selection on the test set); the same
-    change for the PCA-truncated probes (D7, `probe_rank_grid`); on which set the
-    teacher-FP PCA basis of ρ@10 is computed (label-free, so val or test both stay clean);
-    and the extraction of the val feature set (`extract --feature-set val`, built with the
-    split unit).
+  - **Details decided 2026-11-11 (the user):**
+    - *Choosing C:* stratified 5-fold CV on val, repeated 5 times (25 fits per C value),
+      folds shared across every cell of a replicate; C = the grid value with the highest
+      mean AUROC over the 25 held-out folds; no 1-SE rule. The probe is then refit on all
+      of val with that C and scored once on test. A per-repeat spread no longer exists
+      (one fit, one score); the within-replicate interval is the condition bootstrap (D5).
+    - *Swept C is dropped.* Its analogue would choose C by test AUROC, a selection on the
+      test set. **From now on the only Pillar-0 estimator is the probe fit on val and
+      evaluated on test**: headline quantities, absolute AUROC, signal retained (D6) and
+      the PCA-truncated probes (D7) all use it.
+    - *PCA-truncated probes (D7):* the same procedure for every k: C by the same 5 × 5 CV
+      on val's projected features, refit on val, scored on test.
+    - *The teacher-FP PCA basis is computed on test* (the user's choice; label-free, so
+      no label of a test scan enters it), as before the split change: ρ@10 keeps its
+      definition, and the PCA-truncated probes project val and test onto that same basis.
+      Stated: the test set defines the basis it is measured in; no label is involved.
+    - The val feature set is extracted in the replicate's grid job beside test, same models,
+      cells and selected PTQ policies (`extract --feature-set val`, built with the split
+      unit; chain in the probe unit).
   - STL-10 is untouched (its 8,000-image test split is its fixed holdout, F1); whether it
     follows is decided with its amendment (F).
 - **D4 (2026-10-21 design, superseded for Pillar-0 by the entry above).**
@@ -818,6 +830,10 @@ choice (2026-10-20).
     C-grid endpoint pin rate may read nonzero at C = 1e4 (the top of D4's grid). Measured
     as a plateau (1e2-1e4 within 0.003 AUROC), so harmless there; whether to extend the
     grid upward for the unscaled probe is the user's call if real data pins.
+  - **Decided 2026-11-11 (the user), Pillar-0:** the teacher-FP basis (ρ_k, PCA-truncated
+    probes, marginals) is computed on official test, as before; the PCA-truncated probes
+    are fit on val (C by 5 × 5 CV on val) and scored on test, like D4. The unscaled-anchor
+    definition and the ratio-of-means retention are unchanged.
   - **Decided 2026-11-09:** ρ@10 at W4A4 (student − teacher) stays the one headline
     geometry quantity, reported with its interval and no verdict (see D5). The decision
     rule below and its one-sided reading (2026-11-04) are superseded.
@@ -1166,3 +1182,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-11 | A4, C2b | Agreed in principle: cosine stepped per optimizer step over the Hendrix pilot's step count (~2.5 epochs of the new pool). Exact count, validation cadence: scheduler unit, before any training job. |
 | 2026-11-11 | D4 | Pillar-0 probes: C by CV on official val, refit on all of val, scored once on official test (replaces 5×5 CV inside the holdout). Inner-CV details, swept C, PCA probes and the ρ@10 basis set: probe unit. |
 | 2026-11-11 | A4, C2b, C5 | Pillar-0 budget 36,540 optimizer steps (= the Hendrix pilot's 20 × 1,827, batch 1); cosine to 0 stepped per optimizer step over them; validation every 3,654 steps (10 rounds) on the 1,000 early-stopping scans; window 3 rounds, patience 3 rounds (earliest stop round 6). The user. |
+| 2026-11-11 | D4, D7, D6 | Pillar-0 probe details (the user): C by stratified 5-fold × 5-repeat CV on val (mean AUROC, no 1-SE), refit on all of val, scored once on test; swept C dropped, the val-fit / test-scored probe is the only estimator (headline, absolute AUROC, signal retained, PCA probes); PCA-truncated probes the same per k; teacher-FP PCA basis computed on test (ρ@10 unchanged). |

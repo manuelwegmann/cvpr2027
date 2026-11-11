@@ -157,7 +157,9 @@ def test_the_splits_step_writes_the_admitted_condition_list(data, tmp_path, monk
         assert sorted(sp["holdout_names"] + sp["fit_names"]) == ["AC1", "AC2", "AC3"]
 
 
-def test_the_analysis_stages_require_the_condition_list(tmp_path):
+def test_the_analysis_stages_require_the_condition_list(tmp_path, capsys):
     from rsqr_eval import probe_rank_grid
     with pytest.raises(SystemExit):
-        probe_rank_grid.main(["--features", "f.npz", "--out", str(tmp_path)])
+        probe_rank_grid.main(["--features", "f.npz", "--fit-features", "v.npz",
+                              "--out", str(tmp_path)])
+    assert "--conditions is required" in capsys.readouterr().err

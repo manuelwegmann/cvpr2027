@@ -2,9 +2,10 @@
 
 Three properties decide whether the two-line figures mean anything, and each is planted:
 
-  * the teacher-FP cell must be exactly the single-representation sweep (`probe_curve` on
-    the teacher's own raw, unstandardised basis), which is what lets its numbers be quoted
-    as the teacher's curve rather than as one more cell;
+  * the teacher-FP cell must be exactly the single-representation sweep (`val_fit_curve` on
+    the teacher's own raw, unstandardised basis, computed on TEST; val projected onto it,
+    fit on val, scored on test, METHOD D4/D7 2026-11-11), which is what lets its numbers be
+    quoted as the teacher's curve rather than as one more cell;
   * EVERY cell must meet its own anchor at k=D: the anchor is the same unscaled probe on
     the unprojected features and the projection onto all D components is a rotation, so
     the identity is exact grid-wide;
@@ -19,18 +20,24 @@ import pandas as pd
 import pytest
 
 from rsqr_eval import figures, probing, spectrum
-from rsqr_eval._probe_rank import (PCA, RAW, cumulative_variance, endpoint_gap, probe_curve)
+from rsqr_eval._probe_rank import (PCA, RAW, cumulative_variance, endpoint_gap,
+                                   val_fit_curve)
 from rsqr_eval.probe_rank_grid import (BY, claim, denominator, draw_pair, floor_anchor,
                                        select_cells, summarize, sweep_grid)
 
 
-def planted(n=400, d=40, rank=3, noise=0.4, seed=0):
+def planted(n=400, d=40, rank=3, noise=0.4, seed=0, sample=None):
+    """`seed` fixes the structure (rotation, label direction); `sample` draws other scans
+    from the same structure -- the val side of the same model."""
     rng = np.random.default_rng(seed)
     Q, _ = np.linalg.qr(rng.standard_normal((d, d)))
+    w = rng.standard_normal(rank)
+    if sample is not None:
+        rng = np.random.default_rng(sample)
     latent = rng.standard_normal((n, d))
     latent[:, :rank] *= 6.0
     latent[:, rank:] *= noise
-    y = (latent[:, :rank] @ rng.standard_normal(rank) > 0).astype(int)
+    y = (latent[:, :rank] @ w > 0).astype(int)
     return latent @ Q.T, y
 
 
@@ -44,9 +51,9 @@ def payload(cells: dict, y, cond="planted"):
     return out
 
 
-def two_model_payload(seed=0):
-    X, y = planted(seed=seed)
-    rng = np.random.default_rng(seed + 1)
+def two_model_payload(seed=0, sample=None):
+    X, y = planted(seed=seed, sample=sample)
+    rng = np.random.default_rng(seed + 1 if sample is None else sample + 1)
     student = X + 0.05 * rng.standard_normal(X.shape)
     quant = X + 0.40 * rng.standard_normal(X.shape)
     return payload({
@@ -56,43 +63,121 @@ def two_model_payload(seed=0):
     }, y), y
 
 
+def two_model_payloads(seed=0):
+    """`(test, val, y_test, y_val)`: the same models on two disjoint draws of scans."""
+    d, y = two_model_payload(seed)
+    dv, yv = two_model_payload(seed, sample=seed + 100)
+    return d, dv, y, yv
+
+
 # ── the two stages are one analysis ────────────────────────────────────────
 
 def test_teacher_fp_cell_reproduces_the_single_cell_sweep():
     """`probe_rank_grid`'s teacher/fp rows must equal the single-representation sweep.
 
-    That sweep is `probe_curve` on the teacher's own raw basis, with the analyze stage's
-    fold seed. The grid builds its fixed basis from the same matrix, so this is an identity
-    rather than an approximation.
+    That sweep is `val_fit_curve` on the teacher's own raw basis from the TEST features,
+    with val and test projected onto it and the analyze stage's val fold seed. The grid
+    builds its fixed basis from the same matrix, so this is an identity rather than an
+    approximation.
     """
-    d, y = two_model_payload()
+    d, dv, y, yv = two_model_payloads()
     ks = [5, 40]
     cells = [dict(model="teacher", config="fp", scheme="fp", key="feat_teacher__fp")]
-    grid, _ = sweep_grid(d, cells, ["planted"], ks, teacher="teacher",
+    grid, _ = sweep_grid(d, dv, cells, ["planted"], ks, teacher="teacher",
                          folds=5, repeats=1, seed=0, n_jobs=1)
 
-    X = d["feat_teacher__fp"]
+    X, Xv = d["feat_teacher__fp"], dv["feat_teacher__fp"]
     Vt, eigenvalues = spectrum.reference_basis(X)
-    folds = probing.folds_for(y, 5, 1, 0 + 1000 * 0)
-    single = pd.DataFrame(probe_curve(spectrum.project(X, Vt), X, y, folds, ks,
-                                      cumulative_variance(eigenvalues),
-                                      {"condition": "planted"}, 1))
+    folds = probing.folds_for(yv, 5, 1, 0 + 1000 * 0)
+    single = pd.DataFrame(val_fit_curve(spectrum.project(Xv, Vt), Xv, yv,
+                                        spectrum.project(X, Vt), X, y, folds, ks,
+                                        cumulative_variance(eigenvalues),
+                                        {"condition": "planted"}, 1))
 
-    g = grid.sort_values(["probe", "k"]).auc.to_numpy()
-    s = single.sort_values(["probe", "k"]).auc.to_numpy()
-    assert g == pytest.approx(s, abs=1e-12)
+    for col in ("auc", "best_C", "cv_auc"):
+        g = grid.sort_values(["probe", "k"])[col].to_numpy()
+        s = single.sort_values(["probe", "k"])[col].to_numpy()
+        assert g == pytest.approx(s, abs=1e-12), col
 
 
 def test_every_cell_meets_its_own_anchor_at_full_rank():
     """With the raw basis and the unscaled anchor, k=D is a rotation of each cell's own
     centred features, so it reproduces that cell's anchor -- for the student and the
-    quantized cell as well as the reference (it did not, under the old standardised map)."""
-    d, y = two_model_payload()
+    quantized cell as well as the reference (it did not, under the old standardised map).
+    Val and test are each centred by their own mean: the probe is fit on val and scored on
+    test, and a constant shift of the test scores leaves AUROC unchanged."""
+    d, dv, y, yv = two_model_payloads()
     cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
-    df, _ = sweep_grid(d, cells, ["planted"], [5, 40], teacher="teacher",
+    df, _ = sweep_grid(d, dv, cells, ["planted"], [5, 40], teacher="teacher",
                        folds=5, repeats=1, seed=0, n_jobs=1)
     assert len(cells) == 3
     assert endpoint_gap(df, BY) < 1e-3
+    full = df[(df.probe == PCA) & (df.k == 40)].set_index(list(BY))
+    raw = df[df.probe == RAW].set_index(list(BY))
+    assert (full.best_C == raw.best_C.reindex(full.index)).all()
+
+
+def test_rows_are_val_fit_and_test_scored():
+    """Every row carries the test AUROC, the chosen C, the val-CV mean at that C, the val
+    curve and both sides' label counts; the anchor is the unprojected probe."""
+    d, dv, y, yv = two_model_payloads()
+    cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
+    df, _ = sweep_grid(d, dv, cells, ["planted"], [5], teacher="teacher",
+                       folds=5, repeats=1, seed=0, n_jobs=1)
+    curve = [f"cv_auc_C{c:g}" for c in probing.C_GRID]
+    assert set(curve) <= set(df.columns) and "auc_sd" not in df.columns
+    assert not [c for c in df.columns if c.startswith("auc_C")]
+    for _, r in df.iterrows():
+        assert r.cv_auc == pytest.approx(r[f"cv_auc_C{r.best_C:g}"])
+    assert set(df.n_pos + df.n_neg) == {len(y)}
+    assert set(df.n_pos_val + df.n_neg_val) == {len(yv)}
+    # The anchor is `val_fit_auc` with the unscaled probe on the raw features.
+    X, Xv = d["feat_s1__w4a4__ptq_best"], dv["feat_s1__w4a4__ptq_best"]
+    want, _ = probing.val_fit_auc(Xv, yv, X, y, probing.folds_for(yv, 5, 1, 0),
+                                  estimator=probing.unscaled)
+    got = df[(df.probe == RAW) & (df.model == "s1") & (df.config == "w4a4")].iloc[0]
+    assert (got.auc, got.best_C) == pytest.approx((want["auc"], want["best_C"]))
+
+
+def test_the_basis_comes_from_the_test_teacher_features_only():
+    """(g) METHOD D7 2026-11-11: the teacher-FP PCA basis is computed on TEST. Changing the
+    val teacher features leaves the basis (cum_var, and every projection's map) unchanged;
+    changing the test ones changes it. Both sides are projected onto that one basis."""
+    d, dv, y, yv = two_model_payloads()
+    cells = [dict(model="teacher", config="fp", scheme="fp", key="feat_teacher__fp")]
+    _, base = sweep_grid(d, dv, cells, ["planted"], [5], teacher="teacher",
+                         folds=5, repeats=1, seed=0, n_jobs=1)
+    rng = np.random.default_rng(11)
+    dv2 = dict(dv, feat_teacher__fp=dv["feat_teacher__fp"] * rng.uniform(0.1, 10, 40))
+    _, same = sweep_grid(d, dv2, cells, ["planted"], [5], teacher="teacher",
+                         folds=5, repeats=1, seed=0, n_jobs=1)
+    assert np.array_equal(same, base)
+    d2 = dict(d, feat_teacher__fp=d["feat_teacher__fp"] * rng.uniform(0.1, 10, 40))
+    _, moved = sweep_grid(d2, dv, cells, ["planted"], [5], teacher="teacher",
+                          folds=5, repeats=1, seed=0, n_jobs=1)
+    assert not np.allclose(moved, base)
+    Vt, eig = spectrum.reference_basis(d["feat_teacher__fp"])
+    assert base == pytest.approx(cumulative_variance(eig))
+
+
+def test_val_projections_use_the_test_basis(monkeypatch):
+    """(g) The val rows reach the probe projected onto the TEST teacher-FP basis (each set
+    centred by its own mean), never onto a basis of their own."""
+    from rsqr_eval import probe_rank_grid as prg
+    d, dv, y, yv = two_model_payloads()
+    seen = []
+    monkeypatch.setattr(prg, "val_fit_curve",
+                        lambda Pv, Xv, yv_, Pt, Xt, *a, **k: seen.append((Pv, Xv, Pt, Xt)) or [])
+    cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
+    sweep_grid(d, dv, cells, ["planted"], [5, 40], teacher="teacher", folds=5, repeats=1,
+               seed=0, n_jobs=1)
+    Vt, _ = spectrum.reference_basis(d["feat_teacher__fp"])
+    Vv, _ = spectrum.reference_basis(dv["feat_teacher__fp"])
+    assert len(seen) == 3
+    for Pv, Xv, Pt, Xt in seen:
+        assert np.allclose(Pv @ Vt, Xv - Xv.mean(0), atol=1e-8)
+        assert np.allclose(Pt @ Vt, Xt - Xt.mean(0), atol=1e-8)
+        assert not np.allclose(Pv, spectrum.project(Xv, Vv), atol=1e-6)
 
 
 # ── the fixed map ──────────────────────────────────────────────────────────
@@ -113,13 +198,14 @@ def test_a_cell_is_projected_through_the_teachers_map_not_its_own():
 def test_the_basis_is_the_raw_teacher_fp_one_not_a_standardised_one():
     """D7: the same basis `spectrum.py` measures rho in. A standardised map would change the
     teacher/fp projection, so the planted per-dimension scales must matter."""
-    d, y = two_model_payload()
+    d, dv, y, yv = two_model_payloads()
     rng = np.random.default_rng(5)
     scale = rng.uniform(0.1, 10.0, size=d["feat_teacher__fp"].shape[1])
     for k in ("feat_teacher__fp", "feat_s1__fp", "feat_s1__w4a4__ptq_best"):
         d[k] = d[k] * scale
+        dv[k] = dv[k] * scale
     cells = [dict(model="teacher", config="fp", scheme="fp", key="feat_teacher__fp")]
-    grid, cum_var = sweep_grid(d, cells, ["planted"], [5], teacher="teacher",
+    grid, cum_var = sweep_grid(d, dv, cells, ["planted"], [5], teacher="teacher",
                                folds=5, repeats=1, seed=0, n_jobs=1)
     X = d["feat_teacher__fp"]
     _, eig_raw = spectrum.reference_basis(X)
@@ -431,24 +517,29 @@ def test_default_plot_models_draws_whatever_students_the_file_holds(tmp_path):
     exited non-zero AFTER writing its CSVs -- which fails any afterok chain. Floor nets
     come from the provenance in --figures-only mode."""
     from rsqr_eval.probe_rank_grid import main
-    X, y = planted()
-    rng = np.random.default_rng(1)
-    d = payload({
-        "teacher|fp|fp|feat_teacher__fp": X,
-        "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
-            X + 0.60 * rng.standard_normal(X.shape),
-        "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
-        "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.40 * rng.standard_normal(X.shape),
-        "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape),
-    }, y)
+
+    def side(sample):
+        X, y = planted(sample=sample)
+        rng = np.random.default_rng(1 if sample is None else sample)
+        return payload({
+            "teacher|fp|fp|feat_teacher__fp": X,
+            "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
+                X + 0.60 * rng.standard_normal(X.shape),
+            "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
+            "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best":
+                X + 0.40 * rng.standard_normal(X.shape),
+            "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape),
+        }, y)
+    d, dv = side(None), side(100)
     cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher",
                          ["rand_s0"])
-    df, _ = sweep_grid(d, cells, ["planted"], [5, 40], teacher="teacher",
+    df, _ = sweep_grid(d, dv, cells, ["planted"], [5, 40], teacher="teacher",
                        folds=5, repeats=1, seed=0, n_jobs=1)
     df.to_csv(tmp_path / "probe_rank_grid.csv", index=False)
     (tmp_path / "probe_rank_grid_provenance.json").write_text(
         json.dumps({"floor_models": ["rand_s0"]}))
-    main(["--features", "unused.npz", "--out", str(tmp_path), "--figures-only"])
+    main(["--features", "unused.npz", "--fit-features", "unused_val.npz",
+          "--out", str(tmp_path), "--figures-only"])
     assert (tmp_path / "fig_w4a4_s1_retention.png").exists()
     assert not list(tmp_path.glob("fig_*rand_s0*"))             # a floor is not a student
     mean = pd.read_csv(tmp_path / "probe_rank_grid_mean.csv")
@@ -459,32 +550,39 @@ def test_the_stage_reads_floor_nets_from_the_stamp_and_probes_every_config(tmp_p
     """No --floor-models and no --configs: the floor nets come from the features file's
     `floor_models` stamp and every config in the file is probed (the D3 grid)."""
     from rsqr_eval.probe_rank_grid import main
-    X, y = planted(n=200, d=20)
-    rng = np.random.default_rng(2)
-    cells = {"teacher|fp|fp|feat_teacher__fp": X,
-             "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
-                 X + 0.6 * rng.standard_normal(X.shape),
-             "teacher|w3a3|ptq_best|feat_teacher__w3a3__ptq_best":
-                 X + 0.9 * rng.standard_normal(X.shape),
-             "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
-             "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.3 * rng.standard_normal(X.shape),
-             "s1|w3a3|ptq_best|feat_s1__w3a3__ptq_best": X + 0.5 * rng.standard_normal(X.shape),
-             "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape)}
-    d = payload(cells, y)
-    d.update(names=np.array([f"s{i}" for i in range(len(y))]),
-             models=np.array(["teacher", "s1", "rand_s0"]),
-             configs=np.array(["fp", "w4a4", "w3a3"]), schemes=np.array(["ptq_best"]),
-             floor_models=np.array(["rand_s0"]), feature_set=np.array("holdout"),
-             split_id=np.array("test_split"))
-    np.savez(tmp_path / "features.npz", **d)
+    for feature_set, sample in (("holdout", None), ("val", 100)):
+        X, y = planted(n=200, d=20, sample=sample)
+        rng = np.random.default_rng(2 if sample is None else sample)
+        cells = {"teacher|fp|fp|feat_teacher__fp": X,
+                 "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
+                     X + 0.6 * rng.standard_normal(X.shape),
+                 "teacher|w3a3|ptq_best|feat_teacher__w3a3__ptq_best":
+                     X + 0.9 * rng.standard_normal(X.shape),
+                 "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
+                 "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best":
+                     X + 0.3 * rng.standard_normal(X.shape),
+                 "s1|w3a3|ptq_best|feat_s1__w3a3__ptq_best":
+                     X + 0.5 * rng.standard_normal(X.shape),
+                 "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape)}
+        d = payload(cells, y)
+        d.update(names=np.array([f"{feature_set}{i}" for i in range(len(y))]),
+                 models=np.array(["teacher", "s1", "rand_s0"]),
+                 configs=np.array(["fp", "w4a4", "w3a3"]), schemes=np.array(["ptq_best"]),
+                 floor_models=np.array(["rand_s0"]), feature_set=np.array(feature_set),
+                 split_id=np.array("test_split"))
+        np.savez(tmp_path / f"features_{feature_set}.npz", **d)
     out = tmp_path / "rep"
-    main(["--features", str(tmp_path / "features.npz"), "--out", str(out),
+    main(["--features", str(tmp_path / "features_holdout.npz"),
+          "--fit-features", str(tmp_path / "features_val.npz"), "--out", str(out),
           "--conditions", "planted", "--ks", "5,full", "--repeats", "1", "--n-jobs", "1"])
     probes = pd.read_csv(out / "probe_rank_grid.csv")
     assert set(probes[probes.model == "s1"].config) == {"fp", "w4a4", "w3a3"}
     assert set(probes[probes.model == "rand_s0"].config) == {"fp"}
     prov = json.loads((out / "probe_rank_grid_provenance.json").read_text())
     assert prov["floor_models"] == ["rand_s0"] and "raw" in prov["basis"]
+    assert "on test" in prov["basis"] and prov["estimator"].startswith("val_fit")
+    assert prov["fit_features"] == [str(tmp_path / "features_val.npz")]
+    assert (prov["folds"], prov["repeats"], prov["seed"]) == (5, 1, 0)
     mean = pd.read_csv(out / "probe_rank_grid_mean.csv")
     assert mean.ret_mean.notna().all() and "rand_s0" not in set(mean.model)
     assert (out / "fig_w3a3_s1_retention.png").exists()
@@ -494,22 +592,25 @@ def test_a_stamped_floor_net_is_never_a_student_even_if_not_named(tmp_path):
     """--floor-models naming only some of the stamped floor nets must not turn the others
     into students."""
     from rsqr_eval.probe_rank_grid import main
-    X, y = planted(n=200, d=20)
-    rng = np.random.default_rng(3)
-    cells = {"teacher|fp|fp|feat_teacher__fp": X,
-             "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
-                 X + 0.6 * rng.standard_normal(X.shape),
-             "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
-             "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.3 * rng.standard_normal(X.shape),
-             "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape),
-             "rand_s1|fp|fp|feat_rand_s1__fp": rng.standard_normal(X.shape)}
-    d = payload(cells, y)
-    d.update(names=np.array([f"s{i}" for i in range(len(y))]),
-             floor_models=np.array(["rand_s0", "rand_s1"]), feature_set=np.array("holdout"),
-             split_id=np.array("test_split"))
-    np.savez(tmp_path / "features.npz", **d)
+    for feature_set, sample in (("holdout", None), ("val", 100)):
+        X, y = planted(n=200, d=20, sample=sample)
+        rng = np.random.default_rng(3 if sample is None else sample)
+        cells = {"teacher|fp|fp|feat_teacher__fp": X,
+                 "teacher|w4a4|ptq_best|feat_teacher__w4a4__ptq_best":
+                     X + 0.6 * rng.standard_normal(X.shape),
+                 "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
+                 "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best":
+                     X + 0.3 * rng.standard_normal(X.shape),
+                 "rand_s0|fp|fp|feat_rand_s0__fp": rng.standard_normal(X.shape),
+                 "rand_s1|fp|fp|feat_rand_s1__fp": rng.standard_normal(X.shape)}
+        d = payload(cells, y)
+        d.update(names=np.array([f"{feature_set}{i}" for i in range(len(y))]),
+                 floor_models=np.array(["rand_s0", "rand_s1"]),
+                 feature_set=np.array(feature_set), split_id=np.array("test_split"))
+        np.savez(tmp_path / f"features_{feature_set}.npz", **d)
     out = tmp_path / "rep"
-    main(["--features", str(tmp_path / "features.npz"), "--out", str(out),
+    main(["--features", str(tmp_path / "features_holdout.npz"),
+          "--fit-features", str(tmp_path / "features_val.npz"), "--out", str(out),
           "--floor-models", "rand_s0", "--conditions", "planted", "--ks", "5",
           "--repeats", "1", "--n-jobs", "1"])
     mean = pd.read_csv(out / "probe_rank_grid_mean.csv")
@@ -520,9 +621,10 @@ def test_a_stamped_floor_net_is_never_a_student_even_if_not_named(tmp_path):
 
 # ── what the stage feeds the probes, and what its captions say ────────────────
 
-def _stage_file(path, floor=True, teacher_w4a4=True):
-    X, y = planted(n=200, d=20)
-    rng = np.random.default_rng(2)
+def _stage_file(path, floor=True, teacher_w4a4=True, feature_set="holdout", sample=None,
+                split_id="test_split"):
+    X, y = planted(n=200, d=20, sample=sample)
+    rng = np.random.default_rng(2 if sample is None else sample)
     cells = {"teacher|fp|fp|feat_teacher__fp": X,
              "s1|fp|fp|feat_s1__fp": X + 0.05 * rng.standard_normal(X.shape),
              "s1|w4a4|ptq_best|feat_s1__w4a4__ptq_best": X + 0.3 * rng.standard_normal(X.shape)}
@@ -532,8 +634,8 @@ def _stage_file(path, floor=True, teacher_w4a4=True):
     if floor:
         cells["rand_s0|fp|fp|feat_rand_s0__fp"] = rng.standard_normal(X.shape)
     d = payload(cells, y)
-    d.update(names=np.array([f"s{i}" for i in range(len(y))]), feature_set=np.array("holdout"),
-             split_id=np.array("test_split"),
+    d.update(names=np.array([f"{feature_set}{i}" for i in range(len(y))]),
+             feature_set=np.array(feature_set), split_id=np.array(split_id),
              floor_models=np.array(["rand_s0"] if floor else [], dtype=str))
     np.savez(path, **d)
     return str(path)
@@ -545,7 +647,10 @@ def _run_stage(tmp_path, monkeypatch, **kw):
     monkeypatch.setattr(prg.figures, "_finish",
                         lambda fig, path, caption, h_pad=None: seen.append((fig, path, caption)))
     out = tmp_path / "o"
-    prg.main(["--features", _stage_file(tmp_path / "f.npz", **kw), "--out", str(out),
+    prg.main(["--features", _stage_file(tmp_path / "f.npz", **kw),
+              "--fit-features", _stage_file(tmp_path / "f_val.npz", feature_set="val",
+                                            sample=100, **kw),
+              "--out", str(out),
               "--conditions", "planted", "--ks", "5,full", "--repeats", "1", "--n-jobs", "1"])
     return out, seen
 
@@ -555,18 +660,22 @@ def test_every_cell_is_a_full_rank_rotation_of_its_own_centred_features(monkeypa
     planted data cannot pin: every cell's projection, with its own per-dimension scales
     left alone, is a rotation of that cell's centred features in the teacher's basis."""
     from rsqr_eval import probe_rank_grid as prg
-    d, y = two_model_payload()
+    d, dv, y, yv = two_model_payloads()
     rng = np.random.default_rng(9)
-    d["feat_s1__w4a4__ptq_best"] = d["feat_s1__w4a4__ptq_best"] * rng.uniform(0.2, 5.0, 40)
+    scale = rng.uniform(0.2, 5.0, 40)
+    d["feat_s1__w4a4__ptq_best"] = d["feat_s1__w4a4__ptq_best"] * scale
+    dv["feat_s1__w4a4__ptq_best"] = dv["feat_s1__w4a4__ptq_best"] * scale
     seen = []
-    monkeypatch.setattr(prg, "probe_curve", lambda P, X, *a, **k: seen.append((P, X)) or [])
+    monkeypatch.setattr(prg, "val_fit_curve",
+                        lambda Pv, Xv, yv_, Pt, Xt, *a, **k: seen.append((Pv, Xv, Pt, Xt)) or [])
     cells = select_cells(d, ["teacher", "s1"], ["fp", "w4a4"], "ptq_best", "teacher")
-    sweep_grid(d, cells, ["planted"], [5, 40], teacher="teacher", folds=5, repeats=1,
+    sweep_grid(d, dv, cells, ["planted"], [5, 40], teacher="teacher", folds=5, repeats=1,
                seed=0, n_jobs=1)
     Vt, _ = spectrum.reference_basis(d["feat_teacher__fp"])
     assert len(seen) == 3
-    for P, X in seen:
-        assert np.allclose(P @ Vt, X - X.mean(0), atol=1e-8)
+    for Pv, Xv, Pt, Xt in seen:
+        assert np.allclose(Pt @ Vt, Xt - Xt.mean(0), atol=1e-8)
+        assert np.allclose(Pv @ Vt, Xv - Xv.mean(0), atol=1e-8)
 
 
 def test_without_floors_the_check_is_grid_wide_and_nothing_claims_retention(
@@ -593,3 +702,44 @@ def test_a_config_the_teacher_lacks_is_skipped_not_crashed_on(tmp_path, monkeypa
     assert "no teacher/w4a4 cell" in capsys.readouterr().out
     assert not [p for _, p, _ in seen if "w4a4" in p]
     assert "w4a4" in set(pd.read_csv(out / "probe_rank_grid.csv").config)
+
+
+@pytest.mark.parametrize("kw, match", [
+    (dict(split_id="other_split"), "different partitions"),
+    (dict(feature_set="holdout"), "'val'"),
+])
+def test_the_stage_refuses_val_features_from_another_partition(tmp_path, kw, match):
+    """(f) The same checks as analyze: the val file must be official val of the same split."""
+    from rsqr_eval import probe_rank_grid as prg
+    with pytest.raises(SystemExit, match=match):
+        prg.main(["--features", _stage_file(tmp_path / "f.npz"),
+                  "--fit-features", _stage_file(tmp_path / "f_val.npz",
+                                                **dict(dict(feature_set="val", sample=100),
+                                                       **kw)),
+                  "--out", str(tmp_path / "o"), "--conditions", "planted", "--ks", "5",
+                  "--repeats", "1", "--n-jobs", "1"])
+    assert not (tmp_path / "o" / "probe_rank_grid.csv").exists()
+
+
+def test_the_val_features_are_required_by_the_stage(tmp_path):
+    from rsqr_eval import probe_rank_grid as prg
+    with pytest.raises(SystemExit):
+        prg.main(["--features", _stage_file(tmp_path / "f.npz"), "--out", str(tmp_path / "o"),
+                  "--conditions", "planted"])
+
+
+def test_figures_only_refuses_rows_without_the_val_fit_stamp(tmp_path):
+    """A probe_rank_grid.csv from before 2026-11-11 (C by CV inside the holdout) is not
+    re-summarised as if it were val-fit (review of the probe unit)."""
+    from rsqr_eval.probe_rank_grid import main
+    X, y = planted()
+    d, dv = payload({"teacher|fp|fp|feat_teacher__fp": X}, y), payload(
+        {"teacher|fp|fp|feat_teacher__fp": planted(sample=100)[0]}, planted(sample=100)[1])
+    cells = select_cells(d, ["teacher"], ["fp"], "ptq_best", "teacher", [])
+    df, _ = sweep_grid(d, dv, cells, ["planted"], [5], teacher="teacher", folds=5,
+                       repeats=1, seed=0, n_jobs=1)
+    assert set(df.estimator) == {"val_fit"}
+    df.drop(columns="estimator").to_csv(tmp_path / "probe_rank_grid.csv", index=False)
+    with pytest.raises(SystemExit, match="not made by the val-fit probe"):
+        main(["--features", "unused.npz", "--fit-features", "unused_val.npz",
+              "--out", str(tmp_path), "--figures-only"])

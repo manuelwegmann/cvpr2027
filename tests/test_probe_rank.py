@@ -28,20 +28,31 @@ from rsqr_eval._probe_rank import (AUROC_LEFT, AUROC_RIGHT, PCA, RAW, cumulative
 from rsqr_eval.probe_rank_grid import sweep_grid
 
 
-def planted(n=600, d=60, rank=3, noise=0.4, seed=0):
+def planted(n=600, d=60, rank=3, noise=0.4, seed=0, sample=None):
     """Features whose label depends only on the leading `rank` directions.
 
     The signal sits in the high-variance block and the rest is noise at a smaller scale, so
     the PCA basis orders the informative directions first. `noise` sets the width of the
     spectrum, which is what decides whether whitening the tail is harmless or fatal.
+    `sample` draws other scans from the same structure (the val side of the same model).
     """
     rng = np.random.default_rng(seed)
     Q, _ = np.linalg.qr(rng.standard_normal((d, d)))
-    latent = rng.standard_normal((n, d))
+    if sample is None:
+        latent = rng.standard_normal((n, d))
+        latent[:, :rank] *= 6.0
+        latent[:, rank:] *= noise
+        y = (latent[:, :rank] @ rng.standard_normal(rank) > 0).astype(int)
+        return latent @ Q.T, y
+    # The same label direction as the `sample=None` draw (the draw after Q and the
+    # latents), applied to latents drawn from `sample`.
+    ref = np.random.default_rng(seed)
+    ref.standard_normal((d, d)), ref.standard_normal((n, d))
+    w = ref.standard_normal(rank)
+    latent = np.random.default_rng(sample).standard_normal((n, d))
     latent[:, :rank] *= 6.0
     latent[:, rank:] *= noise
-    y = (latent[:, :rank] @ rng.standard_normal(rank) > 0).astype(int)
-    return latent @ Q.T, y
+    return latent @ Q.T, (latent[:, :rank] @ w > 0).astype(int)
 
 
 def teacher_only(X, labels, names):
@@ -118,26 +129,34 @@ def test_both_rows_use_the_unscaled_probe():
 
 
 def test_fold_seeds_match_the_analyze_stage_scheme():
-    """`seed + 1000 * condition_index` is what makes these numbers pairable with
-    probe_results.csv, and nothing else in the tree tests that contract."""
+    """`seed + 1000 * condition_index` on the VAL labels is what makes these numbers
+    pairable with probe_results.csv (METHOD D4: C by CV inside val), and nothing else in the
+    tree tests that contract."""
     X, y = planted(n=400, d=40)
+    Xv, yv = planted(n=400, d=40, sample=50)
     # Two conditions; the one under test sits at index 1, so a plain `seed` would be wrong.
     labels = np.column_stack([1 - y, y]).astype(np.float32)
+    labels_v = np.column_stack([1 - yv, yv]).astype(np.float32)
     names = ["other", "planted"]
 
-    df, _ = sweep_grid(teacher_only(X, labels, names), TEACHER_FP, ["planted"], [10],
+    df, _ = sweep_grid(teacher_only(X, labels, names), teacher_only(Xv, labels_v, names),
+                       TEACHER_FP, ["planted"], [10],
                        teacher="teacher", folds=5, repeats=1, seed=7, n_jobs=1)
-    got = df[df.probe == PCA].auc.iloc[0]
+    got = df[df.probe == PCA].iloc[0]
 
-    right = probing.folds_for(y, 5, 1, 7 + 1000 * 1)
-    wrong = probing.folds_for(y, 5, 1, 7)
+    right = probing.folds_for(yv, 5, 1, 7 + 1000 * 1)
+    wrong = probing.folds_for(yv, 5, 1, 7)
     # Non-vacuous: the two partitions really are different.
     assert not np.array_equal(right[0][0][1], wrong[0][0][1])
 
-    Vt, _ = spectrum.reference_basis(X)
-    P = spectrum.project(X, Vt)[:, :10]
-    want, _ = probing.evaluate_cell(P, y, right, estimator=probing.unscaled)
-    assert got == pytest.approx(want["auc"], abs=1e-12)
+    Vt, _ = spectrum.reference_basis(X)                   # basis from the TEST features
+    P, Pv = spectrum.project(X, Vt)[:, :10], spectrum.project(Xv, Vt)[:, :10]
+    want, _ = probing.val_fit_auc(Pv, yv, P, y, right, estimator=probing.unscaled)
+    assert (got.auc, got.cv_auc) == pytest.approx((want["auc"], want["cv_auc"]), abs=1e-12)
+    curve = [got[f"cv_auc_C{c}"] for c in want["curve"]]
+    assert curve == pytest.approx(list(want["curve"].values()), abs=1e-12)
+    other, _ = probing.val_fit_auc(Pv, yv, P, y, wrong, estimator=probing.unscaled)
+    assert curve != pytest.approx(list(other["curve"].values()), abs=1e-12)  # non-vacuous
 
 
 # ── the shape of the curve ─────────────────────────────────────────────────
@@ -146,10 +165,13 @@ def test_sweep_recovers_the_planted_rank():
     """AUROC must climb to the planted rank and saturate there, through the module."""
     rank = 3
     X, y = planted(rank=rank)
-    labels, names = y.astype(np.float32).reshape(-1, 1), ["planted"]
+    Xv, yv = planted(rank=rank, sample=50)
+    names = ["planted"]
     D = X.shape[1]
 
-    df, _ = sweep_grid(teacher_only(X, labels, names), TEACHER_FP, names, [1, rank, D],
+    df, _ = sweep_grid(teacher_only(X, y.astype(np.float32).reshape(-1, 1), names),
+                       teacher_only(Xv, yv.astype(np.float32).reshape(-1, 1), names),
+                       TEACHER_FP, names, [1, rank, D],
                        teacher="teacher", folds=5, repeats=1, seed=0, n_jobs=1)
     auc = df[df.probe == PCA].set_index("k").auc
     assert auc[1] < auc[rank]

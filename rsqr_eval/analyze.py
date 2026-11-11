@@ -1,7 +1,18 @@
 """Stage 3 for WEIGHT + ACTIVATION quantization — probe the grid, write tables and figures.
 
     python -m rsqr_eval.analyze --features runs/<replicate>/grid/features.npz \
-        --out runs/<replicate>/grid/report
+        --fit-features runs/<replicate>/grid_val/features.npz \
+        --conditions runs/pillar0_seeds/conditions.json --out runs/<replicate>/grid/report
+
+**The probe (METHOD D4, decided 2026-11-11): fit on official val, scored on official
+test.** `--features` are the test features (`extract --feature-set holdout`), `--fit-features`
+the val features of the same grid (`extract --feature-set val`, same split_id, same cells).
+Per (model, cell, condition), `-1` labels are masked on each side; C is chosen by stratified
+5-fold cross-validation inside val repeated 5 times (the highest mean AUROC over the 25
+held-out folds; folds shared across every cell), the probe is refit on all of val and scored
+once on test. That test AUROC is the only estimator: the headline quantities, absolute
+AUROC and signal retained are all on it. One fit and one score per cell, so there is no
+per-repeat spread; the within-replicate interval is the condition bootstrap.
 
 One entry point per job type. This one covers grids where both weights and activations are
 quantized (`w4a4`, `w3a4`, ...); accuracy-metric benchmarks go through `analyze_cls`. They
@@ -26,12 +37,13 @@ Three figures, the same three every job type produces:
   fig2_did.png        difference-in-differences against the teacher, per config
   fig3_fidelity.png   centred cosine to TEACHER full-precision features
 
-The endpoint statistics are on by default (`--no-stats` for a quick look): nested-CV AUROC
-for every cell, and both D5 endpoints -- DiD and the quantized gap -- at the primary
-(`--endpoint-config`, w4a4) and secondary (`--secondary-config`, w3a4) cells, with
-condition-bootstrap CIs and the conditions won, from the stored out-of-fold scores (no
-p-values, METHOD D5 2026-11-09). The same numbers go to endpoints.csv for the
-cross-replicate report.
+The endpoint statistics are on by default (`--no-stats` for a quick look): both D5
+endpoints -- DiD and the quantized gap -- at the primary (`--endpoint-config`, w4a4) and
+secondary (`--secondary-config`, w3a4) cells and, as descriptive rows, at every other
+quantized cell, with condition-bootstrap CIs and the conditions won (no p-values, METHOD D5
+2026-11-09). The same numbers go to endpoints.csv (estimator "val_fit") for the
+cross-replicate report. test_scores.npz keeps every probe's decision scores on the test
+scans, with the test labels.
 """
 
 import argparse

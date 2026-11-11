@@ -1,17 +1,26 @@
 """Is the label information still inside the teacher's leading subspace after quantization?
 
     python -m rsqr_eval.probe_rank_grid --features runs/<rN>/grid/features.npz \
+        --fit-features runs/<rN>/grid_val/features.npz \
+        --conditions runs/pillar0_seeds/conditions.json \
         --out runs/<rN>/grid/report/probe_rank_grid
 
 **Descriptive (METHOD D7).** The pre-registered geometry endpoint is rho@10 from
 `spectrum.py`; this arm is reported as mean ± s.d. across replicates.
 
 **One basis for every cell: the teacher's full-precision top-k, unstandardised.** The
-teacher-FP principal components are computed once on the raw teacher-FP features -- the
-basis `spectrum.py`'s rho@k is defined in, so the two arms speak about the same space -- and
-every cell is projected onto them unchanged, so a given k means the same directions for the
-teacher and for a student and the two are commensurable. There is exactly one variance
-curve, and each figure is the teacher's curve with a second probe line added.
+teacher-FP principal components are computed once on the raw teacher-FP features of the
+TEST scans (official test; label-free, METHOD D7 2026-11-11) -- the basis `spectrum.py`'s
+rho@k is defined in, so the two arms speak about the same space -- and every cell is
+projected onto them unchanged, so a given k means the same directions for the teacher and
+for a student and the two are commensurable. There is exactly one variance curve, and each
+figure is the teacher's curve with a second probe line added.
+
+**Fit on val, scored on test (METHOD D4/D7, 2026-11-11).** Both the val features
+(`--fit-features`) and the test features (`--features`) of every cell are projected onto
+that one basis. For every k, and for the anchor, C is chosen by 5-fold x 5-repeat
+cross-validation inside val (folds shared across every cell and k), the unscaled probe is
+refit on all of val and scored once on test (`_probe_rank.val_fit_curve`).
 
 **What this measures, which the project does not otherwise have:**
 
@@ -23,10 +32,10 @@ coordinates but keeps the information in the same k directions scores full marks
 deliberate -- it isolates subspace alignment from coordinate drift -- but it must be stated,
 or the numbers will be read as frozen-transfer numbers, which they are not.
 
-**Every cell gets its own anchor row**: the same unscaled probe on its unprojected features
-(`_probe_rank.probe_curve`). Projecting onto all D components is a rotation of the cell's
-own centred features, so k=D reproduces that anchor exactly for every cell, and the
-tolerance check applies grid-wide.
+**Every cell gets its own anchor row**: the same unscaled val-fit probe on its unprojected
+features. Projecting onto all D components is a rotation of the cell's own centred
+features, so k=D reproduces that anchor exactly for every cell (up to solver tolerance),
+and the tolerance check applies grid-wide.
 
 **Retention uses ONE common denominator and the replicate's own floor** (METHOD D6, D7):
 for each (model, config, k), 100% is the teacher's full-precision anchor and 0% is the
@@ -53,12 +62,17 @@ import numpy as np
 import pandas as pd
 
 from rsqr_eval import _slurm, figures, probing, spectrum            # noqa: E402
-from rsqr_eval._analysis import check_conditions, load_features     # noqa: E402
+from rsqr_eval._analysis import (                                   # noqa: E402
+    check_conditions, check_val_counts, load_features, load_val_features, masked_labels)
 from rsqr_eval._probe_rank import (                                 # noqa: E402
     AUROC_LEFT, AUROC_RIGHT, DEFAULT_KS, PCA, RAW, RETENTION_LIM, cumulative_variance,
     diagnostics_note, draw_variance, endpoint_gap, legend, n_workers, parse_ks,
-    probe_curve, twin_axes)
-from rsqr_eval.labels import MISSING, resolve_conditions            # noqa: E402
+    twin_axes, val_fit_curve)
+from rsqr_eval.labels import resolve_conditions                     # noqa: E402
+
+# The one Pillar-0 estimator (METHOD D4/D7, 2026-11-11), stamped into both output CSVs and
+# checked by seeds_report and --figures-only.
+ESTIMATOR = "val_fit"
 
 BY = ("condition", "model", "config")
 
@@ -89,43 +103,52 @@ def select_cells(payload, models: Sequence[str], configs: Sequence[str], scheme:
     return cells
 
 
-def sweep_grid(payload, cells, conditions, ks, *, teacher, folds, repeats, seed, n_jobs):
-    """Probe every (cell, condition, k) through ONE fixed teacher-FP map.
+def sweep_grid(payload, val_payload, cells, conditions, ks, *, teacher, folds, repeats,
+               seed, n_jobs):
+    """Probe every (cell, condition, k) through ONE fixed teacher-FP map, fit on val and
+    scored on test (METHOD D4/D7, 2026-11-11).
 
-    Cells are the outer loop so each projection is computed once; fold sets are built per
-    condition up front and reused across every cell, so all cell-to-cell comparisons are
-    paired on identical splits.
+    `payload` is the test features, `val_payload` the val features of the same cells. The
+    basis is the raw teacher-FP PCA of the TEST scans (`spectrum.reference_basis`, label-free);
+    val features never enter it. Cells are the outer loop so each projection is computed
+    once; the val fold sets are built per condition up front (`folds_for(y_val, folds,
+    repeats, seed + 1000 * condition index)`, as in analyze) and reused across every cell
+    and k, so all cell-to-cell comparisons are paired on identical splits.
     """
     T = np.asarray(payload[f"feat_{teacher}__fp"], dtype=np.float64)
-    Vt, eigenvalues = spectrum.reference_basis(T)     # raw teacher-FP basis (METHOD D7)
+    Vt, eigenvalues = spectrum.reference_basis(T)     # raw teacher-FP basis on TEST (D7)
     cum_var = cumulative_variance(eigenvalues)
 
-    labels = payload["labels"]
     names = [str(s) for s in payload["label_names"]]
-    masks, ys, fold_sets = {}, {}, {}
+    lab, fold_sets = {}, {}
     for cond in conditions:
-        ci = names.index(cond)
-        y_all = labels[:, ci]
-        masks[cond] = y_all != MISSING
-        ys[cond] = y_all[masks[cond]].astype(int)
-        fold_sets[cond] = probing.folds_for(ys[cond], folds, repeats, seed + 1000 * ci)
+        lab[cond] = (masked_labels(payload, cond), masked_labels(val_payload, cond))
+        yv = lab[cond][1][1]
+        check_val_counts(yv, cond, folds)
+        fold_sets[cond] = probing.folds_for(yv, folds, repeats,
+                                            seed + 1000 * names.index(cond))
 
     rows = []
     for cell in cells:
-        X = np.asarray(payload[cell["key"]], dtype=np.float64)
-        # Centred by its OWN mean inside `project`, as spectrum.py does, so this is a
-        # statement about spread rather than translation.
-        P = spectrum.project(X, Vt)
+        Xt = np.asarray(payload[cell["key"]], dtype=np.float64)
+        Xv = np.asarray(val_payload[cell["key"]], dtype=np.float64)
+        # Each set is centred by its OWN mean inside `project`, as spectrum.py does. For
+        # the probe that is harmless: the probe is fit on val and applied to test, and
+        # centring test by its own mean rather than val's shifts every test row by the same
+        # vector, hence every test score by the same constant, and AUROC is invariant to a
+        # constant shift of the scores.
+        Pt, Pv = spectrum.project(Xt, Vt), spectrum.project(Xv, Vt)
         for cond in conditions:
-            m = masks[cond]
-            rows.extend(probe_curve(P[m], X[m], ys[cond], fold_sets[cond], ks, cum_var,
-                                    {"condition": cond, "model": cell["model"],
-                                     "config": cell["config"], "scheme": cell["scheme"]},
-                                    n_jobs))
+            (mt, yt), (mv, yv) = lab[cond]
+            rows.extend(val_fit_curve(Pv[mv], Xv[mv], yv, Pt[mt], Xt[mt], yt,
+                                      fold_sets[cond], ks, cum_var,
+                                      {"condition": cond, "model": cell["model"],
+                                       "config": cell["config"], "scheme": cell["scheme"]},
+                                      n_jobs))
         print(f"[probe_rank_grid] probed {cell['model']}/{cell['config']} "
               f"({len(conditions)} conditions x {len(ks)} ranks + anchor)")
 
-    return pd.DataFrame(rows), cum_var
+    return pd.DataFrame(rows).assign(estimator=ESTIMATOR), cum_var
 
 
 def denominator(df: pd.DataFrame, teacher: str) -> pd.Series:
@@ -259,8 +282,9 @@ def draw_pair(s, teacher, student, config, out, head, note, floor=None):
           head + "Both axes span their full attainable range and are NOT fitted to the "
                  "data, so the gap between the curves is not an authored quantity. "
           + floor_clause +
-          "C is selected on the reported metric, so absolute AUROC is optimistic -- "
-          "equally for both models, so the comparison is sound. " + note,
+          "Probes fit on official val (C by 5x5 cross-validation inside val) and scored "
+          "once on official test; the basis is computed on the test scans' teacher-FP "
+          "features, label-free. " + note,
           col="auc_mean", left=AUROC_LEFT, right=AUROC_RIGHT,
           title=f"Probe AUROC in the {teacher}-FP top-k subspace - {config}",
           ylabel="mean AUROC over conditions",
@@ -285,7 +309,13 @@ def draw_pair(s, teacher, student, config, out, head, note, floor=None):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--features", action="append", required=True)
+    ap.add_argument("--features", action="append", required=True,
+                    help="test features (official test): the basis is computed on their "
+                         "teacher-FP cell and every probe is scored on them")
+    ap.add_argument("--fit-features", action="append", required=True,
+                    help="val features (official val, `extract --feature-set val`) of the "
+                         "same grid, where every probe is fit (METHOD D4/D7). Repeatable; "
+                         "must share the test files' split_id, cells and label columns")
     ap.add_argument("--out", required=True)
     ap.add_argument("--teacher", default="teacher",
                     help="supplies the basis and the retention denominator")
@@ -314,10 +344,12 @@ def main(argv=None):
                          "comma-separated list; must be the one analyze used. Required "
                          "unless --figures-only")
     ap.add_argument("--ks", default=DEFAULT_KS)
-    ap.add_argument("--folds", type=int, default=5)
-    ap.add_argument("--repeats", type=int, default=5)
+    ap.add_argument("--folds", type=int, default=5,
+                    help="folds of the val cross-validation that chooses C (METHOD D4)")
+    ap.add_argument("--repeats", type=int, default=5,
+                    help="repeats of that val cross-validation")
     ap.add_argument("--seed", type=int, default=0,
-                    help="must match the analyze stage")
+                    help="val fold seed; must match the analyze stage")
     ap.add_argument("--n-jobs", type=int, default=0, help="0 = the allocated cores")
     ap.add_argument("--figures-only", action="store_true")
     _slurm.add_argument(ap)
@@ -337,6 +369,7 @@ def main(argv=None):
         print(f"[probe_rank_grid] --figures-only: reusing {len(df)} probes")
     else:
         d = load_features(args.features, args.teacher)
+        dv = load_val_features(args.fit_features, args.teacher, d, args.features)
         if f"feat_{args.teacher}__fp" not in d:
             sys.exit(f"[probe_rank_grid] no feat_{args.teacher}__fp in the features file")
 
@@ -373,16 +406,19 @@ def main(argv=None):
         D = int(d[f"feat_{args.teacher}__fp"].shape[1])
         ks = parse_ks(args.ks, D)
         print(f"[probe_rank_grid] {len(cells)} cells, {len(conditions)} conditions, "
-              f"k in {ks}, basis = {args.teacher}/fp (D={D})")
+              f"k in {ks}, basis = {args.teacher}/fp on test (D={D}); fit on val, "
+              f"scored on test")
 
-        df, cum_var = sweep_grid(d, cells, conditions, ks, teacher=args.teacher,
+        df, cum_var = sweep_grid(d, dv, cells, conditions, ks, teacher=args.teacher,
                                  folds=args.folds, repeats=args.repeats, seed=args.seed,
                                  n_jobs=n_workers(args.n_jobs))
         df.to_csv(csv_path, index=False)
 
         with open(os.path.join(args.out, "probe_rank_grid_provenance.json"), "w") as fh:
-            json.dump({"features": list(args.features), "teacher": args.teacher,
-                       "basis": f"{args.teacher}/fp (raw, unstandardised)",
+            json.dump({"features": list(args.features),
+                       "fit_features": list(args.fit_features), "teacher": args.teacher,
+                       "basis": f"{args.teacher}/fp on test (raw, unstandardised)",
+                       "estimator": "val_fit (C by val CV, refit on val, scored on test)",
                        "models": list(models), "floor_models": list(floor_models),
                        "configs": configs, "scheme": args.scheme,
                        "conditions": list(conditions), "ks": [int(k) for k in ks], "D": D,
@@ -407,7 +443,13 @@ def main(argv=None):
         fl = None
         floor_note = ("No floor nets in the features file and no --floor-models: retention "
                       "is not computed (there is no chance-level fallback, METHOD D6).")
+    # A rows file from before 2026-11-11 (C by CV inside the holdout) carries no stamp, so
+    # --figures-only on it is refused rather than re-summarised as if it were val-fit.
+    if "estimator" not in df.columns or set(map(str, df.estimator)) != {ESTIMATOR}:
+        sys.exit(f"[probe_rank_grid] {csv_path} was not made by the val-fit probe "
+                 f"({ESTIMATOR!r}, METHOD D4/D7 2026-11-11); re-run without --figures-only")
     s = summarize(df, args.teacher, floor_models)
+    s["estimator"] = ESTIMATOR
     s.to_csv(os.path.join(args.out, "probe_rank_grid_mean.csv"), index=False)
 
     if floor_models:
@@ -447,8 +489,9 @@ def main(argv=None):
             if s[(s.model == student) & (s.config == config)].empty:
                 continue
             head = (f"Descriptive (METHOD D7). Every cell projected onto ONE fixed basis -- "
-                    f"the raw {args.teacher}-FP principal components -- and probes refit "
-                    f"on the leading k components, without a scaler on the components. "
+                    f"the raw {args.teacher}-FP principal components of the test scans -- "
+                    f"and probes fit on val and scored on test on the leading k components, "
+                    f"without a scaler on the components. "
                     f"Measures whether the label information is still inside that subspace; "
                     f"insensitive to rotation WITHIN it, so these are not frozen-transfer "
                     f"numbers. This pair is drawn from a larger grid and was chosen after "
