@@ -61,7 +61,7 @@ choice (2026-10-20).
 | A1 | Backbones: Pillar-0 (CT) and STL-10 ResNet18 + ViT-B/16 | `AGREED` | keep 3 adapters, remove the rest |
 | A2 | Scan universe: **the full Merlin set on Gefion, 25,275 scans** (volume ∩ report ∩ label row); was the 5,042 Hendrix scans. **Partitioned by Merlin's official train/val/test column** (patient-disjoint) | `AGREED` 2026-11-10 (the user); supersedes 2026-11-09. Official split `AGREED` 2026-11-11 | built (scan index, unit C); fix (read the official column) |
 | A3 | Split sizes (Pillar-0): **test = official test (5,082)**, fixed for every replicate; **val = official val (5,018)**: probes are fit on all of it, early stopping uses a fixed random 1,000 of it per replicate; **calib 256 / dev 256** drawn per replicate from official train and kept out of training; **train = the rest of official train (14,663)** | `AGREED` 2026-11-11 (the user); supersedes the 2026-11-09 random 2,500 / 256 / 256 / 2,030 | fix |
-| A4 | Training budget (Pillar-0): optimizer steps matched to the Hendrix pilot's, cosine stepped per optimizer step (C2b) | `AGREED` 2026-11-09 (20 epochs); reopened 2026-11-10 by A2; **step matching agreed in principle 2026-11-11; the exact step count → OPEN** (scheduler unit) | fix (scheduler unit) |
+| A4 | Training budget (Pillar-0): **36,540 optimizer steps**, the Hendrix pilot's (20 epochs × 1,827 scans, batch 1); ~2.5 passes over the 14,663 train scans | `AGREED` 2026-11-09 (20 epochs); reopened 2026-11-10 by A2; **36,540 steps `AGREED` 2026-11-11** | fix (scheduler unit) |
 | A5 | Condition admission: minimum positives and negatives from label counts only, **on official val and on official test** | `AGREED` 2026-10-21; threshold **50/50** `AGREED` 2026-11-09; val + test `AGREED` 2026-11-11 (21 conditions) | fix |
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
 | A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
@@ -485,10 +485,10 @@ choice (2026-10-20).
 | C1 | Bit grid w, a ∈ [4, 8], 25 cells, a fresh draw per micro-batch | `AGREED` | keep |
 | C1b | Cells drawn **i.i.d. uniform** in training (validation keeps its fixed cycle) | `AGREED` 2026-10-21 | fix |
 | C2 | Loss 1 − cos; Adam with defaults; no weight decay, no grad clipping | `AGREED` keep 2026-10-21 | keep |
-| C2b | LR schedule: cosine to 0, **stepped per optimizer step**, over a step count matched to the Hendrix pilot (A4) | `AGREED` keep 2026-10-21; per-epoch stepping `AGREED` 2026-11-09; **per-step, Hendrix-matched, agreed in principle 2026-11-11 → details OPEN** (scheduler unit) | fix (scheduler unit) |
+| C2b | LR schedule: cosine to 0, **stepped per optimizer step**, over the 36,540 steps of A4 (Pillar-0) | `AGREED` keep 2026-10-21; per-epoch stepping `AGREED` 2026-11-09; **per-step over 36,540 `AGREED` 2026-11-11** | fix (scheduler unit) |
 | C3 | One definition of a percentile clip: two-sided pX everywhere | `AGREED` 2026-10-21 | fix |
 | C4 | No dropout or stochastic depth is active (asserted) | `AGREED` 2026-10-21 | build (assert) |
-| C5 | Early stopping **on**; checkpoint = centre of the best 3-epoch window; **patience 5**; validated on **a fixed random 1,000 of official val** (Pillar-0) | `AGREED` (on); window 3 / patience 5 `AGREED` 2026-11-09 (Pillar-0); validation set `AGREED` 2026-11-11; window/patience in steps → OPEN (scheduler unit) | fix |
+| C5 | Early stopping **on**; validated on **a fixed random 1,000 of official val** **every 3,654 optimizer steps** (10 rounds); checkpoint = centre of the best **3-round** window; **patience 3 rounds** (Pillar-0) | `AGREED` (on); window 3 / patience 5 epochs `AGREED` 2026-11-09; validation set `AGREED` 2026-11-11; **cadence 3,654 steps, window 3, patience 3 `AGREED` 2026-11-11** | fix |
 | C6 | BatchNorm: Pillar-0 T\* recalibrated and folded; STL-10 published, frozen | `AGREED` keep 2026-10-21; G1 `AGREED`; **recalibrated confirmed with the official preprocessing 2026-11-09** | keep |
 | C7 | Teacher-feature cache keyed, including precision | `AGREED` 2026-10-21 | fix |
 | C8 | Seeding: the replicate seed drives split, torch and loader; bit draw unseeded | `AGREED` | keep |
@@ -520,6 +520,17 @@ choice (2026-10-20).
     exact step count (from the pilot's records), the validation cadence in steps and C5's
     window and patience in validation evaluations are decided in the scheduler unit,
     before any training job.
+  - **Decided 2026-11-11 (the user), Pillar-0: 36,540 optimizer steps.** The pilot trained
+    on 1,827 scans (the 90/10 cut of its 2,030-scan pool) at batch 1 without accumulation,
+    for 20 epochs: 20 × 1,827 = 36,540 steps (`examples/pillar0_seed_l40s.sh` records the
+    1,827 / 203 cut). `CosineAnnealingLR(T_max=36540, eta_min=0)` is stepped after every
+    optimizer step. Over the 14,663 train scans that is ~2.49 passes; the train loader
+    reshuffles (seeded, C8) at every pass, and training crosses pass boundaries without a
+    break. *Difference from the pilot, stated:* the pilot's LR was a 20-step staircase
+    (constant within an epoch); here it is the smooth cosine through the same start, end
+    and number of steps. A run that stops early still never reaches the lowest rates.
+  - The epoch-stepped path stays in `rsqr.fit` for STL-10 (its budget is open question 2)
+    and for reproducing earlier runs; Pillar-0 runs use the step mode.
 - **C3. Percentile semantics.**
   - *Archive:* the training observer clips **0.1% per tail** (`p_low=0.1, p_high=99.9`,
     `rsqr/ptq.py:530`).
@@ -554,7 +565,18 @@ choice (2026-10-20).
     matters once validation runs several times per epoch. The teacher cache covers the
     1,000 as well. *Fixed with the scheduler unit:* window and patience, now counted in
     epochs, have to be restated in validation evaluations, since a run is under 3 epochs.
-  - **Decided 2026-11-09 (the user), Pillar-0:** window 3, **patience 5**. Training stops
+  - **Decided 2026-11-11 (the user), Pillar-0: validation every 3,654 optimizer steps
+    (10 rounds over A4's 36,540), window 3 rounds, patience 3 rounds.** A round is 3,654
+    steps of training followed by one validation on the 1,000 early-stopping scans (all 25
+    cells, fixed cycle, as before). The checkpoint is the middle round of the best 3-round
+    moving average of the validation loss; training stops after 3 rounds with a full window
+    and no new best, so the earliest stop is round 6 of 10 (step 21,924). Chosen over a
+    1,827-step cadence (20 rounds, window 3 / patience 5) for cost: each round also reads
+    out fp fidelity, so it is two passes over the 1,000 scans (~16-40 min), ~3-7 h over 10
+    rounds instead of ~5-13 h over 20. The coarser grid means the selected checkpoint is
+    one of 10 states, 3,654 steps apart.
+  - **Decided 2026-11-09 (the user), Pillar-0 (superseded 2026-11-11 by the entry above):**
+    window 3, **patience 5**. Training stops
     after 5 epochs with a full window and no new best, so the earliest stop is epoch 8 of
     20; the archive's 10 could not stop before epoch 13 and would almost never fire.
     `train.py`'s default is 5, and `examples/pillar0_seeds.sh` passes both values
@@ -1143,3 +1165,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-11 | C5 | Early stopping validates on a fixed random 1,000 of official val (replicate seed), replacing the 90/10 cut inside the train pool. Window/patience in steps go to the scheduler unit. |
 | 2026-11-11 | A4, C2b | Agreed in principle: cosine stepped per optimizer step over the Hendrix pilot's step count (~2.5 epochs of the new pool). Exact count, validation cadence: scheduler unit, before any training job. |
 | 2026-11-11 | D4 | Pillar-0 probes: C by CV on official val, refit on all of val, scored once on official test (replaces 5×5 CV inside the holdout). Inner-CV details, swept C, PCA probes and the ρ@10 basis set: probe unit. |
+| 2026-11-11 | A4, C2b, C5 | Pillar-0 budget 36,540 optimizer steps (= the Hendrix pilot's 20 × 1,827, batch 1); cosine to 0 stepped per optimizer step over them; validation every 3,654 steps (10 rounds) on the 1,000 early-stopping scans; window 3 rounds, patience 3 rounds (earliest stop round 6). The user. |

@@ -2,8 +2,7 @@
 
 > **Redrafted 2026-11-10 for the full Merlin set on Gefion (METHOD A2), and 2026-11-11 for
 > Merlin's official split; not binding until committed.** Values still open are marked
-> `[DECIDE]`: the training budget and validation cadence in steps (A4, C2b, C5; scheduler
-> unit) and the probe's inner-CV details (D4; probe unit). It
+> `[DECIDE]`: the probe's inner-CV details (D4; probe unit). It
 > becomes the pre-registration when the file is committed, **before the first experiment
 > job**. The commit's hash and date are the proof of registration.
 > Allowed before that commit, because none of it touches a label together with a feature:
@@ -136,15 +135,17 @@ statistics, frozen.
 - **Optimiser [C2, A10]:** Adam (0.9, 0.999, 1e-8), no weight decay, no gradient
   clipping. lr 3e-5 for Pillar-0 (carried over from the pilot, not re-tuned), batch 1. For
   STL-10, see §10.
-- **Budget and schedule [A4, C2b]:** the Hendrix pilot's number of optimizer steps
-  `[DECIDE: exact count]` over the 14,663 training scans (under 3 epochs). Learning rate:
-  cosine from 3e-5 to 0, stepped per optimizer step over that count; a run that stops
-  early never reaches the lowest rates.
+- **Budget and schedule [A4, C2b]:** **36,540 optimizer steps**, the Hendrix pilot's
+  (20 epochs × 1,827 scans, batch 1), over the 14,663 training scans (~2.5 passes, the
+  batch order reshuffled at each pass). Learning rate: cosine from 3e-5 to 0, stepped
+  after every optimizer step over the 36,540 (the pilot stepped it once per epoch); a run
+  that stops early never reaches the lowest rates.
 - **Early stopping [C5]:** on, validated on the replicate's 1,000 early-stopping scans
-  from official val (label-free). The validation loss is averaged over a moving window
-  `[DECIDE: window and patience in validation evaluations, and the cadence in steps]`, and
-  the saved checkpoint is the middle evaluation of the best window. The checkpoint carries
-  that evaluation's observer ranges.
+  from official val (label-free) **every 3,654 optimizer steps** (10 rounds). The
+  validation loss is averaged over a moving window of **3 rounds**, and the saved
+  checkpoint is the middle round of the best window. Training stops after **3 rounds**
+  without a new best, so the earliest stop is round 6. The checkpoint carries that round's
+  observer ranges.
 - **Precision [B8]:** training in bf16. The validation loss stays in bf16, because it only
   selects the checkpoint and is never reported.
 - **No stochastic layers [C4]:** training refuses to start if any dropout or
@@ -287,8 +288,9 @@ budget, number of replicates and decomposition tracking), committed before its f
   splits [A2, A3]; one fixed test set for all replicates.
 - Probes fit on official val and scored on official test, replacing 5×5 CV inside the
   holdout [D4].
-- Early stopping on 1,000 official-val scans instead of a 90/10 cut of the train pool; the
-  cosine stepped per optimizer step over the pilot's step count [C5, C2b, A4].
+- Early stopping on 1,000 official-val scans instead of a 90/10 cut of the train pool,
+  every 3,654 steps, window 3 / patience 3 rounds; the cosine stepped per optimizer step
+  over the pilot's 36,540 steps [C5, C2b, A4].
 - Conditions admitted by a pre-registered count rule on val and test, not by a frozen list
   [A5].
 - STL-10 is left to a later amendment [F].
@@ -351,3 +353,4 @@ reported as such in the paper.
 | 2026-11-09 | 3 replicates (D5); QAT arm not run (E); no GPU type required, one extract job per replicate's grid (A9); limitations renumbered (n = 3 added, QAT-only ones removed). |
 | 2026-11-10 | Redrafted for the full Merlin set on Gefion (METHOD A2, the user): 25,275 scans (§2); the 5,042 universe, its representativeness check and the 16-condition list removed; split sizes, budget and condition list back to `[DATA TALK]` (A3, A4, A5); patient caveat; teacher provenance checked (§5.1); label audit re-run on the full set (§4); hardware = Gefion H100 (§11); limitations 11-13 replaced. |
 | 2026-11-11 | Merlin's official split (METHOD A2/A3, the user and the supervisor): test = official test, val = official val (probes fit there; 1,000 for early stopping), calib/dev from official train; admission on val and test (21 counted); probe fit on val and scored on test (D4); per-step cosine over the pilot's step count (A4/C2b; exact values `[DECIDE]`); §2, §4, §5.2, §7, §8, §12, §13 updated (limitation 11 rewritten, 14 added). |
+| 2026-11-11 | Budget and early stopping filled in (METHOD A4/C2b/C5, the user): 36,540 optimizer steps, per-step cosine, validation every 3,654 steps, window 3 / patience 3 rounds (§5.2, §12). |

@@ -332,16 +332,22 @@ def test_the_pillar0_chain_on_gefion_passes_the_budget_knobs(tmp_path):
         return {m.group(1): m.group(2)
                 for m in re.finditer(r"# (\S+)[^\n]*\n(sbatch[^\n]*)", out.stderr)}
 
-    j = jobs(EPOCHS="7", N_TRAIN="2030", TRAIN_TIME="30:00:00", WORKERS="32")
+    j = jobs(MAX_STEPS="700", VAL_EVERY="70", N_TRAIN="2030", TRAIN_TIME="30:00:00",
+             WORKERS="32")
     assert set(j) == {"seed_fold_r1", "seed_train_r1", "seed_fold_r2", "seed_train_r2"}
     for name, sb in j.items():
         assert "--partition=defq" in sb and "--account=iu_0122" in sb and "hendrix" not in sb
     t = j["seed_train_r2"]
     assert "--dependency=afterok:PENDING_seed_fold_r2" in t
     assert "--time=30:00:00" in t and "--cpus-per-task=34" in t and "--mem=320G" in t
-    assert "--epochs\\ 7\\ " in t and "--max-samples\\ 2030\\ " in t and "--seed\\ 2\\ " in t
+    assert "--max-steps\\ 700\\ " in t and "--val-every\\ 70\\ " in t
+    assert "--max-samples\\ 2030\\ " in t and "--seed\\ 2\\ " in t
     t = jobs()["seed_train_r1"]
-    assert "--epochs\\ 20\\ " in t and "--max-samples" not in t
+    # METHOD A4/C2b/C5 (2026-11-11): the pilot's 36,540 steps, 10 rounds, window 3,
+    # patience 3; no epoch budget.
+    assert "--max-steps\\ 36540\\ " in t and "--val-every\\ 3654\\ " in t
+    assert "--val-window\\ 3\\ " in t and "--patience\\ 3\\ " in t
+    assert "--epochs" not in t and "--max-samples" not in t
 
 
 def _fake_job_env(tmp_path):

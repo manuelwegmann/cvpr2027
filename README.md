@@ -177,6 +177,11 @@ partition of input samples used to get a trustworthy stopping signal.
   and keeps the middle epoch of the best window; it halts after `patience` (default 10)
   windows without improvement. You get "stops itself when it's done" instead of guessing
   an epoch count.
+- **Step mode** (`max_steps=`, `val_every=`): train a fixed number of optimizer steps in
+  rounds of `val_every`, validating after each round, with the cosine LR stepped after
+  every optimizer step over `max_steps`. Training crosses passes over the data without a
+  break (each pass a seeded shuffle); `val_window` and `patience` then count rounds. The
+  Pillar-0 runs use 36,540 steps in rounds of 3,654 (METHOD A4, C2b, C5).
 - `fit` refuses a model with an active dropout or stochastic-depth layer: the student
   would be matching the teacher through a random function.
 

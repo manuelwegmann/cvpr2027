@@ -3,9 +3,9 @@
 The living status file: what is done, what is running, and what is left. It is updated after
 every unit of work. **Last updated: 2026-11-11: data talk held; Pillar-0 uses Merlin's
 official (patient-disjoint) split (METHOD A2/A3/A5/C5/D4). The split unit is built
-(section "On Gefion", item 7). Next: the scheduler unit (per-step cosine over the pilot's
-step count), then the probe unit (fit on val, score on test), then PROTOCOL commit ->
-launch.** The "On Hendrix" section below is history.
+(section "On Gefion", item 7), and so is the scheduler unit (36,540 steps, per-step cosine,
+validation every 3,654). Next: the probe unit (fit on val, score on test), then PROTOCOL
+commit -> launch.** The "On Hendrix" section below is history.
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
@@ -41,8 +41,8 @@ Where the details live:
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 612 passed, 1 skipped, 0 failed** (Gefion login node, 2026-11-11, after the
-   split unit). Before: 578 passed, 1 skipped, 0 failed (Gefion login node,
+3. **Current test baseline: 628 passed, 1 skipped, 0 failed** (Gefion login node, 2026-11-11, after the
+   scheduler unit; 612 after the split unit). Before: 578 passed, 1 skipped, 0 failed (Gefion login node,
    2026-11-10, after the gefion profile, the `/bin/sh` job-prefix fix and the dataloader
    timeout; clean also under `-W error::RuntimeWarning`; the skip is the CUDA-only test, which the Gefion
    smoke job runs). Earlier: 556 after unit F; unit E's 551
@@ -519,10 +519,13 @@ each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_012
      Draw checked in a scratch dir on the real tables: train 15,175 / val 5,018 / test
      5,082, 21 admitted, r1-r3 split ids e8e7a89f8b1d / 029d90b99d2c / 1ae6c27f3607
      (calib/dev carved with seeds 1-3).
-   - [ ] **Scheduler unit** (METHOD A4, C2b, C5): the pilot's exact optimizer-step count
-     from its records; `CosineAnnealingLR` stepped per optimizer step over it; validation
-     every N steps on the 1,000 early-stopping scans; window/patience in evaluations;
-     `examples/pillar0_seeds.sh` budget knob in steps. METHOD first.
+   - [x] **Scheduler unit** (2026-11-11; METHOD A4, C2b, C5, the user): 36,540 optimizer
+     steps (the pilot's 20 × 1,827, batch 1); cosine stepped after every optimizer step;
+     validation every 3,654 steps (10 rounds), window 3 / patience 3 rounds. `rsqr.fit`
+     step mode (`max_steps`, `val_every`; a fresh loader per round over a seeded
+     pass-by-pass order, so a round's workers exit before validation), `train
+     --max-steps/--val-every`, `examples/pillar0_seeds.sh` MAX_STEPS/VAL_EVERY and
+     `--patience 3`; `tests/test_step_schedule.py`. Epoch mode unchanged.
    - [ ] **Probe unit** (METHOD D4, D7): inner CV on val (folds/repeats), the descriptive
      estimator replacing swept C, PCA-truncated probes and the ρ@10 basis set; `analyze`,
      `probe_rank_grid`, `seeds_report` reading a val and a test feature file;
@@ -697,3 +700,4 @@ raw `sbatch --wrap`, launched by the user.
 | 2026-11-10 | Test warnings reviewed (2,511 per suite run): numpy "Degrees of freedom <= 0" came from `_analysis.paired_sd_lines` taking an sd over 1 repeat in 8 tests that run `--repeats 1` (real runs use 5); now guarded like `sd_pivot` (prints n/a; report text only). The rest: fork-in-a-threaded-process (DataLoader workers; see the handover), pin_memory without a GPU (CPU tests only), pydicom/timm deprecations (third-party, versions pinned). |
 | 2026-11-10 | Dataloader timeout (the user's call, after the fork() warning): `rsqr.fit.LOADER_TIMEOUT` = 600 s on every loader with workers (fit's teacher-cache, train and val loaders; `extract`; `fold_bn`), so a hung worker raises instead of holding a job until `--time` (Gefion has no wall-time limit). Slowest legitimate batch ~1 min (I/O retry backoff ~30 s + preprocessing; first batch at 48 workers 32.5 s). `fit(loader_timeout=)`, `train --loader-timeout` (0 = wait forever); recorded in results.json, not in the config hash; no result changes. Tests: pass-through to all three fit loaders and results.json, a stalled worker fails fit in ~2 s, negative/NaN refused, train/extract/fold_bn carry it; 3 planted bugs all caught. 578 passed, 1 skipped. |
 | 2026-11-11 | **Data talk (the user and the supervisor): Merlin's official split.** METHOD A2/A3/A4/A5/C2b/C5/C8/D4/D5 and PROTOCOL §2/§4/§5.2/§7/§8/§12/§13 updated (scheduler and probe details left `[DECIDE]`). Split unit: `splits --official`, `merlin_index.official_split`, val/early-stop in the split (fingerprinted only when present), `rsqr.fit(val_dataset=)`, `train` on the early-stopping scans (refuses an official split without them), `extract --feature-set val`; `tests/test_official_split.py` (34). 1 combined reviewer: no method bug; the no-val path is identical to the baseline (split ids, cache key, config hash, loss curve, checkpoint bitwise); 22 mutants, 17 caught, the 5 survivors closed with 5 tests, plus 1 for the new refusal. Fixes: train refuses val without early-stop scans; fit docstring on its cache key; help texts. Suite: 612 passed, 1 skipped, 0 failed. |
+| 2026-11-11 | **Scheduler unit** (METHOD A4/C2b/C5, the user): 36,540 optimizer steps (the pilot's 20 × 1,827), cosine stepped per optimizer step, validation every 3,654 steps (10 rounds), window 3 / patience 3 rounds; PROTOCOL §5.2/§12 filled. `rsqr.fit` step mode (`max_steps`, `val_every`, `_PassOrder`, `_train_steps`; one loader per round so its workers exit before validation), `train --max-steps/--val-every`, chain MAX_STEPS/VAL_EVERY/--patience 3; step mode records `epochs` as unset. `tests/test_step_schedule.py` (16), `tests/test_chains.py` updated. 1 combined reviewer: no method bug (LR checked after every step in 5 setups, max error 2e-19); epoch mode identical to the baseline in 5 setups (curves, checkpoint sha, cache key, config hash); 14 mutants, 9 caught, the 5 survivors (incl. per-micro-batch scheduler, missing 1/accum, accum ignored) closed by 5 tests. 628 passed, 1 skipped. |

@@ -8,10 +8,11 @@
 # and val are Merlin's and the same for every replicate. Each replicate re-draws what the
 # seed fixes -- calib/dev from official train, T*'s BatchNorm statistics, the 1,000-scan
 # early-stopping subset of official val and the batch order -- and keeps the
-# hyperparameters frozen at the pilot's (lr 3e-5, bs 1, w,a in [4,8]). The budget (EPOCHS)
-# is to be restated in optimizer steps by the scheduler unit (METHOD A4, C2b).
-# One deliberate difference: early stopping is now on (METHOD C5: window 3, patience 5,
-# so the earliest stop is epoch 8 of 20), where the pilot ran the full budget.
+# hyperparameters frozen at the pilot's (lr 3e-5, bs 1, w,a in [4,8]) and its budget: 36,540
+# optimizer steps (20 x 1,827), the cosine stepped after every step (METHOD A4, C2b). Early
+# stopping is on, where the pilot ran the full budget: validation every 3,654 steps on the
+# 1,000 early-stopping scans, window 3 / patience 3 rounds, earliest stop round 6 of 10
+# (METHOD C5).
 # The per-step bit-width draw is deliberately NOT seeded; see rsqr.fit's `seed` docstring.
 #
 # ── step 0 is yours, and it is deliberately not in here ─────────────────────
@@ -28,8 +29,9 @@
 # ── per replicate, one afterok pair ─────────────────────────────────────────
 #
 #   fold   T* with BatchNorm recalibrated on THIS replicate's calib scans   ~25 min
-#   train  s_rand_lr3e-5 distilled from that T*      ~44 h A40 at 4 workers (pilot 4490);
-#          ~20 h estimated on an H100 at 12 workers (ROADMAP, 2026-11-09)
+#   train  s_rand_lr3e-5 distilled from that T*: teacher cache over 14,663 + 1,000 scans,
+#          36,540 steps at ~1.36 s, 10 validation rounds of 2 x 1,000 scans; ~20-25 h
+#          estimated on a Gefion H100 at 16+ workers (smoke 538571, loader bench 538572)
 #
 # Everything a replicate needs later sits in its own directory, and every later stage
 # refuses inputs from a different one (split_id stamps; see rsqr_eval/splits.py):
@@ -70,15 +72,16 @@ STUDENT=s_rand_lr3e-5
 # fold_bn now refuses to run without a GPU.)
 WORKERS=${WORKERS:-12}
 TRAIN_MEM=${TRAIN_MEM:-$(( WORKERS * 8 + 64 > 128 ? WORKERS * 8 + 64 : 128 ))G}
-# The training budget (METHOD A4). Defaults are the values agreed 2026-11-09; A2's switch to
-# the full Merlin set (2026-11-10) reopened A3/A4, so set them from METHOD, never ad hoc:
-#   EPOCHS    default 20
+# The training budget (METHOD A4, C2b, C5; agreed 2026-11-11). Set from METHOD, never ad hoc:
+#   MAX_STEPS default 36540 (the Hendrix pilot's optimizer steps)
+#   VAL_EVERY default 3654  (10 validation rounds)
 #   N_TRAIN   unset = every scan of the replicate's train pool; N = the first N of it (the
 #             train list is already in the split's random order, so that is a random
 #             subset; train.py --max-samples; recorded in training_split.json)
 # On Gefion: RSQR_CLUSTER=gefion, and TRAIN_TIME to fit the budget (the profile's 48 h is
 # Hendrix's; defq has no limit but defaults to 8 h, so a time is always passed).
-EPOCHS=${EPOCHS:-20}
+MAX_STEPS=${MAX_STEPS:-36540}
+VAL_EVERY=${VAL_EVERY:-3654}
 N_TRAIN=${N_TRAIN:-}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
@@ -144,7 +147,8 @@ for r in $REPLICATES; do
   submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
     "$ALLOC python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
 --split $RD/ptq_split.json --seed $SEED \
---w-bits 4 8 --a-bits 4 8 --epochs $EPOCHS --lr 3e-5 --batch-size 1 --val-window 3 --patience 5 \
+--w-bits 4 8 --a-bits 4 8 --max-steps $MAX_STEPS --val-every $VAL_EVERY --lr 3e-5 --batch-size 1 \
+--val-window 3 --patience 3 \
 --workers $WORKERS ${N_TRAIN:+--max-samples $N_TRAIN} \
 --teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT" >/dev/null
 done

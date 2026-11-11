@@ -63,7 +63,16 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", required=True)
     ap.add_argument("--w-bits", type=int, nargs=2, default=[4, 8], metavar=("MIN", "MAX"))
     ap.add_argument("--a-bits", type=int, nargs=2, default=[4, 8], metavar=("MIN", "MAX"))
-    ap.add_argument("--epochs", type=int, default=20)
+    ap.add_argument("--epochs", type=int, default=20,
+                    help="epoch mode's budget; ignored with --max-steps")
+    ap.add_argument("--max-steps", type=int, default=None,
+                    help="step mode (METHOD A4/C2b, Pillar-0: 36540): train this many "
+                         "optimizer steps, the cosine stepped after each one; needs "
+                         "--val-every")
+    ap.add_argument("--val-every", type=int, default=None,
+                    help="step mode (METHOD C5, Pillar-0: 3654): validate after every this "
+                         "many optimizer steps; --val-window and --patience then count "
+                         "these rounds")
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--accum-steps", type=int, default=1,
@@ -75,14 +84,15 @@ def build_parser() -> argparse.ArgumentParser:
                          "--lr (or --epochs) alongside it.")
     ap.add_argument("--early-stopping", action=argparse.BooleanOptionalAction, default=True,
                     help="on by default (METHOD C5); --no-early-stopping runs the full "
-                         "--epochs budget. The checkpoint is the selected one either way.")
+                         "budget (--max-steps, or --epochs). The checkpoint is the selected "
+                         "one either way.")
     ap.add_argument("--val-window", type=int, default=3,
-                    help="epochs in the moving average of validation loss; the checkpoint "
-                         "is the middle epoch of the best window")
+                    help="epochs (rounds in step mode) in the moving average of validation "
+                         "loss; the checkpoint is the middle one of the best window")
     ap.add_argument("--patience", type=int, default=5,
-                    help="epochs with a full window but no new best before stopping "
-                         "(METHOD C5: 5, decided 2026-11-09). The earliest stop is epoch "
-                         "val-window + patience, i.e. 8.")
+                    help="epochs (rounds in step mode) with a full window but no new best "
+                         "before stopping. Pillar-0 passes 3 rounds explicitly (METHOD C5, "
+                         "2026-11-11; the earliest stop is round val-window + patience = 6).")
     ap.add_argument("--workers", type=int, default=4,
                     help="dataloader worker processes. Throughput only (the batch order is "
                          "seeded in the main process). Give the job at least workers + 2 "
@@ -142,6 +152,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main():
     args = build_parser().parse_args()
+    if (args.max_steps is None) != (args.val_every is None):
+        sys.exit("[train] --max-steps and --val-every go together (step mode)")
 
     if _slurm.handle(args, "train"):
         return
@@ -206,7 +218,8 @@ def main():
           + (f"early stopping on the split's {len(stop_idx)} early-stopping scans"
              if stop_idx is not None else "early stopping on a 90/10 cut of them"))
     print(f"[train] w_bits={tuple(args.w_bits)} a_bits={tuple(args.a_bits)} "
-          f"epochs={args.epochs} "
+          + (f"max_steps={args.max_steps} val_every={args.val_every} "
+             if args.max_steps is not None else f"epochs={args.epochs} ") +
           f"eff_batch={args.batch_size * args.accum_steps}")
 
     # T* carries the split it was calibrated under (fold_bn writes ptq_split.json beside
@@ -236,6 +249,7 @@ def main():
         w_bits=tuple(args.w_bits),
         a_bits=tuple(args.a_bits),
         epochs=args.epochs, lr=args.lr, batch_size=args.batch_size,
+        max_steps=args.max_steps, val_every=args.val_every,
         accum_steps=args.accum_steps,
         n_train=-1, output_dir=args.out,
         early_stopping=args.early_stopping,

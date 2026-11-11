@@ -314,6 +314,73 @@ def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
     return total / max(n, 1)
 
 
+class _PassOrder:
+    """Seeded pass-by-pass order over `n` training positions, handed out in slices.
+
+    Step mode (METHOD C2b, 2026-11-11) trains in rounds of a fixed number of optimizer steps
+    that cross pass boundaries. Each pass is one `torch.randperm` from the loader's seeded
+    generator, so every scan is seen once per pass in a reproducible order, exactly as an
+    epoch's shuffle would; `take(k)` returns the next k positions, starting the next pass
+    when the current one runs out. Each round then gets its own loader over its slice, so
+    the round's workers (and their queued volumes) are gone before validation starts.
+    At batch size > 1 a batch can straddle two passes and so hold one scan twice; Pillar-0
+    trains at batch 1, where this cannot happen.
+    """
+    def __init__(self, n, generator):
+        self.n, self.g, self.buf = n, generator, []
+        self.passes = 0
+
+    def take(self, k):
+        out = []
+        while len(out) < k:
+            if not self.buf:
+                self.buf = torch.randperm(self.n, generator=self.g).tolist()
+                self.passes += 1
+            m = min(k - len(out), len(self.buf))
+            out += self.buf[:m]
+            self.buf = self.buf[m:]
+        return out
+
+
+def _train_steps(student, loader, n_steps, optimizer, scheduler, sampler, teacher_cache,
+                 device, use_amp, observers, exempt=(), exempt_bits=8, accum_steps=1,
+                 on_step=None):
+    """`n_steps` optimizer steps over `loader`, which yields exactly
+    `n_steps * accum_steps` micro-batches. The LR scheduler is stepped after every
+    optimizer step (step mode). Otherwise the same update as `_train_epoch`: a fresh (w, a)
+    cell per micro-batch, observers updated, the mean micro-batch loss returned."""
+    student.train()
+    _freeze_bn(student)
+    total, n = 0.0, 0
+    optimizer.zero_grad()
+    for i, (x, pos) in enumerate(_pbar(loader, desc="  batches", leave=False)):
+        x = x.to(device)
+        z_teacher = teacher_cache[pos].to(device)
+        w_bits, a_bits = sampler.sample()
+        ctx = _quant_ctx(student, w_bits, a_bits, observers, update_observers=True,
+                         exempt=exempt, exempt_bits=exempt_bits)
+        if use_amp:
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
+                z = student(x)
+            loss = _cosine_loss(z.float(), z_teacher)
+        else:
+            with ctx:
+                z = student(x)
+            loss = _cosine_loss(z, z_teacher)
+        (loss / accum_steps).backward()
+        total += loss.item()
+        n += 1
+        if (i + 1) % accum_steps == 0:
+            optimizer.step()
+            optimizer.zero_grad()
+            scheduler.step()
+            if on_step is not None:
+                on_step()
+    if n != n_steps * accum_steps:
+        raise RuntimeError(f"round fed {n} micro-batches, expected {n_steps * accum_steps}")
+    return total / max(n, 1)
+
+
 @torch.no_grad()
 def _validate_epoch(student, loader, configs, teacher_cache, device, use_amp, observers,
                     exempt=(), exempt_bits=8):
@@ -545,6 +612,8 @@ def fit(
     n_train: int = -1,
     val_frac: float = 0.1,
     val_dataset: Optional[Dataset] = None,
+    max_steps: Optional[int] = None,
+    val_every: Optional[int] = None,
     collate_fn: Optional[Callable] = None,
     output_dir: Optional[str] = None,
     device: Optional[torch.device] = None,
@@ -570,7 +639,15 @@ def fit(
         dataset:    torch Dataset; dataset[i][0] is fed to the model (rest ignored).
         w_bits:     inclusive (min, max) weight bit-width range to sample over.
         a_bits:     inclusive (min, max) activation bit-width range to sample over.
-        epochs:     max epochs (early stopping may halt sooner).
+        epochs:     max epochs (early stopping may halt sooner). Ignored in step mode.
+        max_steps, val_every:
+                    step mode (METHOD A4/C2b/C5, Pillar-0 2026-11-11): train for `max_steps`
+                    optimizer steps in rounds of `val_every`, validating after each round;
+                    the cosine runs over `max_steps` and is stepped after every optimizer
+                    step. Training crosses pass boundaries without a break (`_PassOrder`).
+                    `val_window` and `patience` then count rounds, and the selected
+                    checkpoint is the middle round of the best window. Both or neither;
+                    without them, the epoch mode below is unchanged.
         lr:         Adam learning rate.
         batch_size: batch size for RSQR's internal loaders.
         accum_steps:
@@ -673,6 +750,13 @@ def fit(
         raise ValueError(f"prefetch_factor must be >= 1, got {prefetch_factor}")
     if not loader_timeout >= 0:                  # also refuses NaN
         raise ValueError(f"loader_timeout must be >= 0 seconds, got {loader_timeout}")
+    step_mode = max_steps is not None or val_every is not None
+    if step_mode and (max_steps is None or val_every is None):
+        raise ValueError("max_steps and val_every go together (step mode)")
+    if step_mode and not (1 <= val_every <= max_steps):
+        raise ValueError(f"need 1 <= val_every <= max_steps, got val_every={val_every}, "
+                         f"max_steps={max_steps}")
+    n_rounds = -(-max_steps // val_every) if step_mode else epochs
     if val_window < 1 or patience < 1:
         raise ValueError(f"val_window and patience must be >= 1, got {val_window}, "
                          f"{patience}")
@@ -812,8 +896,10 @@ def fit(
 
     # ── optimizer / scheduler / sampler ─────────────────────────────────────
     optimizer = torch.optim.Adam(student.parameters(), lr=lr)
+    # Epoch mode: T_max in epochs, stepped once per epoch (C2b as of 2026-11-09). Step mode:
+    # T_max in optimizer steps, stepped after every one (C2b, 2026-11-11).
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=max(epochs, 1), eta_min=0)
+        optimizer, T_max=max_steps if step_mode else max(epochs, 1), eta_min=0)
     sampler = BitWidthSampler(tuple(w_bits), tuple(a_bits))
     configs = sampler.configs
 
@@ -827,7 +913,9 @@ def fit(
     best_epoch = -1
     no_improve = 0
     loss_curve = []
-    meta = {"w_bits": list(w_bits), "a_bits": list(a_bits), "epochs": epochs, "lr": lr,
+    # Step mode ignores `epochs`; record it as unset rather than as a budget that was not run.
+    epochs_rec = None if step_mode else epochs
+    meta = {"w_bits": list(w_bits), "a_bits": list(a_bits), "epochs": epochs_rec, "lr": lr,
             "batch_size": batch_size, "accum_steps": accum_steps,
             "n_train": len(train_pos), "n_val": len(val_pos),
             "early_stopping": early_stopping, "val_window": val_window,
@@ -835,18 +923,22 @@ def fit(
             "prefetch_factor": prefetch_factor, "pin_memory": pin,
             "loader_timeout": float(loader_timeout) if num_workers > 0 else None,
             "val_set": "val_frac" if val_dataset is None else "explicit",
+            "lr_schedule": "per_step" if step_mode else "per_epoch",
+            "max_steps": max_steps, "val_every": val_every, "n_rounds": n_rounds,
             "seed": seed, "teacher_cache_key": cache_key,
             "teacher_cache_precision": precision,
             "provenance": provenance(config={
                 "w_bits": list(w_bits),
                 "a_bits": list(a_bits),
-                "epochs": epochs, "lr": lr,
+                "epochs": epochs_rec, "lr": lr,
                 "batch_size": batch_size, "accum_steps": accum_steps,
                 "n_train": n_train, "val_frac": val_frac,
                 "early_stopping": early_stopping, "val_window": val_window,
                 "patience": patience,
                 # Only when set, so a val_frac run keeps the config hash it always had.
-                **({} if val_dataset is None else {"n_val_explicit": len(val_dataset)})},
+                **({} if val_dataset is None else {"n_val_explicit": len(val_dataset)}),
+                **({} if not step_mode else {"max_steps": max_steps,
+                                             "val_every": val_every})},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
     observer_curve = []
@@ -861,7 +953,8 @@ def fit(
     loss_curve.append({"epoch": 0, "train_loss": None, "val_loss": val0, **fid0})
     if obs_seed is not None:
         observer_curve.append({"epoch": 0, **obs_seed})
-    print(f"[rsqr] epoch   0/{epochs}  (untrained)  val={val0:.4f}  "
+    unit = "round" if step_mode else "epoch"
+    print(f"[rsqr] {unit}   0/{n_rounds}  (untrained)  val={val0:.4f}  "
           f"fp_cos={fid0['val_fp_cos']:.4f}  fp_cos_c={fid0['val_fp_cos_centred']:.4f}")
     if out is not None:
         _write_results(out, best_epoch, best_avg, loss_curve,
@@ -869,7 +962,8 @@ def fit(
 
     on_step, step = None, [0]
     if _probe is not None:
-        total_steps = epochs * -(-len(train_loader) // accum_steps)
+        total_steps = (max_steps if step_mode
+                       else epochs * -(-len(train_loader) // accum_steps))
         probe_steps = set(_probe.setup(_probe_context(
             student, dataset, subset_idx, train_pos, val_pos, teacher_cache, batch_size,
             collate, device, use_amp, observers, exempt, exempt_bits, total_steps)))
@@ -882,15 +976,31 @@ def fit(
                 probed.add(step[0])
                 _probe(step[0])
 
-    for epoch in range(1, epochs + 1):
-        train_loss = _train_epoch(student, train_loader, optimizer, sampler,
-                                  teacher_cache, device, use_amp, observers,
-                                  exempt=exempt, exempt_bits=exempt_bits,
-                                  accum_steps=accum_steps, on_step=on_step)
+    order = _PassOrder(len(train_pos), loader_gen) if step_mode else None
+    steps_done = 0
+    # `epoch` is the round index in step mode (one round = val_every optimizer steps).
+    for epoch in range(1, n_rounds + 1):
+        if step_mode:
+            n_steps = min(val_every, max_steps - steps_done)
+            take = order.take(n_steps * accum_steps * batch_size)
+            round_loader = DataLoader(
+                _Aligned(dataset, subset_idx, [train_pos[i] for i in take]),
+                batch_size=batch_size, shuffle=False, collate_fn=collate, **loader_kw)
+            train_loss = _train_steps(student, round_loader, n_steps, optimizer, scheduler,
+                                      sampler, teacher_cache, device, use_amp, observers,
+                                      exempt=exempt, exempt_bits=exempt_bits,
+                                      accum_steps=accum_steps, on_step=on_step)
+            steps_done += n_steps
+        else:
+            train_loss = _train_epoch(student, train_loader, optimizer, sampler,
+                                      teacher_cache, device, use_amp, observers,
+                                      exempt=exempt, exempt_bits=exempt_bits,
+                                      accum_steps=accum_steps, on_step=on_step)
         val_loss = _validate_epoch(student, val_loader, configs,
                                    teacher_cache, device, use_amp, observers,
                                    exempt=exempt, exempt_bits=exempt_bits)
-        scheduler.step()
+        if not step_mode:
+            scheduler.step()
         snap = _observer_summary(observers)
         if snap is not None:
             observer_curve.append({"epoch": epoch, **snap})
@@ -913,7 +1023,9 @@ def fit(
 
         fid = _fp_fidelity(student, val_loader, teacher_cache, device, use_amp)
         loss_curve.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
-                           **fid})
+                           **fid, **({"step": steps_done, "passes": order.passes,
+                                      "lr": optimizer.param_groups[0]["lr"]}
+                                     if step_mode else {})})
 
         # ── divergence guards ────────────────────────────────────────────────
         # The cosine loss is scale-invariant, so it cannot see a student whose activations
@@ -945,7 +1057,8 @@ def fit(
                       f"— the loss cannot see this. Watch for a runaway.")
         marker = f"  *best* (avg={avg:.4f})" if is_best else (
                  f"  (avg={avg:.4f})" if window_full else "")
-        print(f"[rsqr] epoch {epoch:3d}/{epochs}  "
+        print(f"[rsqr] {unit} {epoch:3d}/{n_rounds}  "
+              + (f"step {steps_done}  " if step_mode else "") +
               f"train={train_loss:.4f}  val={val_loss:.4f}  "
               f"fp_cos={fid['val_fp_cos']:.4f}  "
               f"fp_cos_c={fid['val_fp_cos_centred']:.4f}{marker}")
@@ -959,8 +1072,8 @@ def fit(
                                {**meta, "observer_curve": observer_curve})
 
         if early_stopping and window_full and no_improve >= patience:
-            print(f"[rsqr] early stop: windowed val loss stalled {patience} epochs "
-                  f"(best avg={best_avg:.4f} @ epoch {best_epoch})")
+            print(f"[rsqr] early stop: windowed val loss stalled {patience} {unit}s "
+                  f"(best avg={best_avg:.4f} @ {unit} {best_epoch})")
             break
 
     # An early stop ends the run off the schedule; measure the last state actually reached
