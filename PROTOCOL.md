@@ -1,9 +1,9 @@
 # RSQR protocol v2 (pre-registration)
 
 > **Redrafted 2026-11-10 for the full Merlin set on Gefion (METHOD A2), and 2026-11-11 for
-> Merlin's official split; not binding until committed.** The one value still open is the
-> condition list (§4), filled in from `python -m rsqr_eval.splits --official`. It
-> becomes the pre-registration when the file is committed, **before the first experiment
+> Merlin's official split; not binding until committed.** No value is open: the
+> condition list (§4) was filled in from `python -m rsqr_eval.splits --official` on
+> 2026-11-11. It becomes the pre-registration when the file is committed, **before the first experiment
 > job**. The commit's hash and date are the proof of registration.
 > Allowed before that commit, because none of it touches a label together with a feature:
 > GPU smoke tests, `check_data`, `preproc_view`, and drawing the splits and counting labels
@@ -94,11 +94,51 @@ A condition is admitted if it has at least 50 positives **and** at least 50 nega
 fixed, so the list does not depend on the replicate seeds. The admitted list is written
 once to `conditions.json` and every stage reads that file.
 
-**Admitted: `[SPLITS RUN]` of 30 conditions** (`python -m rsqr_eval.splits --official`:
-`runs/pillar0_seeds/conditions.json`, with the positive and negative counts on val and on
-test). Counted 2026-11-11 from the labels: 21 (23 pass on test alone; biliary ductal
-dilation and hepatomegaly have 33 and 44 val positives). The 16-condition list drawn on
-2026-11-09 belonged to the 5,042-scan universe and no longer applies.
+**Admitted: 21 of 30 conditions** (`python -m rsqr_eval.splits --official --replicates 3
+--out runs/pillar0_seeds`, run 2026-11-11 by the user; `runs/pillar0_seeds/conditions.json`,
+sha256 `a2ecea0a5c44f8e7…`). Positives and negatives, `-1` masked, on official val (5,018
+scans) and official test (5,082 scans):
+
+| Condition | Val pos / neg | Test pos / neg |
+|---|---|---|
+| submucosal edema | 146 / 131 | 144 / 162 |
+| renal hypodensities | 122 / 1,398 | 122 / 1,355 |
+| aortic valve calcification | 61 / 54 | 72 / 69 |
+| coronary calcification | 57 / 357 | 63 / 372 |
+| pancreatic atrophy | 118 / 3,290 | 161 / 3,197 |
+| renal cyst | 544 / 1,466 | 546 / 1,412 |
+| osteopenia | 119 / 1,186 | 147 / 1,069 |
+| surgically absent gallbladder | 805 / 2,279 | 843 / 2,186 |
+| atelectasis | 902 / 1,056 | 903 / 990 |
+| anasarca | 318 / 2,040 | 352 / 1,992 |
+| hiatal hernia | 280 / 1,863 | 312 / 1,847 |
+| prostatomegaly | 115 / 1,170 | 81 / 1,213 |
+| cardiomegaly | 123 / 265 | 119 / 291 |
+| splenomegaly | 109 / 3,298 | 141 / 3,225 |
+| atherosclerosis | 778 / 63 | 879 / 55 |
+| ascites | 366 / 157 | 365 / 183 |
+| pleural effusion | 794 / 556 | 834 / 556 |
+| gallstones | 148 / 223 | 148 / 248 |
+| hydronephrosis | 72 / 2,003 | 112 / 2,079 |
+| bowel obstruction | 64 / 1,381 | 72 / 1,345 |
+| fracture | 175 / 195 | 177 / 196 |
+
+**Not admitted (9)**, with the side and class below 50:
+
+| Condition | Val pos / neg | Test pos / neg | Fails on |
+|---|---|---|---|
+| thrombosis | 80 / 23 | 77 / 32 | val negatives, test negatives |
+| metastatic disease | 24 / 123 | 46 / 123 | val positives, test positives |
+| abdominal aortic aneurysm | 16 / 62 | 17 / 79 | val positives, test positives |
+| lymphadenopathy | 28 / 184 | 49 / 205 | val positives, test positives |
+| biliary ductal dilation | 33 / 197 | 52 / 211 | val positives |
+| hepatomegaly | 44 / 1,269 | 57 / 1,150 | val positives |
+| hepatic steatosis | 250 / 32 | 272 / 27 | val negatives, test negatives |
+| appendicitis | 32 / 60 | 43 / 52 | val positives, test positives |
+| free air | 37 / 910 | 45 / 929 | val positives, test positives |
+
+The 16-condition list drawn on 2026-11-09 belonged to the 5,042-scan universe and no longer
+applies.
 
 The `-1` label audit was re-run on the full set (2026-11-10, report text only): the lower
 bound on affirmative findings hidden in `-1` is 49.1% for atelectasis (7,748 of 15,777
@@ -364,3 +404,4 @@ reported as such in the paper.
 | 2026-11-11 | §11: a replicate's grid is extracted in two jobs (teacher + floor nets after the fold, student after training) on one GPU type, enforced, instead of one job (METHOD A9, the user; wall time). |
 | 2026-11-11 | §7: PTQ policy search 10 candidates instead of 30 (METHOD D2, the user). |
 | 2026-11-11 | §7: one floor net per replicate instead of three (METHOD D6, the user). |
+| 2026-11-11 | §4 filled in from the split draw (`splits --official`, seeds 1-3): 21 of 30 conditions admitted, counts on val and test, the 9 not admitted with their failing side; no value left open. |

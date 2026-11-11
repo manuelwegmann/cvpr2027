@@ -563,12 +563,13 @@ each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_012
      another route.
    - The Hendrix runs on the 5,042 set (job 1447, the L40S copy of r1) are superseded by
      A2: cancel or record their status.
-8. [ ] `python -m
-   rsqr_eval.splits --official --replicates 3 --out runs/pillar0_seeds` -> §4 table
-   from `conditions.json` -> `preproc_view` on a holdout scan or two -> **the user commits
-   PROTOCOL v2** -> `RSQR_CLUSTER=gefion WORKERS=.. TRAIN_TIME=.. bash
-   examples/pillar0_seeds.sh --submit` (fold, train, both extract parts, merge, analyze)
-   -> `examples/pillar0_seeds_report.sh`.
+8. [ ] **Launch.** Done 2026-11-11: `splits --official --replicates 3 --out
+   runs/pillar0_seeds` (the user; 21 admitted, r1-r3 seeds 1-3, 1,000 early-stop scans
+   each); PROTOCOL §4 filled from it; `preproc_view` skipped (the user's call; it checked
+   the preprocessing, which is unchanged since unit F). Left: **the user commits PROTOCOL
+   v2** (the pre-registration) -> `RSQR_CLUSTER=gefion bash examples/pillar0_seeds.sh
+   --submit` (fold, train, both extract parts, merge, analyze) ->
+   `examples/pillar0_seeds_report.sh`.
 9. [ ] **Add-on, outside METHOD/PROTOCOL: backbone comparison** (2026-11-11, the user's
    request): Pillar-0 vs Merlin vs nnFoundation CNN/ViT, pretrained and random init (D6
    rule), fp32 frozen features + D4 nested probes, Merlin's official test split (5,082
@@ -725,3 +726,4 @@ raw `sbatch --wrap`, launched by the user.
 | 2026-11-11 | **Split extraction** (METHOD A9 relaxed to one GPU type, enforced; the user) and **PTQ search cut to 10 candidates** (METHOD D2; the user). Extraction split implemented by one agent from a spec (merge directory mode, agreement recompute, chain lib, both chains); reviewed by one agent: no method bug, single-job outputs byte-identical to the baseline, 26 mutants, 23 caught, 1 equivalent, 2 survivors closed by 2 tests; plus a refusal of parts with different config sets (review gap) and METHOD/PROTOCOL wording "identical up to GPU kernel nondeterminism". Candidate cut: `rsqr/ptq.py` default list, edge warnings kept, a test pins the list, one test offers min-max explicitly. Suite: 684 passed, 1 skipped. |
 | 2026-11-11 | D6: one floor net per replicate (the user). Chain lib `FLOOR_SEEDS` (default 0), teacher part 7 cells (~26-31 h, default 64 h); METHOD/PROTOCOL §7; chain test checks the default and the knob. Suite: 684 passed, 1 skipped. |
 | 2026-11-11 | Training loader host RAM (no result changes): `pillar0_seeds.sh` defaults WORKERS=16, PREFETCH=1, PIN=0 (passes `--prefetch-factor 1 --no-pin-memory`; ~80 GB in use vs a 192 GB request), after job 408's host-RAM kill and the Gefion loader bench 538572. Chain test pins the defaults and the knobs. |
+| 2026-11-11 | Splits drawn by the user (`splits --official`, seeds 1-3): 21 conditions, as counted before; PROTOCOL §4 filled (admitted table with val/test counts, the 9 not admitted and why); no placeholder left in PROTOCOL. `preproc_view` skipped (the user). Next: PROTOCOL commit, then launch. |
