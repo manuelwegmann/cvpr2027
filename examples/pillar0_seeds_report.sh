@@ -48,6 +48,8 @@ THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABL
 # prefix would pin threads for the first one only -- the wheel's OpenBLAS thrashes 140x on
 # a small cpuset otherwise (CLAUDE.md).
 ACT=". $R/.venv/bin/activate && cd $R && export $THREADS &&"
+# Energy and emissions: ct() and the CARBON knobs (examples/lib/carbon.sh).
+. "$R/examples/lib/carbon.sh"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
@@ -91,13 +93,13 @@ for r in $REPLICATES; do
   O=$G/report
   steps=()
   [ -f "$O/spectrum/spectrum_summary.csv" ] || steps+=(
-    "python -u -m rsqr_eval.spectrum --features $F --out $O/spectrum")
+    "$(ct r$r/seedr)python -u -m rsqr_eval.spectrum --features $F --out $O/spectrum")
   [ -f "$O/probe_rank_grid/probe_rank_grid_mean.csv" ] || steps+=(
-    "python -u -m rsqr_eval.probe_rank_grid --features $F --fit-features $FV \
+    "$(ct r$r/seedr)python -u -m rsqr_eval.probe_rank_grid --features $F --fit-features $FV \
 --out $O/probe_rank_grid --conditions $D/conditions.json --configs $CONFIGS \
 --plot-models $STUDENT")
   [ -f "$O/marginals/marginals_summary.csv" ] || steps+=(
-    "python -u -m rsqr_eval.marginals --features $F --out $O/marginals \
+    "$(ct r$r/seedr)python -u -m rsqr_eval.marginals --features $F --out $O/marginals \
 --student $STUDENT --configs all --label 'Pillar-0 r$r'")
   if [ ${#steps[@]} -eq 0 ]; then
     echo "# r$r: every arm already written, no job" >&2
@@ -110,7 +112,7 @@ done
 if [ "$REPORT" = 1 ] && [ ${#GRIDS[@]} -gt 0 ]; then
   dep=$(IFS=:; echo "${JOBS[*]:-}")
   submit "seeds_report" "$dep" "$REP_RES" \
-    "python -u -m rsqr_eval.seeds_report --replicates ${GRIDS[*]} --student $STUDENT \
+    "$(ct seeds_report)python -u -m rsqr_eval.seeds_report --replicates ${GRIDS[*]} --student $STUDENT \
 --out $D/report --label Pillar-0" >/dev/null
 fi
 

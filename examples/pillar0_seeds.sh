@@ -182,12 +182,12 @@ for r in $REPLICATES; do
     echo "# r$r: reusing $RD/T_star.pt (no fold job)" >&2
   else
     J_FOLD=$(submit "seed_fold_r$r" "" "$FOLD_RES" \
-      "python -u -m rsqr_eval.fold_bn --model pillar0 --split $RD/split.json \
+      "$(ct r$r/seed_fold)python -u -m rsqr_eval.fold_bn --model pillar0 --split $RD/split.json \
 --split-seed $SEED --n-calib 256 --n-dev 256 --out $RD")
   fi
 
   J_TRAIN=$(submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
-    "$ALLOC python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
+    "$ALLOC $(ct r$r/seed_train)python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
 --split $RD/ptq_split.json --seed $SEED \
 --w-bits 4 8 --a-bits 4 8 --max-steps $MAX_STEPS --val-every $VAL_EVERY --lr 3e-5 --batch-size 1 \
 --val-window 3 --patience 3 \

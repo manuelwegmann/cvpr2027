@@ -370,7 +370,13 @@ def _fake_job_env(tmp_path):
     (stub / "sbatch").write_text(
         '#!/bin/sh\nfor a in "$@"; do case "$a" in --wrap=*) '
         f'printf "%s\\0" "${{a#--wrap=}}" >> {tmp_path}/wraps;; esac; done\necho 123\n')
-    for f in ("python", "sbatch"):
+    # The carbontracker CLI: records its arguments, drops its own options, runs the
+    # command and returns its exit code (as the real one does, job 539024).
+    (stub / "carbontracker").write_text(
+        f'#!/bin/sh\necho "$*" >> {tmp_path}/carbon_calls\n'
+        'while [ $# -gt 0 ]; do case "$1" in --country|--log-dir) shift 2;; *) break;; '
+        'esac; done\nexec "$@"\n')
+    for f in ("python", "sbatch", "carbontracker"):
         (stub / f).chmod(0o755)
     venv = tmp_path / ".venv" / "bin"
     venv.mkdir(parents=True, exist_ok=True)
@@ -526,9 +532,16 @@ def _teacher_ckpts(rd):
                                           for s in (0,)]   # METHOD D6: one floor net
 
 
+def _ct(rd, job):
+    """The carbontracker prefix a replicate's job carries (logs/carbon/r<i>/<job>)."""
+    rd = Path(rd)
+    return f"carbontracker --country DK --log-dir {rd.parents[2]}/logs/carbon/{rd.name}/{job} "
+
+
 def _assert_merge(job, rd):
     for fs in ("grid", "grid_val"):
-        assert (f"[ -f {rd}/{fs}/features.npz ] || python -u -m rsqr_eval.merge_features "
+        assert (f"[ -f {rd}/{fs}/features.npz ] || {_ct(rd, 'seedm')}"
+                f"python -u -m rsqr_eval.merge_features "
                 f"--into {rd}/grid_parts/teacher/{fs} --add {rd}/grid_parts/{ST}/{fs} "
                 f"--out {rd}/{fs} )") in job
     assert "--gres" not in job                                    # a CPU job
@@ -748,3 +761,50 @@ def test_the_report_chain_fits_the_rank_probes_on_val(tmp_path):
     assert (f"rsqr_eval.probe_rank_grid --features {rd}/grid/features.npz "
             f"--fit-features {rd}/grid_val/features.npz") in jobs["seedr_r1"]
     assert f"--replicates {rd}/grid " in jobs["seeds_report"] + " "
+    # Energy and emissions (examples/lib/carbon.sh): every report command is wrapped.
+    arms = jobs["seedr_r1"].replace("\\", "")
+    for st in ("spectrum", "probe_rank_grid", "marginals"):
+        assert _ct(rd, "seedr") + f"python -u -m rsqr_eval.{st} " in arms, st
+    assert (f"carbontracker --country DK --log-dir {tmp_path}/logs/carbon/seeds_report "
+            "python -u -m rsqr_eval.seeds_report") in jobs["seeds_report"].replace("\\", "")
+
+
+def test_every_pillar0_job_command_runs_under_carbontracker(tmp_path):
+    """Energy and emissions: every Python command of every job of a replicate (fold, train,
+    both extract parts, merge, analyze) runs under the carbontracker CLI, logging to
+    logs/carbon/r<i>/<job>, so `carbontracker report logs/carbon/r1` sums a replicate.
+    CARBON=0 drops it. Measurement only: the commands themselves are unchanged."""
+    for dname in ("rsqr", "rsqr_eval", "examples"):     # a fresh replicate, as above
+        shutil.copytree(REPO / dname, tmp_path / dname,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+    d = tmp_path / "runs" / "pillar0_seeds"
+    (d / "r1").mkdir(parents=True)
+    (d / "r1" / "split.json").write_text(json.dumps({"seed": 1}))
+    (d / "splits_manifest.json").write_text("{}")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion", REPLICATES="1")
+    run = lambda **kw: subprocess.run(["bash", "examples/pillar0_seeds.sh"],  # noqa
+                                      cwd=tmp_path, capture_output=True, text=True,
+                                      env=dict(env, **kw))
+    out = run()
+    assert out.returncode == 0, out.stdout + out.stderr
+    jobs = {k: v.replace("\\", "") for k, v in _dry_jobs(out).items()}
+    rd = d / "r1"
+    want = {"seed_fold_r1": ("seed_fold", ["fold_bn"]),
+            "seed_train_r1": ("seed_train", ["train"]),
+            "seedxt_r1": ("seedxt", ["extract", "extract"]),
+            "seedxs_r1": ("seedxs", ["extract", "extract"]),
+            "seedm_r1": ("seedm", ["merge_features", "merge_features"]),
+            "seeda_r1": ("seeda", ["analyze"])}
+    assert set(jobs) == set(want)
+    for name, (job, stages) in want.items():
+        body = jobs[name]
+        found = re.findall(r"(\S+ )?python -u -m rsqr_eval\.(\w+)", body)
+        assert [st for _, st in found] == stages, name
+        assert body.count(_ct(rd, job) + "python -u -m rsqr_eval.") == len(stages), name
+    assert "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True " + _ct(rd, "seed_train") \
+        in jobs["seed_train_r1"]
+    off = _dry_jobs(run(CARBON="0"))
+    assert off and all("carbontracker" not in b for b in off.values())

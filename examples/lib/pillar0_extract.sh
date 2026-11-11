@@ -71,6 +71,9 @@ CPU_RES=$($SLURM_FLAGS analyze)
 # part_complete DIR: both feature sets of an extract part exist
 part_complete() { [ -f "$1/grid/features.npz" ] && [ -f "$1/grid_val/features.npz" ]; }
 
+# Energy and emissions: ct() and the CARBON knobs (examples/lib/carbon.sh).
+. "$R/examples/lib/carbon.sh"
+
 # deps A B ...: the non-empty job ids, colon-joined (afterok:A:B)
 deps() { local out="" j; for j in "$@"; do [ -n "$j" ] && out="${out:+$out:}$j"; done; echo "$out"; }
 
@@ -94,38 +97,38 @@ queue_extraction() {
     echo "# r$r: reusing the teacher part $pt (no teacher extract job)" >&2
   else
     j_t=$(submit "seedxt_r$r" "$dep_t" "$XT_RES" \
-      "python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
+      "$(ct r$r/seedxt)python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
 $ck_t --configs $CONFIGS --feature-set holdout --out $pt/grid \
 && mkdir -p $pt/grid_val/calibration \
 && cp $pt/grid/ptq_split.json $pt/grid/ptq_selected.json $pt/grid_val/ \
 && cp -R $pt/grid/calibration/. $pt/grid_val/calibration/ \
-&& python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
+&& $(ct r$r/seedxt)python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
 $ck_t --configs $CONFIGS --skip-selection --feature-set val --out $pt/grid_val")
   fi
   if part_complete "$ps"; then
     echo "# r$r: reusing the student part $ps (no student extract job)" >&2
   else
     j_s=$(submit "seedxs_r$r" "$dep_s" "$XS_RES" \
-      "python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
+      "$(ct r$r/seedxs)python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
 $ck_s --configs $CONFIGS --feature-set holdout --out $ps/grid \
 && mkdir -p $ps/grid_val/calibration \
 && cp $ps/grid/ptq_split.json $ps/grid/ptq_selected.json $ps/grid_val/ \
 && cp -R $ps/grid/calibration/. $ps/grid_val/calibration/ \
-&& python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
+&& $(ct r$r/seedxs)python -u -m rsqr_eval.extract --model pillar0 --split $rd/ptq_split.json \
 $ck_s --configs $CONFIGS --skip-selection --feature-set val --out $ps/grid_val")
   fi
 
   # Test and val are merged separately; one already merged is left alone.
   dep_m=$(deps "$j_t" "$j_s")
   j_m=$(submit "seedm_r$r" "$dep_m" "$MERGE_RES" \
-    "( [ -f $rd/grid/features.npz ] || python -u -m rsqr_eval.merge_features \
+    "( [ -f $rd/grid/features.npz ] || $(ct r$r/seedm)python -u -m rsqr_eval.merge_features \
 --into $pt/grid --add $ps/grid --out $rd/grid ) \
-&& ( [ -f $rd/grid_val/features.npz ] || python -u -m rsqr_eval.merge_features \
+&& ( [ -f $rd/grid_val/features.npz ] || $(ct r$r/seedm)python -u -m rsqr_eval.merge_features \
 --into $pt/grid_val --add $ps/grid_val --out $rd/grid_val )")
 
   if [ "$ANALYZE" = 1 ]; then
     submit "seeda_r$r" "$j_m" "$CPU_RES" \
-      "python -u -m rsqr_eval.analyze --features $rd/grid/features.npz \
+      "$(ct r$r/seeda)python -u -m rsqr_eval.analyze --features $rd/grid/features.npz \
 --fit-features $rd/grid_val/features.npz \
 --conditions $D/conditions.json --out $rd/grid/report" >/dev/null
   fi
