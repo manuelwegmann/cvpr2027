@@ -1,11 +1,11 @@
 # Roadmap: the RSQR rebuild, run on Gefion
 
 The living status file: what is done, what is running, and what is left. It is updated after
-every unit of work. **Last updated: 2026-11-10: the repo runs on Gefion with the full
-Merlin set (METHOD A2). Everything up to the data talk is ready (section "On Gefion"):
-data and checkpoint verified, Slurm profile filled in, PROTOCOL v2 redrafted with
-`[DATA TALK]` blanks for A3/A4/A5. Next: the Gefion GPU smoke (the user launches), the data
-talk, then splits -> PROTOCOL commit -> launch.** The "On Hendrix" section below is history.
+every unit of work. **Last updated: 2026-11-11: data talk held; Pillar-0 uses Merlin's
+official (patient-disjoint) split (METHOD A2/A3/A5/C5/D4). The split unit is built
+(section "On Gefion", item 7). Next: the scheduler unit (per-step cosine over the pilot's
+step count), then the probe unit (fit on val, score on test), then PROTOCOL commit ->
+launch.** The "On Hendrix" section below is history.
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
@@ -41,7 +41,8 @@ Where the details live:
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 578 passed, 1 skipped, 0 failed** (Gefion login node,
+3. **Current test baseline: 612 passed, 1 skipped, 0 failed** (Gefion login node, 2026-11-11, after the
+   split unit). Before: 578 passed, 1 skipped, 0 failed (Gefion login node,
    2026-11-10, after the gefion profile, the `/bin/sh` job-prefix fix and the dataloader
    timeout; clean also under `-W error::RuntimeWarning`; the skip is the CUDA-only test, which the Gefion
    smoke job runs). Earlier: 556 after unit F; unit E's 551
@@ -502,7 +503,32 @@ each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_012
    throughput vs workers and host RAM. Read: driver line, all PASS, `train w4a4 step`
    time, and the bench's steady s/scan per worker count. Together they give a student's
    wall time = epochs x (train + 2 x val scans) x max(GPU step, CPU feed).
-7. [ ] **Data talk** (A3, A4 reopened by A2; METHOD first):
+7. [x] **Data talk, held 2026-11-11 (the user and the supervisor); METHOD and PROTOCOL
+   updated the same day.** Decided: Merlin's official train/val/test split (patient-
+   disjoint by the Merlin paper's Table 1 arithmetic); test = official test (5,082, fixed
+   for every replicate); val = official val (5,018): probes fit on all of it, early stopping
+   on a seeded 1,000 of it; calib/dev 256/256 from official train, not trained on; train =
+   the rest (14,663); admission 50/50 on val and test (21 conditions); cosine per optimizer
+   step over the Hendrix pilot's step count (details open); probes: C by CV on val, refit
+   on val, scored once on test (details open).
+   - [x] **Split unit** (2026-11-11): `splits --official` (base split with `val_names` and
+     `earlystop_names`, admission on val + test), `merlin_index.official_split`,
+     `split_fingerprint` covers val only when present (old splits keep their ids),
+     disjointness for val, `rsqr.fit(val_dataset=)` and `train` validating on the split's
+     early-stopping scans, `extract --feature-set val`; `tests/test_official_split.py`.
+     Draw checked in a scratch dir on the real tables: train 15,175 / val 5,018 / test
+     5,082, 21 admitted, r1-r3 split ids e8e7a89f8b1d / 029d90b99d2c / 1ae6c27f3607
+     (calib/dev carved with seeds 1-3).
+   - [ ] **Scheduler unit** (METHOD A4, C2b, C5): the pilot's exact optimizer-step count
+     from its records; `CosineAnnealingLR` stepped per optimizer step over it; validation
+     every N steps on the 1,000 early-stopping scans; window/patience in evaluations;
+     `examples/pillar0_seeds.sh` budget knob in steps. METHOD first.
+   - [ ] **Probe unit** (METHOD D4, D7): inner CV on val (folds/repeats), the descriptive
+     estimator replacing swept C, PCA-truncated probes and the ρ@10 basis set; `analyze`,
+     `probe_rank_grid`, `seeds_report` reading a val and a test feature file;
+     `examples/pillar0_seeds_extract.sh` extracting `--feature-set val` beside the holdout.
+     METHOD first.
+   The pre-talk background, kept for the record:
    - A3 holdout. Admitted conditions at 50/50 over seeds 1-3 (the real `splits` draw, run
      2026-11-10 in a scratch dir, labels only): 2,500 -> 13; 3,750 -> 17; 5,000 -> 19;
      7,500 -> 25; 10,000 -> 28 (thrombosis and AAA never pass).
@@ -515,8 +541,8 @@ each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_012
      another route.
    - The Hendrix runs on the 5,042 set (job 1447, the L40S copy of r1) are superseded by
      A2: cancel or record their status.
-8. [ ] METHOD A3/A4 entries -> fill PROTOCOL `[DATA TALK]` blanks -> `python -m
-   rsqr_eval.splits --n-holdout <A3> --replicates 3 --out runs/pillar0_seeds` -> §4 table
+8. [ ] Scheduler and probe units -> fill PROTOCOL `[DECIDE]` blanks -> `python -m
+   rsqr_eval.splits --official --replicates 3 --out runs/pillar0_seeds` -> §4 table
    from `conditions.json` -> `preproc_view` on a holdout scan or two -> **the user commits
    PROTOCOL v2** -> `RSQR_CLUSTER=gefion EPOCHS=.. [N_TRAIN=..] WORKERS=.. TRAIN_TIME=..
    bash examples/pillar0_seeds.sh --submit`.
@@ -670,3 +696,4 @@ raw `sbatch --wrap`, launched by the user.
 | 2026-11-10 | **Gefion smoke, job 538571 (dgx150, H100 80GB HBM3, driver 580.126.09, cu130 works): all checks PASS**; CUDA-only test passes. W4A4 train step 1.36 s (input on GPU), peak 40.1 GiB (= Hendrix); bf16 W4A4 forward 0.325 s, guard +15%; W4A4 cosine to FP 0.70 on this smoke's 2 calibration scans (not comparable with Hendrix's 0.76: different first scans of a different index). Loader bench 538572 (prefetch 1, no pin): 16 workers 0.51 s/scan (67 GB RSS), 32 -> 0.45 s (118 GB), 48 -> 0.43 s (163 GB): a plateau near 2.3 scans/s, so training is GPU-bound from ~16 workers. Estimated student wall time (1.5 s per train scan, 2 x 0.45 s per val scan per epoch): pilot-size pool (2,030) ~16 h for 20 epochs; whole pool at holdout 2,500 / 7,500 / 10,000 ~7.4 / 5.8 / 4.9 days for 20 epochs. `pillar0_seeds_extract.sh` gained `EXTRACT_TIME`. |
 | 2026-11-10 | Test warnings reviewed (2,511 per suite run): numpy "Degrees of freedom <= 0" came from `_analysis.paired_sd_lines` taking an sd over 1 repeat in 8 tests that run `--repeats 1` (real runs use 5); now guarded like `sd_pivot` (prints n/a; report text only). The rest: fork-in-a-threaded-process (DataLoader workers; see the handover), pin_memory without a GPU (CPU tests only), pydicom/timm deprecations (third-party, versions pinned). |
 | 2026-11-10 | Dataloader timeout (the user's call, after the fork() warning): `rsqr.fit.LOADER_TIMEOUT` = 600 s on every loader with workers (fit's teacher-cache, train and val loaders; `extract`; `fold_bn`), so a hung worker raises instead of holding a job until `--time` (Gefion has no wall-time limit). Slowest legitimate batch ~1 min (I/O retry backoff ~30 s + preprocessing; first batch at 48 workers 32.5 s). `fit(loader_timeout=)`, `train --loader-timeout` (0 = wait forever); recorded in results.json, not in the config hash; no result changes. Tests: pass-through to all three fit loaders and results.json, a stalled worker fails fit in ~2 s, negative/NaN refused, train/extract/fold_bn carry it; 3 planted bugs all caught. 578 passed, 1 skipped. |
+| 2026-11-11 | **Data talk (the user and the supervisor): Merlin's official split.** METHOD A2/A3/A4/A5/C2b/C5/C8/D4/D5 and PROTOCOL §2/§4/§5.2/§7/§8/§12/§13 updated (scheduler and probe details left `[DECIDE]`). Split unit: `splits --official`, `merlin_index.official_split`, val/early-stop in the split (fingerprinted only when present), `rsqr.fit(val_dataset=)`, `train` on the early-stopping scans (refuses an official split without them), `extract --feature-set val`; `tests/test_official_split.py` (34). 1 combined reviewer: no method bug; the no-val path is identical to the baseline (split ids, cache key, config hash, loss curve, checkpoint bitwise); 22 mutants, 17 caught, the 5 survivors closed with 5 tests, plus 1 for the new refusal. Fixes: train refuses val without early-stop scans; fit docstring on its cache key; help texts. Suite: 612 passed, 1 skipped, 0 failed. |

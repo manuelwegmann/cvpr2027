@@ -287,8 +287,14 @@ def agreement_table(payload, cells):
 
 
 def feature_names(ptq_split, feature_set):
-    """The scans a `--feature-set` extracts; `fit` is train + calib + dev, the holdout's
-    complement within the split."""
+    """The scans a `--feature-set` extracts; `fit` is train + calib + dev. `val` is Merlin's
+    official val, where the Pillar-0 probes are fit (METHOD D4); only a split drawn from
+    the official column has it."""
+    if feature_set == "val":
+        if "val_names" not in ptq_split:
+            sys.exit("[extract] --feature-set val needs a split drawn from Merlin's official "
+                     "column (splits --official); this one has no val_names")
+        return list(ptq_split["val_names"])
     return {
         "holdout": list(ptq_split["holdout_names"]),
         "train": list(ptq_split["train_names"]),
@@ -343,10 +349,12 @@ def main():
     ap.add_argument("--allow-cpu", action="store_true",
                     help="permit a CPU extraction; for test backbones, not real ones")
     ap.add_argument("--feature-set", default="holdout",
-                    choices=["holdout", "train", "dev", "calib", "fit"],
+                    choices=["holdout", "val", "train", "dev", "calib", "fit"],
                     help="which partition to extract features over. Default 'holdout' is "
-                         "the 2500-scan test set every probe result is measured on. "
-                         "'fit' = train + calib + dev, i.e. everything the holdout is not, "
+                         "the test set every probe result is measured on (Pillar-0: "
+                         "Merlin's official test). 'val' is official val, where the "
+                         "Pillar-0 probes are fit (METHOD D4). "
+                         "'fit' = train + calib + dev (everything but holdout and val), "
                          "and exists so a probe can be FIT on one partition and SCORED on "
                          "the holdout instead of cross-validated inside it. Calibration "
                          "and PTQ policy selection always read calib/dev regardless of "

@@ -793,7 +793,7 @@ def test_extract_declares_the_feature_set_choices():
     import inspect
     from rsqr_eval import extract
     src = inspect.getsource(extract.main)
-    assert '"holdout", "train", "dev", "calib", "fit"' in src
+    assert '"holdout", "val", "train", "dev", "calib", "fit"' in src
     assert 'payload["feature_set"]' in src or '"feature_set": np.array(args.feature_set)' in src
 
 

@@ -24,7 +24,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, Dataset, default_collate
+from torch.utils.data import ConcatDataset, DataLoader, Dataset, default_collate
 
 from ._provenance import provenance
 from .ptq import QuantSpec, attach_observers
@@ -544,6 +544,7 @@ def fit(
     accum_steps: int = 1,
     n_train: int = -1,
     val_frac: float = 0.1,
+    val_dataset: Optional[Dataset] = None,
     collate_fn: Optional[Callable] = None,
     output_dir: Optional[str] = None,
     device: Optional[torch.device] = None,
@@ -582,7 +583,17 @@ def fit(
                     so a fixed epoch budget travels correspondingly less far — raise `lr`
                     (or `epochs`) with it or the run will simply underfit.
         n_train:    cap on samples used (-1 = all).
-        val_frac:   fraction held out for the early-stopping signal.
+        val_frac:   fraction held out for the early-stopping signal. Ignored when
+                    `val_dataset` is given.
+        val_dataset:
+                    an explicit early-stopping set (METHOD C5; Pillar-0 validates on a
+                    fixed 1,000 of Merlin's official val). Every one of the `n_train`
+                    sampled items of `dataset` is then trained on (no `val_frac` cut), and
+                    validation runs on all of `val_dataset`. The teacher cache covers both,
+                    training rows first. Its key separates such a run from a `val_frac` run
+                    and records the val count, but `fit` cannot see WHICH items are in
+                    `val_dataset`: the caller's `teacher_cache_key` must name them (`train`
+                    does), or two runs with equal-sized val sets would share a cache.
         collate_fn: optional; batches a list of model inputs. Only needed for datasets
                     that require custom batching (variable-size inputs).
         output_dir: if given, save best checkpoint + loss curve here; else write nothing.
@@ -712,9 +723,19 @@ def fit(
     n_subset = len(dataset) if n_train < 0 else min(n_train, len(dataset))
     subset_idx = all_idx[:n_subset].tolist()
 
-    perm = rng.permutation(n_subset)
-    n_tr = int((1.0 - val_frac) * n_subset)
-    train_pos, val_pos = perm[:n_tr], perm[n_tr:]
+    if val_dataset is None:
+        perm = rng.permutation(n_subset)
+        n_tr = int((1.0 - val_frac) * n_subset)
+        train_pos, val_pos = perm[:n_tr], perm[n_tr:]
+    else:
+        # Explicit early-stopping set: one indexable view over train then val, so the
+        # cache, the loaders and the probe context keep working on (subset_idx, positions).
+        # Every sampled training item is trained on; every val item is validated.
+        n_base = len(dataset)
+        dataset = ConcatDataset([dataset, val_dataset])
+        subset_idx = subset_idx + list(range(n_base, n_base + len(val_dataset)))
+        train_pos = np.arange(n_subset)
+        val_pos = np.arange(n_subset, n_subset + len(val_dataset))
     # Validation evaluates batch i at configs[i % len(configs)]; with fewer batches than
     # cells some cells are never validated and the selection signal ignores them (C5).
     # Checked before the teacher pass, which on a CT backbone costs an hour.
@@ -738,10 +759,10 @@ def fit(
                                    precision)
     if cache_file is not None and cache_file.exists():
         teacher_cache = torch.load(cache_file, map_location="cpu", weights_only=True)
-        if teacher_cache.shape[0] != n_subset:
+        if teacher_cache.shape[0] != len(subset_idx):
             raise ValueError(
                 f"teacher cache at {cache_file} has {teacher_cache.shape[0]} rows but this "
-                f"run needs {n_subset}. The cache is only valid for the same model, "
+                f"run needs {len(subset_idx)}. The cache is only valid for the same model, "
                 f"dataset and n_train — delete it or point at a different path.")
         _check_teacher_cache_key(cache_file, cache_key)
         print(f"[rsqr] loaded teacher cache {tuple(teacher_cache.shape)} from {cache_file}")
@@ -813,6 +834,7 @@ def fit(
             "patience": patience, "n_bn": n_bn, "num_workers": num_workers,
             "prefetch_factor": prefetch_factor, "pin_memory": pin,
             "loader_timeout": float(loader_timeout) if num_workers > 0 else None,
+            "val_set": "val_frac" if val_dataset is None else "explicit",
             "seed": seed, "teacher_cache_key": cache_key,
             "teacher_cache_precision": precision,
             "provenance": provenance(config={
@@ -822,7 +844,9 @@ def fit(
                 "batch_size": batch_size, "accum_steps": accum_steps,
                 "n_train": n_train, "val_frac": val_frac,
                 "early_stopping": early_stopping, "val_window": val_window,
-                "patience": patience},
+                "patience": patience,
+                # Only when set, so a val_frac run keeps the config hash it always had.
+                **({} if val_dataset is None else {"n_val_explicit": len(val_dataset)})},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
     observer_curve = []

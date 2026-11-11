@@ -1,6 +1,6 @@
 # RSQR method sheet
 
-**Draft 2, 2026-10-21; updated 2026-11-02.** All items are decided except A7 (Pillar-0
+**Draft 2, 2026-10-21; updated 2026-11-02 and 2026-11-11 (official split, A2/A3/A5/C5/D4).** All items are decided except A7 (Pillar-0
 preprocessing, pending the user's supervisor), the items marked `OPEN (data talk)`, and
 the implementation questions still open under "Open implementation questions" below
 (2, 5, 11 in part, 12, 14; the other nine were decided 2026-11-02). Each is decided here
@@ -59,10 +59,10 @@ choice (2026-10-20).
 | ID | Decision | Status | Code |
 |---|---|---|---|
 | A1 | Backbones: Pillar-0 (CT) and STL-10 ResNet18 + ViT-B/16 | `AGREED` | keep 3 adapters, remove the rest |
-| A2 | Scan universe: **the full Merlin set on Gefion, 25,275 scans** (volume ∩ report ∩ label row); was the 5,042 Hendrix scans | `AGREED` 2026-11-10 (the user); supersedes 2026-11-09 | built (scan index, unit C); no code change |
-| A3 | Split sizes: holdout 2,500 / calib 256 / dev 256 / train the rest (2,030; 90/10 train/validation inside it) | `AGREED` 2026-11-09 (Pillar-0); **reopened 2026-11-10 by A2 → OPEN** | keep |
-| A4 | Training budget: 20 epochs (Pillar-0) | `AGREED` 2026-11-09; **reopened 2026-11-10 by A2 → OPEN** | keep |
-| A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold **50/50** `AGREED` 2026-11-09; list from the split draw | keep |
+| A2 | Scan universe: **the full Merlin set on Gefion, 25,275 scans** (volume ∩ report ∩ label row); was the 5,042 Hendrix scans. **Partitioned by Merlin's official train/val/test column** (patient-disjoint) | `AGREED` 2026-11-10 (the user); supersedes 2026-11-09. Official split `AGREED` 2026-11-11 | built (scan index, unit C); fix (read the official column) |
+| A3 | Split sizes (Pillar-0): **test = official test (5,082)**, fixed for every replicate; **val = official val (5,018)**: probes are fit on all of it, early stopping uses a fixed random 1,000 of it per replicate; **calib 256 / dev 256** drawn per replicate from official train and kept out of training; **train = the rest of official train (14,663)** | `AGREED` 2026-11-11 (the user); supersedes the 2026-11-09 random 2,500 / 256 / 256 / 2,030 | fix |
+| A4 | Training budget (Pillar-0): optimizer steps matched to the Hendrix pilot's, cosine stepped per optimizer step (C2b) | `AGREED` 2026-11-09 (20 epochs); reopened 2026-11-10 by A2; **step matching agreed in principle 2026-11-11; the exact step count → OPEN** (scheduler unit) | fix (scheduler unit) |
+| A5 | Condition admission: minimum positives and negatives from label counts only, **on official val and on official test** | `AGREED` 2026-10-21; threshold **50/50** `AGREED` 2026-11-09; val + test `AGREED` 2026-11-11 (21 conditions) | fix |
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
 | A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
 | A8 | STL-10 preprocessing and teachers | `AGREED` keep 2026-10-21 | keep |
@@ -78,8 +78,8 @@ choice (2026-10-20).
   also have a report and a label row. No code filter produces that number:
   `rsqr_eval/models/ctclip.py:32-37` hardcodes the CT-CLIP data paths, and CT-CLIP's
   `prepare_samples` keeps a scan iff it has a report and a label row. The label CSV has
-  25,275 rows. Merlin's own train/val/test split column in `reports_final.xlsx` is not used.
-  Whether to use it is a data-talk question.
+  25,275 rows. Merlin's own train/val/test split column in `reports_final.xlsx` was not used.
+  Whether to use it was a data-talk question; **used from 2026-11-11** (entry below).
 - **A4.** The coupling to note: lr 3e-5 was tuned for a given number of optimizer steps and
   a per-epoch cosine schedule (C2b). 20 epochs over a ~10× larger train pool means 10×
   more steps at that lr.
@@ -105,6 +105,43 @@ choice (2026-10-20).
   a volume is kept iff its name has a report row and a label row, CT-CLIP's rule; ids are
   normalised identically for the index and the labels. On Hendrix it gives the archive's
   5,042 scans, the same set as CT-CLIP's own code (checked by the unit-C review).
+- **A2/A3/A5. Decided 2026-11-11 (the user, after the data talk with the supervisor):
+  Merlin's official split.** Supersedes the random scan-level replicate splits of
+  2026-11-02 (A5, question 9) for Pillar-0.
+  - *Why.* Merlin releases no patient id. Random scan-level splits put one patient's scans
+    on both sides of every boundary: student training vs holdout, and the probe's training
+    folds vs its scoring folds. The official split is the only patient-disjoint partition
+    available.
+  - *Is it patient-disjoint?* Not stated outright. The Merlin paper (arXiv 2406.06512v2,
+    §4.2 "Data Splits") says only "We ensure that multiple CTs from a single patient do not
+    exist in a single split", which taken literally is false (train holds 15,331 CTs of
+    11,010 patients). Its Table 1 (Appendix A.1) gives patients per split as 11,010 +
+    3,644 + 3,667 = 18,321, exactly the dataset's total, which is possible only if no
+    patient sits in two splits. So: patient-disjoint by that arithmetic, stated as such in
+    the paper. The released table has 25,494 rows (15,314 / 5,055 / 5,125) against the
+    paper's 25,528; removing scans cannot create overlap.
+  - *Counted 2026-11-11 over the 25,275-scan universe:* every scan has exactly one split
+    value (no id carries two); **train 15,175, val 5,018, test 5,082**.
+  - *Roles.* **Test** (official test) is the only scored set, the same for every
+    replicate. **Val** (official val) is where the probes are fit and their C is chosen
+    (D4); a fixed random **1,000** of it, drawn with the replicate seed, is the student's
+    label-free early-stopping set (C5). **Calib** (256) and **dev** (256) are drawn with the
+    replicate seed from official train and excluded from student training, as before.
+    **Train** is the rest of official train, 15,175 − 512 = 14,663 scans. No set overlaps
+    another, except early-stop ⊂ val; asserted on every load (H).
+  - *Admission (A5).* A condition is admitted if it has ≥ 50 positives and ≥ 50 negatives,
+    `-1` masked, on official val **and** on official test: the probe needs positives to be
+    fit on as well as to be scored on. Both sets are fixed, so the list does not depend on
+    the replicate seeds. Counted 2026-11-11: 23 conditions pass on test, 21 on both
+    (biliary ductal dilation, 33 val positives, and hepatomegaly, 44, drop out).
+  - *What a replicate now varies:* the calib/dev draw (and with it T\*'s BatchNorm
+    statistics and the PTQ search), the early-stopping subset, the training order and
+    torch's RNG (C8), and the unseeded bit-width draw. **Not the test set**: the
+    across-replicate interval (D5) covers training variation only, not the sampling of the
+    test scans. Stated with it.
+  - *What it replaces in the paper:* the scan-level-split limitation (patient overlap)
+    becomes the inference above. Pillar-0's own paper used this same test split as an
+    external test set (PROTOCOL §5.1); the teacher was not trained on Merlin.
 - **A2. Decided 2026-11-10 (the user): the full Merlin set**, now on Gefion. Supersedes the
   2026-11-09 decision below (kept for the record). Counted 2026-11-10 with
   `merlin_index.build()`: 25,489 volumes on disk, 25,494 report rows, 25,275 label rows;
@@ -117,7 +154,8 @@ choice (2026-10-20).
   - The 5,042-vs-rest representativeness check no longer applies.
   - Patients: Merlin releases no patient id (25,494 scans, 18,317 patients), so splits stay
     scan-level and a patient can fall into several splits; more likely now than in a
-    5,042-scan subset. Disclosed, unless a patient-disjoint route is decided.
+    5,042-scan subset. Disclosed, unless a patient-disjoint route is decided. **Decided
+    2026-11-11: the official split is that route** (entry above).
 - **A2. Decided 2026-11-09 (the user):** while Gefion is inaccessible, the universe is the
   5,042 scans already on Hendrix, not the full ~25.5k set. Storage and compute are stated
   as a limitation in the paper. The full set needs ~3 TB of storage that is not available,
@@ -447,10 +485,10 @@ choice (2026-10-20).
 | C1 | Bit grid w, a ∈ [4, 8], 25 cells, a fresh draw per micro-batch | `AGREED` | keep |
 | C1b | Cells drawn **i.i.d. uniform** in training (validation keeps its fixed cycle) | `AGREED` 2026-10-21 | fix |
 | C2 | Loss 1 − cos; Adam with defaults; no weight decay, no grad clipping | `AGREED` keep 2026-10-21 | keep |
-| C2b | LR schedule: cosine to 0 over the epoch cap, stepped once per epoch | `AGREED` keep 2026-10-21; per-epoch stepping `AGREED` 2026-11-09 | keep |
+| C2b | LR schedule: cosine to 0, **stepped per optimizer step**, over a step count matched to the Hendrix pilot (A4) | `AGREED` keep 2026-10-21; per-epoch stepping `AGREED` 2026-11-09; **per-step, Hendrix-matched, agreed in principle 2026-11-11 → details OPEN** (scheduler unit) | fix (scheduler unit) |
 | C3 | One definition of a percentile clip: two-sided pX everywhere | `AGREED` 2026-10-21 | fix |
 | C4 | No dropout or stochastic depth is active (asserted) | `AGREED` 2026-10-21 | build (assert) |
-| C5 | Early stopping **on**; checkpoint = centre of the best 3-epoch window; **patience 5** | `AGREED` (on); window 3 / patience 5 `AGREED` 2026-11-09 (Pillar-0) | fix |
+| C5 | Early stopping **on**; checkpoint = centre of the best 3-epoch window; **patience 5**; validated on **a fixed random 1,000 of official val** (Pillar-0) | `AGREED` (on); window 3 / patience 5 `AGREED` 2026-11-09 (Pillar-0); validation set `AGREED` 2026-11-11; window/patience in steps → OPEN (scheduler unit) | fix |
 | C6 | BatchNorm: Pillar-0 T\* recalibrated and folded; STL-10 published, frozen | `AGREED` keep 2026-10-21; G1 `AGREED`; **recalibrated confirmed with the official preprocessing 2026-11-09** | keep |
 | C7 | Teacher-feature cache keyed, including precision | `AGREED` 2026-10-21 | fix |
 | C8 | Seeding: the replicate seed drives split, torch and loader; bit draw unseeded | `AGREED` | keep |
@@ -475,6 +513,13 @@ choice (2026-10-20).
   (`rsqr/fit.py:750-751, :823`). The LR is constant within an epoch and reaches 0 at the
   epoch cap, *even if early stopping ends training earlier*. Whether to step per optimizer
   step instead depends on the budget (A4).
+  - **Agreed in principle 2026-11-11 (the user and the supervisor):** with the official
+    split the train pool is 14,663 scans, ~8× the pilot's 1,827, so the pilot's budget is
+    under 3 epochs. The cosine is stepped per optimizer step and spans the Hendrix pilot's
+    number of optimizer steps, so lr 3e-5 (A10) runs the schedule it was tuned on. The
+    exact step count (from the pilot's records), the validation cadence in steps and C5's
+    window and patience in validation evaluations are decided in the scheduler unit,
+    before any training job.
 - **C3. Percentile semantics.**
   - *Archive:* the training observer clips **0.1% per tail** (`p_low=0.1, p_high=99.9`,
     `rsqr/ptq.py:530`).
@@ -499,6 +544,16 @@ choice (2026-10-20).
     ViT-B/16 and Pillar-0. Only `fit` checks; extract/finetune/fold_bn do not (the adapter
     helper is a separate PORTING item).
 - **C5. Early stopping.**
+  - **Decided 2026-11-11 (the user), Pillar-0: the validation set is a fixed random 1,000
+    of official val**, drawn once per replicate with the replicate seed and written into
+    the split (A3). It replaces the label-free 90/10 cut inside the train pool, so every
+    train scan is trained on. The loss is label-free, so validating on scans the probes are
+    later fit on uses no label. 1,000 rather than all 5,018: one validation pass costs
+    ~0.5-1.2 s per scan on an H100 (bf16 forward 0.33 s, loader ~0.5 s/scan at 16 workers;
+    an fp32 extract ran at 1.16 s/scan), i.e. ~8-20 min instead of ~0.7-1.7 h, which
+    matters once validation runs several times per epoch. The teacher cache covers the
+    1,000 as well. *Fixed with the scheduler unit:* window and patience, now counted in
+    epochs, have to be restated in validation evaluations, since a run is under 3 epochs.
   - **Decided 2026-11-09 (the user), Pillar-0:** window 3, **patience 5**. Training stops
     after 5 epochs with a full window and no new best, so the earliest stop is epoch 8 of
     20; the archive's 10 could not stop before epoch 13 and would almost never fire.
@@ -550,7 +605,9 @@ choice (2026-10-20).
   *Built 2026-11-02 (unit 2):* "bf16" under CUDA autocast, else "fp32"; recorded in
   results.json as `teacher_cache_precision`.
 - **C8.** The replicate seed fixes the split, torch's global RNG and the training-batch
-  order. The bit-width draw is deliberately *unseeded* (Python `random`), so a replicate
+  order. *From 2026-11-11 (A3), Pillar-0:* "the split" means the calib/dev draw from
+  official train and the 1,000-scan early-stopping subset of official val; test and val
+  themselves are Merlin's and the same for every seed. The bit-width draw is deliberately *unseeded* (Python `random`), so a replicate
   varies the cell sequence as well. This is tested in the archive
   (`tests/test_seed_replication.py`).
 
@@ -564,7 +621,7 @@ choice (2026-10-20).
 | D2 | Policy search scored on **raw (uncentred)** cosine to own FP, as in the archive | `AGREED` 2026-10-21 | keep |
 | D3 | Cell grid: fp, w8a8, w6a6, w4a4, **w3a4, w3a3** | `AGREED` 2026-10-21 | fix |
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
-| D4 | Probe: standardise + balanced logistic regression, 5×5 CV, nested C primary | `AGREED` keep 2026-10-21 | keep |
+| D4 | Probe: standardise + balanced logistic regression. **Pillar-0: C chosen by CV on official val, the probe fit on all of val, scored once on official test** (replaces 5×5 CV inside the holdout) | `AGREED` keep 2026-10-21; **val-fit / test-scored `AGREED` 2026-11-11; details OPEN** (probe unit) | fix (probe unit) |
 | D5 | Two headline quantities at W4A4: DiD, and student − teacher quantized AUROC, reported as estimates with intervals, **no verdict**; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21; verdict ("both required") **dropped** 2026-11-09; **n = 3 replicates** `AGREED` 2026-11-09 | fix |
 | D6 | Random-init floor: 3 untrained nets per replicate (Pillar-0 only) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02 | build into the chain |
 | D7 | Geometry arms: one headline quantity (ρ@10 at W4A4, student − teacher), with its interval and **no verdict**, rest descriptive; raw teacher-FP PCA basis and ratio of means everywhere | `AGREED` 2026-10-21; verdict dropped 2026-11-09 | fix |
@@ -600,7 +657,24 @@ choice (2026-10-20).
   It lowers only the weights, as W2A4 did, so the archive's reading carries over.
   *Built 2026-11-03 (step 4, unit 3a):* `extract`'s default grid is D3; `analyze
   --secondary-config w3a4` labels that cell `secondary` in the summary and endpoints.csv.
-- **D4.**
+- **D4. Decided 2026-11-11 (the user and the supervisor), Pillar-0: fit on val, score on
+  test.** For each (model, cell, condition), C is chosen by cross-validation inside
+  official val, the probe is refit on all of val (`-1` masked) with that C, and it is scored
+  once on official test. Val and test are patient-disjoint (A2), so no patient is on both
+  sides of the probe, which 5×5 CV inside a scan-level holdout could not guarantee (Merlin
+  has ~1.4 scans per patient). The test set no longer chooses anything, not even inside a
+  fold. Unchanged: the estimator (standardise → balanced logistic regression), the C grid,
+  the metric (AUROC per condition), and that every cell of a replicate uses the same folds.
+  - *OPEN, decided in the probe unit before its code:* the inner CV on val (folds,
+    repeats, the selection score); what replaces "swept C" as the descriptive estimator, or
+    whether it goes (choosing C on test would be selection on the test set); the same
+    change for the PCA-truncated probes (D7, `probe_rank_grid`); on which set the
+    teacher-FP PCA basis of ρ@10 is computed (label-free, so val or test both stay clean);
+    and the extraction of the val feature set (`extract --feature-set val`, built with the
+    split unit).
+  - STL-10 is untouched (its 8,000-image test split is its fixed holdout, F1); whether it
+    follows is decided with its amendment (F).
+- **D4 (2026-10-21 design, superseded for Pillar-0 by the entry above).**
   - `StandardScaler` → `LogisticRegression(class_weight="balanced")`, C grid 1e-7…1e4
     (12 values), 5 folds × 5 repeats with folds shared across cells
     (`rsqr_eval/probing.py`, `rsqr_eval/_analysis.py:428-429`).
@@ -622,6 +696,11 @@ choice (2026-10-20).
     p-values are no longer computed or printed.
   - The "both required" conjunction, the lower-bound calls and D7's one-sided reading
     below are history, kept for the record.
+  - *From 2026-11-11 (A3):* every replicate is scored on the same official test set, so
+    the across-replicate interval covers what a replicate varies (calib/dev, T\*'s
+    BatchNorm statistics, the PTQ search, training order and bit draw), not the sampling
+    of test scans. Stated with the interval. "Nested AUROC" in the headline quantities
+    reads as the test AUROC of the val-fit probe (D4).
 - **D5. Endpoints (decided 2026-10-21; Pillar-0 — STL-10 reports the same quantities
   descriptively, F2).** Two primary endpoints, both at W4A4, `ptq_best`, nested AUROC,
   averaged over the admitted conditions (A5), per replicate:
@@ -1060,3 +1139,7 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-09 | C6 | Pillar-0 T\* keeps recalibrate-and-fold under the official preprocessing (the user), as in the archive pilot (jobs 2511, 4490-4492). |
 | 2026-11-09 | A3, A4, C2b, A5, A2 | Pillar-0 defaults (the user): holdout 2,500 / calib 256 / dev 256 / train 2,030; 20 epochs, cosine stepped per epoch (same training pool as the pilot, so lr 3e-5 keeps its step count); admission 50/50; Merlin's own split column not used. Coverage guard kept on (its cost, +7% A40 / +19% H100 per Pillar-0 forward, accepted). |
 | 2026-11-10 | A2 | Universe = the full Merlin set on Gefion, 25,275 scans (the user); supersedes the 5,042 Hendrix scans. A3 split sizes and A4 budget reopened. |
+| 2026-11-11 | A2, A3, A5, C8 | Merlin's official split (the user and the supervisor): patient-disjoint by the paper's Table 1 arithmetic. Test = official test (5,082), the same for every replicate; val = official val (5,018); calib 256 / dev 256 per replicate from official train, kept out of training; train = the rest (14,663). Admission 50/50 on val and on test: 21 conditions. Replicate seeds vary calib/dev, the early-stopping subset, training order and torch RNG, not the test set. |
+| 2026-11-11 | C5 | Early stopping validates on a fixed random 1,000 of official val (replicate seed), replacing the 90/10 cut inside the train pool. Window/patience in steps go to the scheduler unit. |
+| 2026-11-11 | A4, C2b | Agreed in principle: cosine stepped per optimizer step over the Hendrix pilot's step count (~2.5 epochs of the new pool). Exact count, validation cadence: scheduler unit, before any training job. |
+| 2026-11-11 | D4 | Pillar-0 probes: C by CV on official val, refit on all of val, scored once on official test (replaces 5×5 CV inside the holdout). Inner-CV details, swept C, PCA probes and the ρ@10 basis set: probe unit. |

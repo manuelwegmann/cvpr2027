@@ -4,7 +4,14 @@ Two levels live here, and the distinction matters because different stages consu
 different ones:
 
     BASE split.json      holdout | fit pool          `make_base_split`
+                         holdout | val | fit pool    `make_official_base_split`
     DERIVED ptq_split    holdout | calib | dev | train   `make_ptq_split`
+                         (+ val | earlystop, carried through from an official base)
+
+Pillar-0 uses Merlin's official train/val/test column (METHOD A2/A3, 2026-11-11): holdout =
+official test, `val_names` = official val (the probes' fit set, METHOD D4), and
+`earlystop_names` = a seeded random subset of val, the student's label-free early-stopping
+set (METHOD C5). The fit pool is official train, from which calib/dev are carved as before.
 
 The invariant that matters, and the reason this is a module rather than four lines inside
 a script: **no calibration or selection scan may appear in the test set.** If it did, the
@@ -33,11 +40,14 @@ silently compared against a cell built under another.
 
 ## CLI
 
-Draw the replicate base splits (purely at random, METHOD A5) over the Merlin scan index,
-and write the admitted condition list every analysis stage reads:
+Pillar-0 (METHOD A3): Merlin's official split, one base split per replicate seed (each
+with its own early-stopping subset of val), and the condition list admitted on val and test:
 
-    python -m rsqr_eval.splits --n-holdout 2500 --replicates 3 --out runs/pillar0_seeds
+    python -m rsqr_eval.splits --official --replicates 3 --out runs/pillar0_seeds
     # -> runs/pillar0_seeds/{r1..r3/split.json, splits_manifest.json, conditions.json}
+
+The random scan-level draw (`--n-holdout N`, METHOD A5 as of 2026-11-02) is kept for other
+universes and the tests; it is no longer the Pillar-0 design.
 """
 
 import argparse
@@ -51,6 +61,11 @@ import numpy as np
 
 # Keys of a derived split, in the order the fingerprint consumes them.
 _SPLIT_KEYS = ("holdout_names", "calib_names", "dev_names", "train_names")
+# Keys only an official-split partition carries (METHOD A3). Fingerprinted when present,
+# so a split without them keeps the split_id it always had.
+_VAL_KEYS = ("val_names", "earlystop_names")
+# Early-stopping scans drawn from official val per replicate (METHOD C5, 2026-11-11).
+N_EARLYSTOP = 1000
 
 
 def split_fingerprint(split: Dict[str, object]) -> str:
@@ -62,7 +77,7 @@ def split_fingerprint(split: Dict[str, object]) -> str:
     partition, and two different partitions at the same path are not.
     """
     h = hashlib.sha256()
-    for key in _SPLIT_KEYS:
+    for key in _SPLIT_KEYS + tuple(k for k in _VAL_KEYS if k in split):
         h.update(key.encode())
         h.update(b"\0")
         for name in sorted(str(n) for n in split[key]):
@@ -115,6 +130,45 @@ def make_base_split(names: Sequence[str], n_holdout: int,
     }
 
 
+def make_official_base_split(names: Sequence[str], official: Dict[str, str], seed: int,
+                             n_earlystop: int = N_EARLYSTOP) -> Dict[str, object]:
+    """Base split from Merlin's official column (METHOD A2/A3): holdout = test, val = val,
+    fit pool = train, and `earlystop_names` = `n_earlystop` scans of val drawn with `seed`.
+
+    `official` maps every scan name to "train", "val" or "test"
+    (`merlin_index.official_split`). Each list is in sorted name order except the
+    early-stopping subset, which is in its draw order; the partition depends on the scan set
+    and the seed only. calib/dev are carved from the fit pool later (`make_ptq_split`).
+    """
+    names = sorted(str(n) for n in names)
+    if len(set(names)) != len(names):
+        raise ValueError(f"universe has duplicates: {len(names)} names, "
+                         f"{len(set(names))} unique")
+    missing = [n for n in names if n not in official]
+    if missing:
+        raise ValueError(f"{len(missing)} scans have no official split value, e.g. "
+                         f"{missing[:3]}")
+    by = {"train": [], "val": [], "test": []}
+    for n in names:
+        if official[n] not in by:
+            raise ValueError(f"scan {n!r}: official split value {official[n]!r} is not "
+                             f"one of train/val/test")
+        by[official[n]].append(n)
+    if not 0 < n_earlystop <= len(by["val"]):
+        raise ValueError(f"n_earlystop must be in (0, {len(by['val'])}] (the val scans), "
+                         f"got {n_earlystop}")
+    order = np.random.default_rng(seed).permutation(len(by["val"]))
+    return {
+        "seed": seed,
+        "n_dataset": len(names),
+        "source": "merlin_official",
+        "holdout_names": by["test"],
+        "val_names": by["val"],
+        "earlystop_names": [by["val"][i] for i in order[:n_earlystop]],
+        "fit_names": by["train"],
+    }
+
+
 def universe_names(split_json: str) -> List[str]:
     """Every scan named by a split file, base or derived.
 
@@ -125,6 +179,8 @@ def universe_names(split_json: str) -> List[str]:
     with open(split_json) as fh:
         blob = json.load(fh)
     keys = ("holdout_names", "fit_names") if is_base_split(blob) else _SPLIT_KEYS
+    if "val_names" in blob:            # earlystop_names is a subset of it, not added
+        keys = keys + ("val_names",)
     names: List[str] = []
     for key in keys:
         names += [str(n) for n in blob[key]]
@@ -167,6 +223,11 @@ def make_ptq_split(split_json: str, n_calib: int, n_dev: int,
         "dev_names": dev,
         "train_names": train,
     }
+    # An official base carries val and its early-stopping subset; they pass through
+    # unchanged (drawn with the same seed when the base was written).
+    for key in _VAL_KEYS:
+        if key in base:
+            split[key] = list(base[key])
     assert_disjoint(split)
     split["split_id"] = split_fingerprint(split)
     return split
@@ -243,6 +304,20 @@ def assert_disjoint(split: Dict[str, object]) -> None:
     if (calib | dev) & train:
         problems.append(f"(calib ∪ dev) ∩ train = {len((calib | dev) & train)} scans — "
                         f"models would be calibrated on scans they trained on")
+    if "earlystop_names" in split and "val_names" not in split:
+        problems.append("earlystop_names without val_names")
+    if "val_names" in split:
+        val = set(split["val_names"])
+        stop = set(split.get("earlystop_names", ()))
+        if val & holdout:
+            problems.append(f"val ∩ test = {len(val & holdout)} scans — probes would be "
+                            f"fit on scans they are scored on")
+        if val & train:
+            problems.append(f"val ∩ train = {len(val & train)} scans")
+        if val & (calib | dev):
+            problems.append(f"val ∩ (calib ∪ dev) = {len(val & (calib | dev))} scans")
+        if stop - val:
+            problems.append(f"{len(stop - val)} early-stopping scans are not val scans")
     if problems:
         raise AssertionError("PTQ split is not disjoint: " + "; ".join(problems))
 
@@ -390,6 +465,19 @@ def admitted_conditions(counts_by_replicate, min_pos: int, min_neg: int) -> List
             if all(r[c][0] >= min_pos and r[c][1] >= min_neg for r in reps)]
 
 
+def official_admission(names, labels, label_names, official, min_pos: int, min_neg: int):
+    """Counts on official val and on official test, and the conditions admitted on BOTH
+    (METHOD A5, 2026-11-11): the probe is fit on val and scored on test, so it needs
+    positives and negatives on each. Label counts only. Returns `(counts, admitted)`, with
+    counts = {"val": {cond: (pos, neg)}, "test": {...}} over every label column."""
+    pos = {n: i for i, n in enumerate(names)}
+    counts = {}
+    for part in ("val", "test"):
+        rows = [pos[n] for n in names if official[n] == part]
+        counts[part] = condition_counts(rows, labels, label_names, label_names)
+    return counts, admitted_conditions(counts, min_pos, min_neg)
+
+
 def draw_replicates(names, labels, label_names, *, n_holdout: int, n_replicates: int,
                     min_pos: int, min_neg: int):
     """Replicate seeds 1..n, each a purely random base split (none rejected), and the
@@ -415,7 +503,19 @@ def main():
                     help="a split file naming every scan (its partition is not reused); "
                          "default: the Merlin scan index under RSQR_DATA")
     ap.add_argument("--out", required=True, help="parent directory for r1..rN")
-    ap.add_argument("--n-holdout", type=int, default=2500)
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--official", action="store_true",
+                      help="Merlin's official train/val/test column (METHOD A3, Pillar-0): "
+                           "holdout = test, val = val, fit pool = train; admission on val "
+                           "AND test")
+    mode.add_argument("--n-holdout", type=int, default=None,
+                      help="random scan-level holdout of this size per replicate (the "
+                           "2026-11-02 design; not Pillar-0's since 2026-11-11)")
+    ap.add_argument("--n-earlystop", type=int, default=N_EARLYSTOP,
+                    help="--official: val scans drawn per replicate for the student's "
+                         "label-free early stopping (METHOD C5: 1000)")
+    ap.add_argument("--reports", default=None,
+                    help="--official: override the reports table holding the Split column")
     ap.add_argument("--replicates", type=int, default=3, choices=range(1, 101),
                     metavar="N")
     ap.add_argument("--min-pos", type=int, default=MIN_POS,
@@ -433,38 +533,67 @@ def main():
         from rsqr_eval.data import merlin_index
         names = merlin_index.build().names
     labels, label_names = labels_mod.load(names, args.labels)
-    print(f"[splits] universe {len(names)} scans; admission at "
-          f"{args.min_pos}/{args.min_neg} on every replicate's holdout")
-
-    replicates, admitted = draw_replicates(
-        names, labels, label_names, n_holdout=args.n_holdout,
-        n_replicates=args.replicates, min_pos=args.min_pos, min_neg=args.min_neg)
 
     os.makedirs(args.out, exist_ok=True)
     manifest = {"universe": args.universe or "merlin_index", "n_dataset": len(names),
-                "n_holdout": args.n_holdout, "replicates": []}
-    for i, (seed, split, counts) in enumerate(replicates, start=1):
+                "replicates": []}
+    if args.official:
+        from rsqr_eval.data import merlin_index
+        official = merlin_index.official_split(names, args.reports)
+        counts, admitted = official_admission(names, labels, label_names, official,
+                                              args.min_pos, args.min_neg)
+        sizes = {p: sum(v == p for v in official.values()) for p in ("train", "val", "test")}
+        print(f"[splits] universe {len(names)} scans, official split: train "
+              f"{sizes['train']} | val {sizes['val']} | test {sizes['test']}; admission "
+              f"at {args.min_pos}/{args.min_neg} on val and on test")
+        manifest.update(partition="merlin_official", sizes=sizes,
+                        n_earlystop=args.n_earlystop,
+                        counts={p: {c: list(v) for c, v in cnt.items()}
+                                for p, cnt in counts.items()})
+        splits = [(seed, make_official_base_split(names, official, seed, args.n_earlystop),
+                   None) for seed in range(1, args.replicates + 1)]
+        rule = ("n_pos >= min_pos and n_neg >= min_neg, -1 masked, on official val and on "
+                "official test (METHOD A5, 2026-11-11)")
+        extra = {"partition": "merlin_official", "n_holdout": sizes["test"],
+                 "n_val": sizes["val"],
+                 "counts": {p: {c: list(cnt[c]) for c in admitted}
+                            for p, cnt in counts.items()}}
+    else:
+        print(f"[splits] universe {len(names)} scans; admission at "
+              f"{args.min_pos}/{args.min_neg} on every replicate's holdout")
+        splits, admitted = draw_replicates(
+            names, labels, label_names, n_holdout=args.n_holdout,
+            n_replicates=args.replicates, min_pos=args.min_pos, min_neg=args.min_neg)
+        manifest["n_holdout"] = args.n_holdout
+        rule = ("n_pos >= min_pos and n_neg >= min_neg, -1 masked, on every "
+                "replicate's holdout (METHOD A5)")
+        extra = {"n_holdout": args.n_holdout}
+
+    for i, (seed, split, counts_r) in enumerate(splits, start=1):
         rdir = os.path.join(args.out, f"r{i}")
         os.makedirs(rdir, exist_ok=True)
         split = dict(split, replicate=i)
         write_base_split(split, os.path.join(rdir, "split.json"))
-        print(f"[splits] r{i}: seed {seed} -> holdout {len(split['holdout_names'])} "
-              f"fit {len(split['fit_names'])}")
-        manifest["replicates"].append(
-            {"replicate": i, "seed": seed, "path": os.path.join(rdir, "split.json"),
-             "counts": {c: list(v) for c, v in counts.items()}})
+        line = (f"[splits] r{i}: seed {seed} -> holdout {len(split['holdout_names'])} "
+                f"fit {len(split['fit_names'])}")
+        if "val_names" in split:
+            line += (f" val {len(split['val_names'])} (early stop "
+                     f"{len(split['earlystop_names'])})")
+        print(line)
+        entry = {"replicate": i, "seed": seed, "path": os.path.join(rdir, "split.json")}
+        if counts_r is not None:
+            entry["counts"] = {c: list(v) for c, v in counts_r.items()}
+        manifest["replicates"].append(entry)
     with open(os.path.join(args.out, "splits_manifest.json"), "w") as fh:
         json.dump(manifest, fh, indent=2)
 
     blob = {"admitted": admitted, "min_pos": args.min_pos, "min_neg": args.min_neg,
-            "n_replicates": len(replicates), "n_holdout": args.n_holdout,
-            "rule": "n_pos >= min_pos and n_neg >= min_neg, -1 masked, on every "
-                    "replicate's holdout (METHOD A5)"}
+            "n_replicates": len(splits), "rule": rule, **extra}
     with open(os.path.join(args.out, CONDITIONS_FILE), "w") as fh:
         json.dump(blob, fh, indent=2)
     print(f"[splits] admitted {len(admitted)} of {len(label_names)} conditions: "
           f"{', '.join(admitted)}")
-    print(f"[splits] wrote {args.out}/(r1..r{len(replicates)}/split.json, "
+    print(f"[splits] wrote {args.out}/(r1..r{len(splits)}/split.json, "
           f"splits_manifest.json, {CONDITIONS_FILE})")
 
 

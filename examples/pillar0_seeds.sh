@@ -4,10 +4,12 @@
 #   bash examples/pillar0_seeds.sh            # print the chain, submit nothing
 #   bash examples/pillar0_seeds.sh --submit   # queue it
 #
-# The replicate design of METHOD C8 (full re-partitions, each with its own T* and student). Each
-# replicate re-draws EVERYTHING the seed-0 pilot fixed once -- holdout, calib/dev, train
-# pool, T*'s BatchNorm statistics, the label-free 90/10 split and the batch order -- and
-# keeps the hyperparameters frozen at the pilot's (lr 3e-5, 20 epochs, bs 1, w,a in [4,8]).
+# The replicate design of METHOD C8 on Merlin's official split (METHOD A3, 2026-11-11): test
+# and val are Merlin's and the same for every replicate. Each replicate re-draws what the
+# seed fixes -- calib/dev from official train, T*'s BatchNorm statistics, the 1,000-scan
+# early-stopping subset of official val and the batch order -- and keeps the
+# hyperparameters frozen at the pilot's (lr 3e-5, bs 1, w,a in [4,8]). The budget (EPOCHS)
+# is to be restated in optimizer steps by the scheduler unit (METHOD A4, C2b).
 # One deliberate difference: early stopping is now on (METHOD C5: window 3, patience 5,
 # so the earliest stop is epoch 8 of 20), where the pilot ran the full budget.
 # The per-step bit-width draw is deliberately NOT seeded; see rsqr.fit's `seed` docstring.
@@ -15,10 +17,10 @@
 # ── step 0 is yours, and it is deliberately not in here ─────────────────────
 #
 # Draw the base splits first, on the login node (CPU, seconds), and read the manifest
-# before any GPU time is spent -- it lists every replicate's per-condition counts and the
-# conditions admitted over all of them (draws are purely random; none is rejected):
+# before any GPU time is spent -- it lists the per-condition counts on official val and
+# test and the conditions admitted on both (METHOD A5):
 #
-#   python -m rsqr_eval.splits --n-holdout 2500 --replicates 3 --out runs/pillar0_seeds
+#   python -m rsqr_eval.splits --official --replicates 3 --out runs/pillar0_seeds
 #
 # which also writes runs/pillar0_seeds/conditions.json, the admitted condition list every
 # analysis stage reads (METHOD A5; universe = the Merlin scan index under RSQR_DATA).
@@ -33,8 +35,9 @@
 # refuses inputs from a different one (split_id stamps; see rsqr_eval/splits.py):
 #
 #   runs/pillar0_seeds/r<i>/
-#       split.json          base partition: holdout 2500 | fit 2542
-#       ptq_split.json      derived: calib 256 | dev 256 | train 2030   <- pass THIS onward
+#       split.json          base partition: holdout 5082 (test) | val 5018 (early stop
+#                           1000 of it) | fit 15175 (official train)
+#       ptq_split.json      derived: calib 256 | dev 256 | train 14663  <- pass THIS onward
 #       T_star.pt, T_star.json
 #       teacher_cache.pt(.key)
 #       s_rand_lr3e-5/      checkpoint_best.pt, results.json, training_split.json

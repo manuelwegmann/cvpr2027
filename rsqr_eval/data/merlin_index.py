@@ -84,3 +84,41 @@ def build(volumes: Path = None, reports: Path = None, labels: Path = None) -> Me
             samples.append((str(f),))
     samples.sort(key=lambda s: volume_name(Path(s[0]).name))
     return MerlinIndex(samples)
+
+
+SPLIT_COLUMN = "Split"
+OFFICIAL_SPLITS = ("train", "val", "test")
+
+
+def official_split(names: Sequence[str], reports: Path = None) -> dict:
+    """`{scan name: "train" | "val" | "test"}` from Merlin's own split column (METHOD A2/A3).
+
+    Read from `reports_final.xlsx` with the same id normalisation the index uses. Refused:
+    a scan in `names` with no split value, an id carrying two different values (it would
+    sit on both sides of a boundary), and a value other than train/val/test.
+    """
+    import pandas as pd
+    reports = Path(reports or paths.merlin_reports())
+    rep = (pd.read_excel(reports) if reports.suffix in (".xlsx", ".xls")
+           else pd.read_csv(reports))
+    col = next((c for c in ID_COLUMNS if c in rep.columns), None)
+    if col is None or SPLIT_COLUMN not in rep.columns:
+        raise SystemExit(f"[merlin_index] {reports} needs an id column {ID_COLUMNS} and a "
+                         f"{SPLIT_COLUMN!r} column")
+    seen = {}
+    for raw_id, raw_split in zip(rep[col], rep[SPLIT_COLUMN]):
+        name = volume_name(raw_id)
+        if name is None:
+            continue
+        value = str(raw_split).strip().lower()
+        if value not in OFFICIAL_SPLITS:
+            raise SystemExit(f"[merlin_index] {name!r}: split value {raw_split!r} is not "
+                             f"one of {OFFICIAL_SPLITS}")
+        if seen.setdefault(name, value) != value:
+            raise SystemExit(f"[merlin_index] {name!r} is listed under two splits "
+                             f"({seen[name]!r} and {value!r})")
+    missing = [n for n in names if n not in seen]
+    if missing:
+        raise SystemExit(f"[merlin_index] {len(missing)} scans have no {SPLIT_COLUMN!r} "
+                         f"value in {reports}, e.g. {missing[:3]}")
+    return {n: seen[n] for n in names}

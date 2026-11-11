@@ -12,6 +12,10 @@ both to `rsqr.fit`. Replaces the CT-CLIP-specific `examples/ctclip_merlin.py`.
 Training uses only the split's `train_names`, so the PTQ calibration and policy-selection
 scans are excluded from every model's training set — the property that lets the evaluation
 claim no model was calibrated on data it fit.
+
+Early stopping: a split from Merlin's official column carries `earlystop_names` (a fixed
+1,000 of official val, METHOD C5), and the student is validated on exactly those, training on
+every train scan. A split without them keeps the label-free 90/10 cut inside train.
 """
 
 import argparse
@@ -106,10 +110,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="shared teacher-feature cache; identical across students with the "
                          "same model/data/split, so computing it once saves hours and "
                          "guarantees every student trains against identical targets")
-    ap.add_argument("--max-samples", type=int, default=-1, help="cap train scans (smoke runs)")
+    ap.add_argument("--max-samples", type=int, default=-1,
+                    help="cap train scans (smoke runs). The split's early-stopping scans "
+                         "are never capped: a Pillar-0 smoke run still caches and validates "
+                         "all 1,000 (~8-20 min per validation pass)")
     ap.add_argument("--seed", type=int, required=True,
-                    help="the replicate seed (METHOD C8): seeds the label-free 90/10 split, "
-                         "batch order and torch RNG. The per-step bit-width draw is "
+                    help="the replicate seed (METHOD C8): seeds the label-free 90/10 split "
+                         "(when the split names no early-stopping scans), batch order and "
+                         "torch RNG. The per-step bit-width draw is "
                          "deliberately NOT seeded. Required: no default.")
     ap.add_argument("--decomp", action="store_true",
                     help="track the principal-component decomposition of the objective "
@@ -162,6 +170,23 @@ def main():
     if args.max_samples > 0:
         idx = idx[:args.max_samples]
 
+    # METHOD C5 (2026-11-11): the split's early-stopping scans, all of them. A missing one
+    # is fatal: a validation set that silently shrinks is not the one registered.
+    stop_names = list(split.get("earlystop_names", ()))
+    if "val_names" in split and not stop_names:
+        sys.exit(f"[train] {args.split} is an official split (val_names) without "
+                 f"early-stopping scans; falling back to a 90/10 cut of train would not "
+                 f"be METHOD C5")
+    stop_idx = None
+    if stop_names:
+        lost = [n for n in stop_names if n not in by_name]
+        if lost:
+            sys.exit(f"[train] {len(lost)} early-stopping scans are not in the dataset, "
+                     f"e.g. {lost[:3]}")
+        stop_idx = [by_name[n] for n in stop_names]
+        if set(stop_idx) & set(idx):
+            sys.exit("[train] early-stopping and train scans overlap")
+
     if args.decomp:
         holdout = None
         if args.decomp_probe == "holdout":
@@ -177,7 +202,9 @@ def main():
                              args.decomp_points, holdout=holdout)
 
     print(f"[train] model={args.model} | fitting on {len(idx)} scans "
-          f"(calib {len(split['calib_names'])} + dev {len(split['dev_names'])} excluded)")
+          f"(calib {len(split['calib_names'])} + dev {len(split['dev_names'])} excluded); "
+          + (f"early stopping on the split's {len(stop_idx)} early-stopping scans"
+             if stop_idx is not None else "early stopping on a 90/10 cut of them"))
     print(f"[train] w_bits={tuple(args.w_bits)} a_bits={tuple(args.a_bits)} "
           f"epochs={args.epochs} "
           f"eff_batch={args.batch_size * args.accum_steps}")
@@ -191,7 +218,11 @@ def main():
     print(f"[train] teacher: {args.ckpt or 'PRETRAINED backbone (no --ckpt given)'}")
 
     train_names = [backbone.sample_name(dataset, i) for i in idx]
-    cache_key = teacher_cache_key(args.model, args.ckpt, train_names)
+    # The cache also holds the early-stopping rows; they enter the key only when present,
+    # so a 90/10 run keeps the key it always had.
+    key_names = (train_names if stop_idx is None
+                 else train_names + ["|earlystop|"] + stop_names)
+    cache_key = teacher_cache_key(args.model, args.ckpt, key_names)
     write_training_split(args.out, split, args.split, args.seed, len(idx))
     print(f"[train] split {split_fingerprint(split)} | seed {args.seed} | "
           f"teacher+scans id {cache_key[:12]}")
@@ -201,6 +232,7 @@ def main():
 
     rsqr.fit(
         model, Subset(dataset, idx),
+        val_dataset=None if stop_idx is None else Subset(dataset, stop_idx),
         w_bits=tuple(args.w_bits),
         a_bits=tuple(args.a_bits),
         epochs=args.epochs, lr=args.lr, batch_size=args.batch_size,

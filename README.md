@@ -162,7 +162,9 @@ QIT's loss is pure feature-matching, so the split needs **no labels** — it's j
 partition of input samples used to get a trustworthy stopping signal.
 
 - After capping to `n_train`, RSQR does a **random 90/10 split with a fixed seed** into
-  QIT-train / QIT-val.
+  QIT-train / QIT-val. Pass `val_dataset=` instead to validate on an explicit set and
+  train on every sampled item; the Pillar-0 runs do this with a fixed 1,000 scans of
+  Merlin's official val (`train` reads them from the split's `earlystop_names`).
 - Teacher features are cached **once for the whole subset** (train + val), then indexed
   into — val costs no extra teacher forwards.
 - **Train** samples bit-widths randomly each step (noisy, expected).
