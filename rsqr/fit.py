@@ -33,6 +33,14 @@ from .ptq import quantized_forward as _static_quantized_forward
 # Hardcoded defaults (not part of the public surface — see README).
 _SEED = 42
 _NUM_WORKERS = 4
+# Seconds the main process waits for the next batch from a dataloader worker before raising
+# instead of waiting forever. Workers are fork()ed from a process that already runs CUDA and
+# pin-memory threads, so a worker can in principle deadlock on a lock it inherited held; on
+# Gefion, with no wall-time limit, that would leave a job hung silently until --time. The
+# slowest legitimate Pillar-0 batch is about a minute (~30 s of `_io.with_retry` backoff plus
+# 15-35 s of preprocessing under contention; first batch at 48 workers 32.5 s, Gefion job
+# 538572), so 600 s fires only on a real hang. Shared by fold_bn and extract.
+LOADER_TIMEOUT = 600.0
 _OBS_INIT_BATCHES = 32   # batches used to seed the observers before epoch 1
 # Activation-range drift relative to the FP-seeded value. A healthy run barely moves:
 # Pillar-0 sits at 1.0x for 20 epochs, STL-10 ViT 1.02-1.09 over 50. A runaway blows
@@ -550,6 +558,7 @@ def fit(
     num_workers: int = _NUM_WORKERS,
     prefetch_factor: int = 2,
     pin_memory: bool = True,
+    loader_timeout: float = LOADER_TIMEOUT,
     _probe=None,
 ) -> nn.Module:
     """Fine-tune a quantization-robust copy of `model`.
@@ -625,6 +634,10 @@ def fit(
                     2.49 GB volume every ~2 s it saves little and costs a second copy of
                     every queued volume in RAM, so the Pillar-0 runs may turn it off.
                     Neither knob changes results.
+        loader_timeout: seconds to wait for a worker's next batch before raising
+                    (`LOADER_TIMEOUT`, 600 s); a hung worker then fails the run loudly
+                    instead of holding it until the wall clock. Ignored without workers;
+                    0 waits forever (PyTorch's default). Changes no result.
         _probe:    PRIVATE, not part of the public surface; None (the default) changes
                     nothing. A measurement hook for studying training dynamics
                     (`rsqr_eval.decomp.Probe` is the one user). `_probe.setup(ctx)` is
@@ -647,6 +660,8 @@ def fit(
         raise ValueError(f"num_workers must be >= 0, got {num_workers}")
     if prefetch_factor < 1:
         raise ValueError(f"prefetch_factor must be >= 1, got {prefetch_factor}")
+    if not loader_timeout >= 0:                  # also refuses NaN
+        raise ValueError(f"loader_timeout must be >= 0 seconds, got {loader_timeout}")
     if val_window < 1 or patience < 1:
         raise ValueError(f"val_window and patience must be >= 1, got {val_window}, "
                          f"{patience}")
@@ -667,6 +682,7 @@ def fit(
     loader_kw = {"num_workers": num_workers, "pin_memory": pin}
     if num_workers > 0:
         loader_kw["prefetch_factor"] = prefetch_factor
+        loader_kw["timeout"] = float(loader_timeout)
     out = Path(output_dir) if output_dir else None
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
@@ -796,6 +812,7 @@ def fit(
             "early_stopping": early_stopping, "val_window": val_window,
             "patience": patience, "n_bn": n_bn, "num_workers": num_workers,
             "prefetch_factor": prefetch_factor, "pin_memory": pin,
+            "loader_timeout": float(loader_timeout) if num_workers > 0 else None,
             "seed": seed, "teacher_cache_key": cache_key,
             "teacher_cache_precision": precision,
             "provenance": provenance(config={

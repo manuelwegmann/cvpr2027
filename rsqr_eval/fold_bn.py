@@ -84,14 +84,17 @@ from torch.utils.data import DataLoader, Subset
 
 from rsqr.ptq import bn_modules, collect_bn_stats
 from rsqr._provenance import provenance
+from rsqr.fit import LOADER_TIMEOUT
 from rsqr_eval._analysis import open_features                 # noqa: E402
 from rsqr_eval.splits import resolve_and_persist
 
 
 def _loader(dataset, idx, batch_size, workers=4):
+    # timeout: a hung worker fails the job instead of holding it (rsqr.fit.LOADER_TIMEOUT)
     return DataLoader(
         Subset(dataset, idx), batch_size=batch_size, shuffle=False,
         num_workers=workers, pin_memory=True,
+        timeout=LOADER_TIMEOUT if workers > 0 else 0,
         collate_fn=lambda items: (torch.stack([it[0] for it in items]),))
 
 

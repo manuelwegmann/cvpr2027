@@ -67,11 +67,21 @@ STUDENT=s_rand_lr3e-5
 # fold_bn now refuses to run without a GPU.)
 WORKERS=${WORKERS:-12}
 TRAIN_MEM=${TRAIN_MEM:-$(( WORKERS * 8 + 64 > 128 ? WORKERS * 8 + 64 : 128 ))G}
+# The training budget (METHOD A4). Defaults are the values agreed 2026-11-09; A2's switch to
+# the full Merlin set (2026-11-10) reopened A3/A4, so set them from METHOD, never ad hoc:
+#   EPOCHS    default 20
+#   N_TRAIN   unset = every scan of the replicate's train pool; N = the first N of it (the
+#             train list is already in the split's random order, so that is a random
+#             subset; train.py --max-samples; recorded in training_split.json)
+# On Gefion: RSQR_CLUSTER=gefion, and TRAIN_TIME to fit the budget (the profile's 48 h is
+# Hendrix's; defq has no limit but defaults to 8 h, so a time is always passed).
+EPOCHS=${EPOCHS:-20}
+N_TRAIN=${N_TRAIN:-}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
+ACT=". $R/.venv/bin/activate && cd $R && $THREADS"
 ALLOC="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
@@ -131,8 +141,8 @@ for r in $REPLICATES; do
   submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
     "$ALLOC python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
 --split $RD/ptq_split.json --seed $SEED \
---w-bits 4 8 --a-bits 4 8 --epochs 20 --lr 3e-5 --batch-size 1 --val-window 3 --patience 5 \
---workers $WORKERS \
+--w-bits 4 8 --a-bits 4 8 --epochs $EPOCHS --lr 3e-5 --batch-size 1 --val-window 3 --patience 5 \
+--workers $WORKERS ${N_TRAIN:+--max-samples $N_TRAIN} \
 --teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT" >/dev/null
 done
 

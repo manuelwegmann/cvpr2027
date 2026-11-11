@@ -59,9 +59,9 @@ choice (2026-10-20).
 | ID | Decision | Status | Code |
 |---|---|---|---|
 | A1 | Backbones: Pillar-0 (CT) and STL-10 ResNet18 + ViT-B/16 | `AGREED` | keep 3 adapters, remove the rest |
-| A2 | Scan universe: **the 5,042 Merlin scans on Hendrix** (not the full set), checked representative of the full set's label balance | `AGREED` 2026-11-09 (the user) | built (scan index, unit C) |
-| A3 | Split sizes: holdout 2,500 / calib 256 / dev 256 / train the rest (2,030; 90/10 train/validation inside it) | `AGREED` 2026-11-09 (Pillar-0) | keep |
-| A4 | Training budget: 20 epochs (Pillar-0) | `AGREED` 2026-11-09 | keep |
+| A2 | Scan universe: **the full Merlin set on Gefion, 25,275 scans** (volume ∩ report ∩ label row); was the 5,042 Hendrix scans | `AGREED` 2026-11-10 (the user); supersedes 2026-11-09 | built (scan index, unit C); no code change |
+| A3 | Split sizes: holdout 2,500 / calib 256 / dev 256 / train the rest (2,030; 90/10 train/validation inside it) | `AGREED` 2026-11-09 (Pillar-0); **reopened 2026-11-10 by A2 → OPEN** | keep |
+| A4 | Training budget: 20 epochs (Pillar-0) | `AGREED` 2026-11-09; **reopened 2026-11-10 by A2 → OPEN** | keep |
 | A5 | Condition admission: minimum positives and negatives on every replicate's holdout, from label counts only | `AGREED` 2026-10-21; threshold **50/50** `AGREED` 2026-11-09; list from the split draw | keep |
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
 | A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
@@ -105,6 +105,19 @@ choice (2026-10-20).
   a volume is kept iff its name has a report row and a label row, CT-CLIP's rule; ids are
   normalised identically for the index and the labels. On Hendrix it gives the archive's
   5,042 scans, the same set as CT-CLIP's own code (checked by the unit-C review).
+- **A2. Decided 2026-11-10 (the user): the full Merlin set**, now on Gefion. Supersedes the
+  2026-11-09 decision below (kept for the record). Counted 2026-11-10 with
+  `merlin_index.build()`: 25,489 volumes on disk, 25,494 report rows, 25,275 label rows;
+  the universe (all three) is **25,275 scans**. Merlin's split column is still unused.
+  Consequences, each `OPEN` until decided here:
+  - A3 split sizes and A4 budget: the 2,030-scan training pool becomes ~22k at a 2,500
+    holdout. 20 epochs is then ~10x the pilot's optimizer steps at the pilot's lr 3e-5
+    (A10, C2b), and ~400 A40-hours per student (estimate in the entry below).
+  - A5: the condition list is re-derived from the new replicate draws.
+  - The 5,042-vs-rest representativeness check no longer applies.
+  - Patients: Merlin releases no patient id (25,494 scans, 18,317 patients), so splits stay
+    scan-level and a patient can fall into several splits; more likely now than in a
+    5,042-scan subset. Disclosed, unless a patient-disjoint route is decided.
 - **A2. Decided 2026-11-09 (the user):** while Gefion is inaccessible, the universe is the
   5,042 scans already on Hendrix, not the full ~25.5k set. Storage and compute are stated
   as a limitation in the paper. The full set needs ~3 TB of storage that is not available,
@@ -1046,3 +1059,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-09 | F | STL-10 out of PROTOCOL v2 for now (the user); an amendment before its first job. |
 | 2026-11-09 | C6 | Pillar-0 T\* keeps recalibrate-and-fold under the official preprocessing (the user), as in the archive pilot (jobs 2511, 4490-4492). |
 | 2026-11-09 | A3, A4, C2b, A5, A2 | Pillar-0 defaults (the user): holdout 2,500 / calib 256 / dev 256 / train 2,030; 20 epochs, cosine stepped per epoch (same training pool as the pilot, so lr 3e-5 keeps its step count); admission 50/50; Merlin's own split column not used. Coverage guard kept on (its cost, +7% A40 / +19% H100 per Pillar-0 forward, accepted). |
+| 2026-11-10 | A2 | Universe = the full Merlin set on Gefion, 25,275 scans (the user); supersedes the 5,042 Hendrix scans. A3 split sizes and A4 budget reopened. |

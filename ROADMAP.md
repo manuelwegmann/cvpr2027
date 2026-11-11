@@ -1,10 +1,11 @@
-# Roadmap: the RSQR rebuild, run on Hendrix
+# Roadmap: the RSQR rebuild, run on Gefion
 
 The living status file: what is done, what is running, and what is left. It is updated after
-every unit of work. **Last updated: 2026-11-09: Gefion is inaccessible; the user and the
-supervisor decided to run the experiments on Hendrix, from this repo, until further notice
-(section "On Hendrix"). Units E and F committed (`9d32715`). PROTOCOL v2 drafted, waiting
-for the data talk.**
+every unit of work. **Last updated: 2026-11-10: the repo runs on Gefion with the full
+Merlin set (METHOD A2). Everything up to the data talk is ready (section "On Gefion"):
+data and checkpoint verified, Slurm profile filled in, PROTOCOL v2 redrafted with
+`[DATA TALK]` blanks for A3/A4/A5. Next: the Gefion GPU smoke (the user launches), the data
+talk, then splits -> PROTOCOL commit -> launch.** The "On Hendrix" section below is history.
 
 Ground rules:
 - All code changes are made here on Hendrix, with the archive (`<archive>`, frozen
@@ -40,7 +41,10 @@ Where the details live:
    decisions: the guard's cost (PORTING.md,
    "Leftovers from 1b"); `rsqr.fit`'s package-default grid and `_fp_fidelity`'s precision
    ("Leftovers from unit 2"). The user commits after each unit.
-3. **Current test baseline: 556 passed, 1 skipped, 0 failed** (after unit F; unit E's 551
+3. **Current test baseline: 578 passed, 1 skipped, 0 failed** (Gefion login node,
+   2026-11-10, after the gefion profile, the `/bin/sh` job-prefix fix and the dataloader
+   timeout; clean also under `-W error::RuntimeWarning`; the skip is the CUDA-only test, which the Gefion
+   smoke job runs). Earlier: 556 after unit F; unit E's 551
    were the same in the repo and in a fresh venv built by `scripts/setup_env.sh`, and unit F's
    fresh build passed the fast tests, 157, rave included). The skips:
    `tests/test_finetune.py:772` (needs the pilot's Pillar-0 split, not ported; rewritten on
@@ -467,7 +471,65 @@ commit summary handed over.
 - **The record files at publish time** (`CLAUDE.md`, `METHOD.md`, `PORTING*.md`,
   `PROVENANCE.md`, `ROADMAP.md`): keep as is, scrub the Hendrix paths, or move out.
 
-## On Hendrix (the experiments; decided 2026-11-09)
+## On Gefion (from 2026-11-10; the full Merlin set)
+
+Gefion: partition `defq`, DGX nodes of 8 x H100 80 GB HBM3, 216 usable CPUs and ~2 TB RAM
+each, no wall-time limit (default 8 h, so always pass `--time`). Account `iu_0122`: at most
+8 GPUs on 1 node at a time. Jobs: `RSQR_CLUSTER=gefion`; hand-over stays a raw
+`sbatch --wrap`, launched by the user.
+
+1. [x] **venv** (`.venv`, torch 2.13.0+cu130). Suite on the login node 2026-11-10: 565
+   passed, 1 skipped (the CUDA-only test).
+2. [x] **Merlin** (AzCopy 2026-11-10: 25,494 / 25,494 transfers, 0 failed; md5 checked by
+   AzCopy). `check_data --only merlin`: 25,489 volumes, **25,275 in the index**. The four
+   tables match `data/checksums.sha256` (= the Hendrix copies).
+3. [x] **Pillar-0 checkpoint**: pinned revision `d73d111` downloaded, all 11 files pass
+   `sha256sum -c` (= the archive's). **Provenance (2026-11-10):** weights published once
+   (`80f1e2d`, from the UCSF abdomen-CT run `..._ucsf_abd_ct_r384_multiwindow_inpt_ep300__
+   exp170`, epoch 22, per `config.json`); later commits README only; `d73d111` = `main`.
+   The paper (arXiv 2511.17803) pretrains on UCSF only and uses Merlin's test split as an
+   external test set. So the teacher has not seen Merlin in training (PROTOCOL §5.1).
+   STL-10 and the ImageNet weights are not downloaded (STL-10 is out of PROTOCOL v2).
+4. [x] **Label audit on the full set** (A5): atelectasis `-1` hides >= 49.1% affirmative
+   findings (as in the archive); others 1.5-7.9% (PROTOCOL §4).
+5. [x] **Slurm**: `PROFILES["gefion"]` = defq / iu_0122 / `gpu:1`, nothing excluded (test).
+   `examples/pillar0_seeds.sh` gained `EPOCHS` (default 20) and `N_TRAIN` (default: whole
+   train pool; else `train --max-samples N`, a random subset since the train list is in the
+   split's random order); dry-run test on the gefion profile.
+6. [ ] **GPU smoke on Gefion** (the user launches; commands in the 2026-11-10 handover):
+   `scripts/gpu_smoke.py --model pillar0` + the CUDA-only test on one H100, and
+   `logs/smoke/loader_bench.py` (git-ignored diagnostic; CPU job) for dataloader
+   throughput vs workers and host RAM. Read: driver line, all PASS, `train w4a4 step`
+   time, and the bench's steady s/scan per worker count. Together they give a student's
+   wall time = epochs x (train + 2 x val scans) x max(GPU step, CPU feed).
+7. [ ] **Data talk** (A3, A4 reopened by A2; METHOD first):
+   - A3 holdout. Admitted conditions at 50/50 over seeds 1-3 (the real `splits` draw, run
+     2026-11-10 in a scratch dir, labels only): 2,500 -> 13; 3,750 -> 17; 5,000 -> 19;
+     7,500 -> 25; 10,000 -> 28 (thrombosis and AAA never pass).
+   - A4 budget. Launchable without new code: (a) the whole train pool at E epochs
+     (`EPOCHS=E`; at 20 epochs ~11x the pilot's steps, one job of several days, **no
+     resume**); (b) a fixed random training subset (`N_TRAIN=2030` reproduces the pilot's
+     step count, lr and schedule exactly; ~1 day). Anything stepped by optimizer steps
+     rather than epochs (C2b/C5 in steps) or resume (C8) needs code first.
+   - Patient overlap across splits (no patient id): disclose (PROTOCOL §13.11) or decide
+     another route.
+   - The Hendrix runs on the 5,042 set (job 1447, the L40S copy of r1) are superseded by
+     A2: cancel or record their status.
+8. [ ] METHOD A3/A4 entries -> fill PROTOCOL `[DATA TALK]` blanks -> `python -m
+   rsqr_eval.splits --n-holdout <A3> --replicates 3 --out runs/pillar0_seeds` -> §4 table
+   from `conditions.json` -> `preproc_view` on a holdout scan or two -> **the user commits
+   PROTOCOL v2** -> `RSQR_CLUSTER=gefion EPOCHS=.. [N_TRAIN=..] WORKERS=.. TRAIN_TIME=..
+   bash examples/pillar0_seeds.sh --submit`.
+9. [ ] **Add-on, outside METHOD/PROTOCOL: backbone comparison** (2026-11-11, the user's
+   request): Pillar-0 vs Merlin vs nnFoundation CNN/ViT, pretrained and random init (D6
+   rule), fp32 frozen features + D4 nested probes, Merlin's official test split (5,082
+   scans, 23 conditions at 50/50). Code, choices and run commands:
+   `addons/backbone_compare/README.md`. Built and tested on CPU (10 tests; real-scan
+   forward of all four, pretrained + random, finite). Weights downloaded and verified
+   (`addons/backbone_compare/checkpoints.sha256`). Left: the user runs install/step 1,
+   the GPU smoke, then `submit.sh --submit`.
+
+## On Hendrix (the experiments; decided 2026-11-09; superseded 2026-11-10)
 
 Gefion is inaccessible. The user and the supervisor decided on 2026-11-09 to run the
 experiments on Hendrix, from this repo, until further notice. This section replaces the
@@ -603,3 +665,8 @@ raw `sbatch --wrap`, launched by the user.
 | 2026-11-09 | A40 smoke: Pillar-0 (9875) and ViT (9877) all PASS; Pillar-0 folded train-step peak 40.1 GiB on the A40 (fits 44.4), forward 1.2 s (guard +8%). Loader profile (CPU, 3 scans, one thread): read 1.2-2.3 s, resample 1.1-1.6 s, HU round trip + z fit 3.4-5.0 s, 11 windows 5.8-7.7 s, 2.49 GB hand-over ~1.5-2 s: ~14-17 s per scan per worker, i.e. ~3.5-4 s/scan with 4 workers, = the pilot's steady 3.4 s/step. Pilot 4490 (A40): teacher pass 3.2 h, epoch 1 2.7 h, epochs 2-5 ~1.75 h -> 20 epochs ~44 h. `gpu_smoke.py` now times the W4A4 training step (input on the GPU). |
 | 2026-11-09 | Splits drawn by the user (seeds 1-3, holdout 2,500): 16 conditions admitted; PROTOCOL §4 filled, PROTOCOL v2 complete (awaiting commit). `preproc_view` on r1 holdout scans: 0.14-0.21 s.d. official, 5.3-6.4 normalised (as expected). Dataloader workers: `rsqr.fit(num_workers=)` (default 4, recorded in results.json, not in the config hash), `train --workers` (default 4); `examples/pillar0_seeds.sh` WORKERS=12 with WORKERS+2 CPUs and max(128, 8*WORKERS+64) GB; tests for the pass-through, the refusal of a negative count and the chain's sizing. H100 estimate for one student at 12 workers ~20 h (16-28 h); at 4 workers ~44 h on any card. Step-timing smoke jobs 138-140 queued. |
 | 2026-11-10 | r1 train job 408 (H100, 12 workers, 160 GB) killed by the host-RAM limit (`OUT_OF_MEMORY`, 57 oom-kill events) at the first validation after epoch 1, 1 h 55 min in; teacher cache written and kept, output moved aside to `s_rand_lr3e-5.oom408`. Cause: up to 2 queued 2.49 GB volumes per worker plus a pinned copy of each, with all 12 workers building at once in validation; the 8 GB/worker rule was never tested at 12. Resubmit 1447 (320G) waits for the one H100 node (full until ~11-11 evening). Added: `rsqr.fit(prefetch_factor=, pin_memory=)` and `train --prefetch-factor/--no-pin-memory` (throughput and RAM only, recorded in results.json, not in the config hash; tests); `examples/pillar0_seed_l40s.sh`: a self-contained copy of one replicate in `runs/pillar0_seeds_l40s/r<N>` (inputs copied from `runs/pillar0_seeds`, teacher cache recomputed; L40S, 6 workers, prefetch 1, no pinning, 96G; jobs `rsqr_*_r<N>_l40s`: train, then extract and analyze afterok), so it runs in parallel with the H100 job 1447 for the same replicate. **Open (the user): which of the two r1 runs is the replicate of record, decided before either result is seen.** Suite: 565 passed, 1 skipped (full run 564 + the replaced chain test, rerun alone). |
+| 2026-11-10 | On Gefion (A2 = full Merlin set, the user). Verified: Merlin download complete (25,275 in the index, tables = Hendrix sha256), Pillar-0 `d73d111` downloaded and sha256-identical, provenance = UCSF-only training (no Merlin). Label audit re-run on the full set. `_slurm` gefion profile filled (defq / iu_0122 / gpu:1); `pillar0_seeds.sh` `EPOCHS` / `N_TRAIN` knobs; 2 tests (gefion profile, gefion chain dry run). Admission per holdout size counted (2,500 -> 13 ... 10,000 -> 28). PROTOCOL v2 redrafted for the full set with `[DATA TALK]` blanks (A3, A4, §4). `logs/smoke/loader_bench.py` written (git-ignored). GPU smoke on Gefion handed over. |
+| 2026-11-10 | Gefion smoke jobs 538568/538569 died at once: `source: not found`. `sbatch --wrap` runs `/bin/sh`, which is dash on Gefion (bash on Hendrix). Every job prefix used `source`: all six `examples/*.sh` chains and `_slurm.submit`, so the training chain would have died too. Now POSIX `. .venv/bin/activate`. Tests: each script's job prefix, the Pillar-0 chain's captured `--wrap` bodies (fake sbatch) and the `--submit` body are run under dash; each fails with `source` planted back. Smoke resubmission script `logs/smoke/submit_gefion_smoke.sh` (git-ignored). 575 passed, 1 skipped. |
+| 2026-11-10 | **Gefion smoke, job 538571 (dgx150, H100 80GB HBM3, driver 580.126.09, cu130 works): all checks PASS**; CUDA-only test passes. W4A4 train step 1.36 s (input on GPU), peak 40.1 GiB (= Hendrix); bf16 W4A4 forward 0.325 s, guard +15%; W4A4 cosine to FP 0.70 on this smoke's 2 calibration scans (not comparable with Hendrix's 0.76: different first scans of a different index). Loader bench 538572 (prefetch 1, no pin): 16 workers 0.51 s/scan (67 GB RSS), 32 -> 0.45 s (118 GB), 48 -> 0.43 s (163 GB): a plateau near 2.3 scans/s, so training is GPU-bound from ~16 workers. Estimated student wall time (1.5 s per train scan, 2 x 0.45 s per val scan per epoch): pilot-size pool (2,030) ~16 h for 20 epochs; whole pool at holdout 2,500 / 7,500 / 10,000 ~7.4 / 5.8 / 4.9 days for 20 epochs. `pillar0_seeds_extract.sh` gained `EXTRACT_TIME`. |
+| 2026-11-10 | Test warnings reviewed (2,511 per suite run): numpy "Degrees of freedom <= 0" came from `_analysis.paired_sd_lines` taking an sd over 1 repeat in 8 tests that run `--repeats 1` (real runs use 5); now guarded like `sd_pivot` (prints n/a; report text only). The rest: fork-in-a-threaded-process (DataLoader workers; see the handover), pin_memory without a GPU (CPU tests only), pydicom/timm deprecations (third-party, versions pinned). |
+| 2026-11-10 | Dataloader timeout (the user's call, after the fork() warning): `rsqr.fit.LOADER_TIMEOUT` = 600 s on every loader with workers (fit's teacher-cache, train and val loaders; `extract`; `fold_bn`), so a hung worker raises instead of holding a job until `--time` (Gefion has no wall-time limit). Slowest legitimate batch ~1 min (I/O retry backoff ~30 s + preprocessing; first batch at 48 workers 32.5 s). `fit(loader_timeout=)`, `train --loader-timeout` (0 = wait forever); recorded in results.json, not in the config hash; no result changes. Tests: pass-through to all three fit loaders and results.json, a stalled worker fails fit in ~2 s, negative/NaN refused, train/extract/fold_bn carry it; 3 planted bugs all caught. 578 passed, 1 skipped. |

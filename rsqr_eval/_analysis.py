@@ -801,6 +801,10 @@ def paired_sd_lines(curves, teacher, order, model_order) -> str:
                 continue
             t_fp, t_q, s_fp, s_q = (curves[k] for k in need)
             did = (t_fp - t_q) - (s_fp - s_q)
+            if len(did) < 2:             # one repeat: no spread to report (as sd_pivot)
+                lines.append(f"  {student:12s} {cfg:6s} marginal sd=n/a   paired DiD sd=n/a"
+                             f"   DiD={float(did.mean()):+.4f}  (1 repeat)")
+                continue
             marg = float(np.std(curves[(student, cfg)], ddof=1))
             lines.append(f"  {student:12s} {cfg:6s} marginal sd={marg:.4f}   "
                          f"paired DiD sd={float(np.std(did, ddof=1)):.4f}   "

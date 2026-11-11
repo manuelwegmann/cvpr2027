@@ -29,6 +29,8 @@
 #   CONFIGS=...            default is the METHOD D3 grid
 #   FLOOR=0                leave out the three random-init floor nets (on by default, D6)
 #   ANALYZE=0              extract only, no endpoint job
+#   EXTRACT_TIME=HH:MM:SS  the extract job's wall time (default: the profile's 40 h, sized
+#                          for a 2,500-scan holdout; the holdout pass grows with A3's size)
 #
 # RESUMABLE: a replicate whose grid/features.npz exists is skipped.
 #
@@ -47,7 +49,7 @@ DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
+ACT=". $R/.venv/bin/activate && cd $R && $THREADS"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 
@@ -59,7 +61,7 @@ SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
 # extract: any bf16-capable GPU (the profile's "any" kind, METHOD A9) and 40 h -- a
 # 2500-scan Pillar-0 pass is dataloader-bound at ~1 s a scan, and an extract job was once
 # lost to a 24 h limit.
-X_RES=$($SLURM_FLAGS extract)
+X_RES=$($SLURM_FLAGS extract ${EXTRACT_TIME:+time=$EXTRACT_TIME})
 CPU_RES=$($SLURM_FLAGS analyze)
 
 submit() {

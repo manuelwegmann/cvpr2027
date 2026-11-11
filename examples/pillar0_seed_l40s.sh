@@ -106,7 +106,7 @@ for f in T_star.pt T_star.json split.json ptq_split.json; do stage "$RS/$f" "$RD
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT="source $R/.venv/bin/activate && cd $R && $THREADS"
+ACT=". $R/.venv/bin/activate && cd $R && $THREADS"
 ALLOC="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"

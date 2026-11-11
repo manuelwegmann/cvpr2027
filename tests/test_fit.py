@@ -76,8 +76,40 @@ def test_loader_memory_knobs_reach_every_loader_and_results(tmp_path, monkeypatc
     for kw in seen:
         assert kw["num_workers"] == workers and kw["pin_memory"] is False
         assert kw.get("prefetch_factor") == (1 if workers else None)
+        # the hang guard goes wherever there is a worker to hang (fit.LOADER_TIMEOUT)
+        assert kw.get("timeout") == (fit_mod.LOADER_TIMEOUT if workers else None)
     r = _results(tmp_path)
     assert (r["prefetch_factor"], r["pin_memory"]) == (1, False)
+    assert r["loader_timeout"] == (fit_mod.LOADER_TIMEOUT if workers else None)
+    assert fit_mod.LOADER_TIMEOUT == 600.0
+
+
+class _Stalls(_Feats):
+    """A worker that stalls far beyond the timeout on one sample: what a deadlocked
+    fork()ed worker looks like to the main process. Bounded (20 s, one sample) so that,
+    should the guard ever be lost, this test fails in about a minute instead of hanging."""
+
+    def __getitem__(self, i):
+        if i == 0:
+            import time
+            time.sleep(20)
+        return super().__getitem__(i)
+
+
+def test_a_hung_worker_fails_the_run_instead_of_holding_it(tmp_path):
+    import time
+    t0 = time.monotonic()
+    with pytest.raises(RuntimeError, match="timed out"):
+        fit(_model(), _Stalls(), w_bits=(4, 5), a_bits=(4, 5), epochs=1, batch_size=2,
+            device=torch.device("cpu"), output_dir=str(tmp_path), num_workers=1,
+            loader_timeout=2)
+    assert time.monotonic() - t0 < 15                 # raised at ~2 s, not after the stall
+
+
+@pytest.mark.parametrize("bad", [-1, float("nan")])
+def test_a_negative_or_nan_loader_timeout_is_refused(bad):
+    with pytest.raises(ValueError, match="loader_timeout"):
+        fit(_model(), _Feats(), loader_timeout=bad)
 
 
 def test_caller_model_is_left_untouched(tmp_path):

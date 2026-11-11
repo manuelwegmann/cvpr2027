@@ -61,20 +61,40 @@ def test_overrides_replace_or_append(monkeypatch):
 
 
 def test_a_profile_with_blanks_refuses_instead_of_guessing(monkeypatch):
-    monkeypatch.setenv("RSQR_CLUSTER", "gefion")
+    blank = {"gres_any": None, "gres_large": None, "exclude_gpu": "",
+             "partition": None, "account": None}
+    monkeypatch.setitem(_slurm.PROFILES, "blank", dict(blank))
+    monkeypatch.setenv("RSQR_CLUSTER", "blank")
     with pytest.raises(SystemExit, match="fill them in"):
         _slurm.resources("train")
     with pytest.raises(SystemExit, match="fill them in"):
         _slurm.resources("analyze")                # partition/account are blank too
-    monkeypatch.setitem(_slurm.PROFILES, "gefion", dict(
-        _slurm.PROFILES["gefion"], gres_any="gpu:h100:1", gres_large="gpu:h100:1",
-        partition="p", account="a"))
+    monkeypatch.setitem(_slurm.PROFILES, "blank", dict(
+        blank, gres_any="gpu:h100:1", gres_large="gpu:h100:1", partition="p", account="a"))
     r = _slurm.resources("extract")
     assert (r["gres"], r["partition"], r["account"]) == ("gpu:h100:1", "p", "a")
     assert "exclude" not in r
     monkeypatch.setenv("RSQR_CLUSTER", "nowhere")
     with pytest.raises(SystemExit, match="no such profile"):
         _slurm.resources("train")
+
+
+def test_the_gefion_profile_is_filled_in(monkeypatch):
+    """Gefion (2026-11-10): one partition, all H100 80 GB, project account on every job."""
+    monkeypatch.setenv("RSQR_CLUSTER", "gefion")
+    for stage in ("train", "extract", "fold_bn", "mem_probe"):
+        r = _slurm.resources(stage)
+        assert (r["gres"], r["partition"], r["account"]) == ("gpu:1", "defq", "iu_0122")
+        assert "exclude" not in r                  # one card type, nothing to leave out
+    r = _slurm.resources("analyze")
+    assert (r["partition"], r["account"]) == ("defq", "iu_0122") and "gres" not in r
+    out = subprocess.run(
+        [sys.executable, "-m", "rsqr_eval._slurm", "flags", "train", "time=200:00:00"],
+        cwd=REPO, capture_output=True, text=True,
+        env=dict(os.environ, PYTHONPATH=str(REPO), RSQR_CLUSTER="gefion"))
+    assert out.returncode == 0, out.stderr
+    assert "--partition=defq --account=iu_0122 --gres=gpu:1" in out.stdout
+    assert "--time=200:00:00" in out.stdout and "hendrix" not in out.stdout
 
 
 def test_the_flags_cli_needs_only_the_standard_library(monkeypatch):
@@ -286,6 +306,123 @@ def test_the_pillar0_l40s_script_runs_a_separate_copy_of_the_replicate(tmp_path)
     (rd / "s_rand_lr3e-5" / "results.json").write_text("{}")
     out = run()
     assert out.returncode != 0 and "refusing" in out.stdout
+
+
+def test_the_pillar0_chain_on_gefion_passes_the_budget_knobs(tmp_path):
+    """Dry run in a scratch copy on the gefion profile: fold then train per replicate, the
+    project account and partition on both, the budget knobs reaching train.py, and the
+    defaults (20 epochs, the whole train pool) unchanged when the knobs are unset."""
+    for d in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+    d = tmp_path / "runs" / "pillar0_seeds"
+    for r in (1, 2):
+        (d / f"r{r}").mkdir(parents=True)
+        (d / f"r{r}" / "split.json").write_text(json.dumps({"seed": r}))
+    (d / "splits_manifest.json").write_text("{}")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion", REPLICATES="1 2")
+
+    def jobs(**kw):
+        out = subprocess.run(["bash", "examples/pillar0_seeds.sh"], cwd=tmp_path,
+                             capture_output=True, text=True, env=dict(env, **kw))
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert "nothing submitted" in out.stderr
+        return {m.group(1): m.group(2)
+                for m in re.finditer(r"# (\S+)[^\n]*\n(sbatch[^\n]*)", out.stderr)}
+
+    j = jobs(EPOCHS="7", N_TRAIN="2030", TRAIN_TIME="30:00:00", WORKERS="32")
+    assert set(j) == {"seed_fold_r1", "seed_train_r1", "seed_fold_r2", "seed_train_r2"}
+    for name, sb in j.items():
+        assert "--partition=defq" in sb and "--account=iu_0122" in sb and "hendrix" not in sb
+    t = j["seed_train_r2"]
+    assert "--dependency=afterok:PENDING_seed_fold_r2" in t
+    assert "--time=30:00:00" in t and "--cpus-per-task=34" in t and "--mem=320G" in t
+    assert "--epochs\\ 7\\ " in t and "--max-samples\\ 2030\\ " in t and "--seed\\ 2\\ " in t
+    t = jobs()["seed_train_r1"]
+    assert "--epochs\\ 20\\ " in t and "--max-samples" not in t
+
+
+def _fake_job_env(tmp_path):
+    """A `.venv/bin/activate` and a `python` that only succeed, plus a fake `sbatch` that
+    records every --wrap body (NUL-separated) and prints a job id."""
+    stub = tmp_path / "stub"
+    stub.mkdir()
+    (stub / "python").write_text("#!/bin/sh\nexit 0\n")
+    (stub / "sbatch").write_text(
+        '#!/bin/sh\nfor a in "$@"; do case "$a" in --wrap=*) '
+        f'printf "%s\\0" "${{a#--wrap=}}" >> {tmp_path}/wraps;; esac; done\necho 123\n')
+    for f in ("python", "sbatch"):
+        (stub / f).chmod(0o755)
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True, exist_ok=True)
+    (venv / "activate").write_text(f'PATH="{stub}:$PATH"\nexport PATH\n')
+    return stub
+
+
+def _run_under_sh(body, cwd):
+    """sbatch --wrap runs its body with /bin/sh, which is dash on Gefion (no `source`, no
+    `[[`): a body that only works in bash dies on its first line (jobs 538568/538569)."""
+    sh = shutil.which("dash") or "/bin/sh"
+    return subprocess.run([sh, "-c", body], cwd=cwd, capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin", "HOME": str(cwd)})
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+def test_every_job_prefix_runs_under_plain_sh(script, tmp_path):
+    _fake_job_env(tmp_path)
+    m = re.search(r'^ACT="([^"]*)"', script.read_text(), re.M)
+    assert m, f"{script.name}: no ACT= job prefix found"
+    act = (m.group(1).replace("$R", str(tmp_path))
+           .replace("$THREADS", "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1"))
+    out = _run_under_sh(f"{act} python -c pass", tmp_path)
+    assert out.returncode == 0, (script.name, out.stderr)
+
+
+def test_the_pillar0_chain_jobs_run_under_plain_sh(tmp_path):
+    """Submit the chain for real against a fake sbatch, then run every captured --wrap body
+    under /bin/sh with a stub python: each must get past its prefix and exit 0."""
+    for d in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
+    stub = _fake_job_env(tmp_path)
+    (tmp_path / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    d = tmp_path / "runs" / "pillar0_seeds" / "r1"
+    d.mkdir(parents=True)
+    (d / "split.json").write_text(json.dumps({"seed": 1}))
+    (d.parent / "splits_manifest.json").write_text("{}")
+    out = subprocess.run(["bash", "examples/pillar0_seeds.sh", "--submit"], cwd=tmp_path,
+                         capture_output=True, text=True,
+                         env=dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}",
+                                  PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion",
+                                  REPLICATES="1"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    bodies = [b for b in (tmp_path / "wraps").read_text().split("\0") if b]
+    assert len(bodies) == 2                                   # fold, train
+    for body in bodies:
+        assert not body.startswith("source ")
+        res = _run_under_sh(body, tmp_path)
+        assert res.returncode == 0, (body[:80], res.stderr)
+
+
+def test_the_submit_path_body_runs_under_plain_sh(tmp_path, monkeypatch):
+    _fake_job_env(tmp_path)
+    monkeypatch.setattr(_slurm, "VENV", str(tmp_path / ".venv"))
+    monkeypatch.setenv("RSQR_CLUSTER", "gefion")
+    monkeypatch.setattr(sys, "argv", ["x", "--model", "pillar0", "--submit"])
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, stdout="123\n", stderr="")
+    monkeypatch.setattr(_slurm.subprocess, "run", fake_run)
+    monkeypatch.setattr(_slurm, "REPO", str(tmp_path))
+    _slurm.submit("train")
+    body = next(a for a in seen["cmd"] if a.startswith("--wrap="))[len("--wrap="):]
+    monkeypatch.undo()           # _slurm.subprocess IS subprocess: restore the real run()
+    assert subprocess.run is not fake_run
+    res = _run_under_sh(body, tmp_path)
+    assert res.returncode == 0, res.stderr
 
 
 def test_the_pillar0_chain_sizes_the_train_job_to_its_workers():

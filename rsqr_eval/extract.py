@@ -40,6 +40,7 @@ from torch.utils.data import DataLoader, Subset
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rsqr._provenance import provenance                                    # noqa: E402
+from rsqr.fit import LOADER_TIMEOUT                                        # noqa: E402
 from rsqr.ptq import (Calibration, QuantSpec, calibrate_many,             # noqa: E402
                       parse_bits, quantized_forward, select_policy)
 from rsqr_eval import _slurm, labels as labels_mod, models   # noqa: E402
@@ -416,6 +417,7 @@ def main():
         return DataLoader(
             Subset(dataset, idx), batch_size=args.batch_size, shuffle=shuffle,
             num_workers=4, pin_memory=True,
+            timeout=LOADER_TIMEOUT,          # a hung worker fails the job, not holds it
             collate_fn=lambda items: (torch.stack([it[0] for it in items]),)), idx
 
     # ── models ────────────────────────────────────────────────────────────

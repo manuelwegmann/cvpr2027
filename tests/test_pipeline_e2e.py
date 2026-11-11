@@ -116,6 +116,11 @@ def test_train_passes_the_loader_memory_knobs_to_fit(tmp_path, monkeypatch, tb):
         monkeypatch.setattr(sys, "argv", _train_argv(split, tmp_path / f"p{want[0]}", *extra))
         train.main()
         assert (seen["prefetch_factor"], seen["pin_memory"]) == want
+        assert seen["loader_timeout"] == 600.0               # rsqr.fit.LOADER_TIMEOUT
+    seen = {}
+    monkeypatch.setattr(sys, "argv", _train_argv(split, tmp_path / "t", "--loader-timeout", "90"))
+    train.main()
+    assert seen["loader_timeout"] == 90.0
     monkeypatch.undo()
     with pytest.raises(ValueError, match="prefetch_factor"):
         rsqr.fit(torch.nn.Linear(2, 2), [], prefetch_factor=0)
@@ -155,15 +160,17 @@ def test_extract_writes_the_grid_the_analysis_stages_read(tmp_path, tb, monkeypa
     from rsqr_eval import _analysis, extract
     split, student = _trained_student(tmp_path, tb, monkeypatch)
     sp = splits.load_ptq_split(str(split))
-    seen = {"calib": [], "dev": []}
+    seen = {"calib": [], "dev": [], "timeout": []}
     real_cal, real_sel = extract.calibrate_many, extract.select_policy
 
     def cal(nets, loader, **kw):
         seen["calib"].append(list(loader.dataset.indices))
+        seen["timeout"].append(loader.timeout)
         return real_cal(nets, loader, **kw)
 
     def sel(model, loader, *a, **kw):
         seen["dev"].append(list(loader.dataset.indices))
+        seen["timeout"].append(loader.timeout)
         return real_sel(model, loader, *a, **kw)
 
     monkeypatch.setattr(extract, "calibrate_many", cal)
@@ -178,6 +185,10 @@ def test_extract_writes_the_grid_the_analysis_stages_read(tmp_path, tb, monkeypa
     idx = lambda names: [int(n[1:]) for n in names]                     # noqa: E731
     assert seen["calib"] and all(i == idx(sp["calib_names"]) for i in seen["calib"])
     assert seen["dev"] and all(i == idx(sp["dev_names"]) for i in seen["dev"])
+    assert set(seen["timeout"]) == {600.0}       # extract's loaders carry the hang guard
+    from rsqr_eval import fold_bn
+    assert fold_bn._loader(list(range(4)), [0, 1], 1, workers=2).timeout == 600.0
+    assert fold_bn._loader(list(range(4)), [0, 1], 1, workers=0).timeout == 0
 
     z = _analysis.open_features(str(out / "features.npz"))     # stamps present (H)
     sid = splits.load_ptq_split(str(split))["split_id"]

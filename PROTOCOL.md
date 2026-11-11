@@ -1,6 +1,8 @@
 # RSQR protocol v2 (pre-registration)
 
-> **Complete, 2026-11-09; not binding until committed.** Every value is filled in. It
+> **Redrafted 2026-11-10 for the full Merlin set on Gefion (METHOD A2); not binding until
+> committed.** Values still open are marked `[DATA TALK]`: split sizes (A3), the training
+> budget (A4) and, from the split draw that follows A3, the condition list (§4). It
 > becomes the pre-registration when the file is committed, **before the first experiment
 > job**. The commit's hash and date are the proof of registration.
 > Allowed before that commit, because none of it touches a label together with a feature:
@@ -45,23 +47,21 @@ this registration (§10).
 
 ## 2. Data
 
-- **Scans [A2].** The 5,042 Merlin abdominal CT scans available on the Hendrix cluster:
-  every downloaded volume that has a report row and a label row
-  (`rsqr_eval/data/merlin_index.py`). This is a fifth of Merlin's ~25.5k scans. The full
-  set did not fit the storage and compute available (§13). **Representativeness**
-  (checked 2026-11-09, labels only): against the other 20,233 labelled scans, no condition's
-  positive/negative balance differs (Fisher exact per condition, Holm-corrected over 30,
-  0/30 at 0.05). Neither do the masking rates or the mix of Merlin's own train/val/test
-  split (χ² p = 0.16). The per-condition table, with prevalence differences and 95%
-  intervals, goes in the supplement. Merlin's own train/val/test column is not used:
-  replicate splits are random.
+- **Scans [A2].** The full Merlin Abdominal CT Dataset: **25,275 scans**, every volume
+  that has a report row and a label row (`rsqr_eval/data/merlin_index.py`; 25,489 volumes
+  downloaded, 25,494 report rows, 25,275 label rows; counted 2026-11-10 on Gefion). The
+  four Merlin tables are byte-identical to the copies the earlier work used (sha256).
+  Merlin's own train/val/test column is not used: replicate splits are random.
+- **Patients.** Merlin releases no patient identifier (25,494 scans from 18,317
+  patients), so splits are by scan, and one patient's scans can fall into different splits
+  (§13).
 - **Replicates [D5, C8].** 3 replicates, seeds 1, 2, 3. Each seed
   draws its own split purely at random over the sorted scan names; no draw is rejected
   [A5]. A replicate's seed also fixes torch's random state and the training-batch order. The
   bit-width draw is deliberately unseeded.
-- **Split sizes [A3].** Per replicate: holdout 2,500, calib 256, dev 256, train = the rest
-  (2,030; inside it a random 90/10 cut into 1,827 training and 203 validation scans for
-  early stopping). The holdout is used only to
+- **Split sizes [A3].** Per replicate: holdout `[DATA TALK]`, calib 256, dev 256, train =
+  the rest `[DATA TALK: all of it, or a fixed random subset of N]` (inside it a random
+  90/10 cut into training and validation scans for early stopping). The holdout is used only to
   score; calib only to set quantization ranges and BatchNorm statistics; dev only to choose
   the PTQ policy; train only to train. Every split, feature file, head and checkpoint carries
   the split's `split_id`, and a mismatch is fatal [H].
@@ -85,34 +85,28 @@ A condition is admitted if it has at least 50 positives **and** at least
 before any feature exists. The admitted list is written once to `conditions.json` and
 every stage reads that file.
 
-**Admitted: 16 of 30 conditions** (drawn 2026-11-09, `runs/pillar0_seeds/conditions.json`;
-smallest count over the three replicate holdouts, seeds 1-3, 2,500 scans each):
+**Admitted: `[DATA TALK]` of 30 conditions** (from the split draw on the full set, seeds
+1-3, once the holdout size is fixed: `runs/pillar0_seeds/conditions.json`; table of the
+smallest positive and negative count over the three replicate holdouts). The 16-condition
+list drawn on 2026-11-09 belonged to the 5,042-scan universe and no longer applies.
 
-| Condition | min. positives | min. negatives |
-|---|---|---|
-| osteopenia | 52 | 553 |
-| prostatomegaly | 53 | 609 |
-| renal hypodensities | 55 | 694 |
-| splenomegaly | 55 | 1638 |
-| submucosal edema | 60 | 62 |
-| cardiomegaly | 62 | 130 |
-| fracture | 66 | 98 |
-| pancreatic atrophy | 72 | 1623 |
-| gallstones | 74 | 97 |
-| hiatal hernia | 148 | 939 |
-| anasarca | 159 | 1007 |
-| ascites | 180 | 78 |
-| renal cyst | 262 | 724 |
-| pleural effusion | 390 | 263 |
-| surgically absent gallbladder | 400 | 1136 |
-| atelectasis | 441 | 526 |
+The `-1` label audit was re-run on the full set (2026-11-10, report text only): the lower
+bound on affirmative findings hidden in `-1` is 49.1% for atelectasis (7,748 of 15,777
+scans), as in the archive, and 1.5-7.9% for the other audited conditions.
 
 ## 5. Models
 
 ### 5.1 Teacher T\* [C6]
 
-The pretrained Pillar-0 image tower (HF `YalaLab/Pillar0-AbdomenCT`, pinned revision),
-with its 8 stem BatchNorm layers folded into the preceding convolutions, so that training and
+The pretrained Pillar-0 image tower (HF `YalaLab/Pillar0-AbdomenCT`, pinned revision
+`d73d111`; weights byte-identical to the earlier work's, sha256). **It never saw Merlin in
+training**, as far as the public record shows (checked 2026-11-10): the weights were
+published once (commit `80f1e2d`) from the UCSF abdomen-CT run
+(`..._multimodal_ucsf_abd_ct_r384_multiwindow_inpt_ep300__exp170`, epoch 22, per the
+checkpoint's `config.json`); later commits change only the README. The Pillar-0 paper
+(arXiv 2511.17803) pretrains it on UCSF exams only and uses Merlin's test split as an
+external test set. Its Merlin-trained variants ("Stanford Only", "UCSF + Stanford") are
+not this checkpoint. With its 8 stem BatchNorm layers folded into the preceding convolutions, so that training and
 evaluation see one fixed function. The folded statistics are **re-estimated on the
 replicate's 256 calib scans** (population mean and variance per channel), so T\* is
 Pillar-0 adjusted to Merlin and differs slightly between replicates. Gates: G0 (fatal if between-scan spread drops below
@@ -131,9 +125,9 @@ statistics, frozen.
 - **Optimiser [C2, A10]:** Adam (0.9, 0.999, 1e-8), no weight decay, no gradient
   clipping. lr 3e-5 for Pillar-0 (carried over from the pilot, not re-tuned), batch 1. For
   STL-10, see §10.
-- **Budget and schedule [A4, C2b]:** 20 epochs. Learning rate: cosine from 3e-5 to 0
-  over the 20 epochs, stepped once per epoch; a run that stops early never reaches the
-  lowest rates.
+- **Budget and schedule [A4, C2b]:** `[DATA TALK]` epochs over `[DATA TALK]` training
+  scans. Learning rate: cosine from 3e-5 to 0 over the epochs, stepped once per epoch; a
+  run that stops early never reaches the lowest rates.
 - **Early stopping [C5]:** on. The validation loss is averaged over a moving window of 3
   epochs, and the saved checkpoint is the middle epoch of the best window. Training stops
   after 5 epochs without a new best, so the earliest stop is epoch 8. The checkpoint
@@ -249,12 +243,11 @@ budget, number of replicates and decomposition tracking), committed before its f
   GPU.
 - Environment: `.venv` built by `scripts/setup_env.sh` from the pinned `requirements.txt`
   (Python 3.12, torch 2.13.0 + CUDA 13.0 wheels).
-- Hardware [A9]: KU's Hendrix cluster, with no card type required. Every job runs on
-  any bf16-capable GPU (Ampere or newer). Student training runs on 48 GB or larger cards
-  (A40, L40S or H100); its W4A4 step needs about 40 GiB. Low-bit features differ slightly
+- Hardware [A9]: the Gefion cluster (DCAI), where every card is an NVIDIA H100 80 GB
+  (HBM3). The W4A4 training step needs about 40 GiB. Low-bit features differ slightly
   between GPU architectures, so all models of one replicate's grid (teacher, student,
-  floor nets) are extracted in one job, on one card. Every headline quantity compares models
-  within a replicate. Different replicates may run on different card types, and each
+  floor nets) are extracted in one job, on one card, and `merge_features` refuses grids
+  from different GPU types. On Gefion all replicates run on the same card type. Each
   artifact records its card.
 
 ## 12. What changed from v1
@@ -297,16 +290,17 @@ budget, number of replicates and decomposition tracking), committed before its f
    independent of it).
 9. bf16 validation loss for checkpoint selection; TF32 convolutions in fp32 passes [B8].
 10. Simulated quantization only: no speed is measured [B10].
-11. **A fifth of Merlin.** Storage and compute limited the study to the 5,042 scans on the
-    cluster (~600 GB of ~3 TB). The full set at the same training schedule would cost ~10×
-    the GPU time per student. The subset matches the full set's label balance (§2). But
-    fewer conditions reach the admission threshold, and the intervals are wider than the
-    full set would give.
-12. **The same scans as the earlier (archive) study.** The pilot that chose lr 3e-5 used
-    them. The ρ@10 test is therefore a test on new replicates, a new preprocessing and a new
-    method, but not on new scans.
-13. Mixed GPU types across replicates (each replicate's grid on one card) add a small
-    source of variation to the replicate spread [A9].
+11. **Scan-level splits.** Merlin has no patient identifier, so a patient's scans can sit
+    in both the training pool and the holdout. The student then trains to reproduce the
+    teacher's features on scans of patients it is later scored on. The effect is unlikely
+    to favour the student over the teacher (neither is trained on labels), but it is not
+    measured.
+12. **lr 3e-5 comes from a pilot on 5,042 of these scans** (the earlier study), at that
+    pilot's number of optimizer steps. `[DATA TALK: if A4 changes the step count, say so
+    here]`. The earlier study's scans are a subset of this universe, so its results were
+    seen on part of the data.
+13. Pillar-0's own evaluation used Merlin's test split as an external test set (linear
+    probes). The teacher was not trained on Merlin (§5.1).
 
 ## 14. Deviations
 
@@ -326,3 +320,4 @@ reported as such in the paper.
 | 2026-11-09 | Early stopping patience 5 (C5); STL-10 left to an amendment (F). |
 | 2026-11-09 | No decision rules (D5, D7): headline quantities with intervals, commented by the authors; §8 rewritten. |
 | 2026-11-09 | 3 replicates (D5); QAT arm not run (E); no GPU type required, one extract job per replicate's grid (A9); limitations renumbered (n = 3 added, QAT-only ones removed). |
+| 2026-11-10 | Redrafted for the full Merlin set on Gefion (METHOD A2, the user): 25,275 scans (§2); the 5,042 universe, its representativeness check and the 16-condition list removed; split sizes, budget and condition list back to `[DATA TALK]` (A3, A4, A5); patient caveat; teacher provenance checked (§5.1); label audit re-run on the full set (§4); hardware = Gefion H100 (§11); limitations 11-13 replaced. |

@@ -25,6 +25,7 @@ from torch.utils.data import Subset
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import rsqr                                                   # noqa: E402
+from rsqr.fit import LOADER_TIMEOUT                           # noqa: E402
 from rsqr_eval import _slurm, models                          # noqa: E402
 from rsqr_eval.splits import (assert_checkpoint_split,         # noqa: E402
                               load_ptq_split, split_fingerprint,
@@ -90,6 +91,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--no-pin-memory", dest="pin_memory", action="store_false",
                     help="skip the page-locked copy of each batch before the GPU transfer. "
                          "Saves one host-RAM copy of every queued volume; results unchanged.")
+    ap.add_argument("--loader-timeout", type=float, default=LOADER_TIMEOUT,
+                    help="seconds to wait for a dataloader worker's next batch before "
+                         "failing (default %(default)g; 0 = wait forever). A hung worker "
+                         "then ends the job instead of holding it until the wall clock.")
     ap.add_argument("--ckpt", default=None,
                     help="teacher checkpoint to distil FROM. Without it the PRETRAINED "
                          "backbone is used, which for Pillar-0 is not the teacher the "
@@ -213,6 +218,7 @@ def main():
         num_workers=args.workers,
         prefetch_factor=args.prefetch_factor,
         pin_memory=args.pin_memory,
+        loader_timeout=args.loader_timeout,
         _probe=probe,
     )
     print(f"[train] wrote {args.out}/checkpoint_best.pt")

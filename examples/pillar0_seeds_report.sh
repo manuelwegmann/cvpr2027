@@ -45,7 +45,7 @@ THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABL
 # `export`, not a `VAR=x cmd` prefix: the body chains several commands with &&, and a
 # prefix would pin threads for the first one only -- the wheel's OpenBLAS thrashes 140x on
 # a small cpuset otherwise (CLAUDE.md).
-ACT="source $R/.venv/bin/activate && cd $R && export $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $R && export $THREADS &&"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
 

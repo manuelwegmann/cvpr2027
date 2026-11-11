@@ -80,11 +80,13 @@ PROFILES: Dict[str, Dict[str, Optional[str]]] = {
         "exclude_large": HENDRIX_A100,                 # added for `large` stages
         "partition": "", "account": "",          # not used on Hendrix
     },
-    # FILL IN on Gefion: every card is an H100, so both GPU kinds are probably the same
-    # gres; partition and account are site-specific.
+    # Gefion (sinfo / sacctmgr / scontrol, 2026-11-10): one partition `defq`, 191 DGX nodes
+    # of 8 x H100 80 GB HBM3 (gres nvidia_h100_80gb_hbm3), 216 usable CPUs and ~2 TB RAM
+    # each, no wall-time limit. Every card is the same type, so both GPU kinds are one gres
+    # and nothing is excluded. Account iu_0122 may hold at most 8 GPUs on 1 node at a time.
     "gefion": {
-        "gres_any": None, "gres_large": None, "exclude_gpu": "",
-        "partition": None, "account": None,
+        "gres_any": "gpu:1", "gres_large": "gpu:1", "exclude_gpu": "",
+        "partition": "defq", "account": "iu_0122",
     },
 }
 
@@ -168,7 +170,7 @@ def submit(stage: str, extra: Optional[Dict[str, str]] = None) -> str:
     # override (torch/_native/triton_utils.py:117), leaving stock aten bmm. Note the
     # trigger is shape-driven, not device-driven: this is not an A40 problem, it was simply
     # masked on A100 by an out-of-memory error that happened earlier in the step.
-    body = (f"source {shlex.quote(VENV)}/bin/activate && cd {shlex.quote(REPO)} && "
+    body = (f". {shlex.quote(VENV)}/bin/activate && cd {shlex.quote(REPO)} && "
             f"OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 "
             f"TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1 "
             f"python -u -m rsqr_eval.{stage} {inner}")

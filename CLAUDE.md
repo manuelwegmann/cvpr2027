@@ -55,6 +55,10 @@ bit-widths, so it survives low-bit quantization.
 **`ROADMAP.md` is the living status file: what is done, running and left, kept current after
 every unit. Read it first; the notes below are the background.**
 
+**From 2026-11-10 the repo runs on Gefion with the full Merlin set (METHOD A2; ROADMAP
+"On Gefion").** Jobs use `RSQR_CLUSTER=gefion` (partition `defq`, account `iu_0122`, H100
+only); the Hendrix notes below are history. The test command is unchanged.
+
 ### Background (2026-10-21)
 
 **Pillar-0 uses the OFFICIAL (rave) preprocessing from 2026-11-05 on (METHOD A7, the
