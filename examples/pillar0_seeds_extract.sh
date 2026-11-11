@@ -9,7 +9,7 @@
 # Per replicate, the jobs of examples/lib/pillar0_extract.sh (its header has the details
 # and the wall-time arithmetic):
 #
-#   seedxt_r<i>  teacher + three floor nets -> grid_parts/teacher/{grid,grid_val}
+#   seedxt_r<i>  teacher + the floor net -> grid_parts/teacher/{grid,grid_val}
 #   seedxs_r<i>  student                    -> grid_parts/<student>/{grid,grid_val}
 #   seedm_r<i>   merge per feature set      -> grid (test), grid_val (val)   afterok both
 #   seeda_r<i>   analyze                    -> grid/report                    afterok merge

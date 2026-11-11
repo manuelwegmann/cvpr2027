@@ -195,9 +195,9 @@ computed in floating point. It measures accuracy, not speed, and no speed is cla
   patient-disjoint, so no patient sits on both sides of a probe, and the test set chooses
   nothing. This is the only estimator: every AUROC in this protocol is a val-fit probe
   scored on test (no swept-C variant).
-- **Floor [D6]:** three untrained networks of T\*'s architecture per replicate, extracted at
-  fp in the grid's own job. Signal retained = 100 · (AUROC − floor) / (teacher-FP AUROC −
-  floor), as a ratio of means over conditions.
+- **Floor [D6]:** one untrained network of T\*'s architecture per replicate (seed 0),
+  extracted at fp with the teacher. Signal retained = 100 · (AUROC − floor) /
+  (teacher-FP AUROC − floor), as a ratio of means over conditions.
 
 ## 8. Headline quantities (Pillar-0)
 
@@ -363,3 +363,4 @@ reported as such in the paper.
 | 2026-11-11 | Probe details filled in (METHOD D4/D7, the user): C by 5-fold × 5-repeat CV on val, refit on val, scored on test; swept C dropped; PCA-truncated probes the same; teacher-FP basis on test (§7, §8.3, §8.5, §12). |
 | 2026-11-11 | §11: a replicate's grid is extracted in two jobs (teacher + floor nets after the fold, student after training) on one GPU type, enforced, instead of one job (METHOD A9, the user; wall time). |
 | 2026-11-11 | §7: PTQ policy search 10 candidates instead of 30 (METHOD D2, the user). |
+| 2026-11-11 | §7: one floor net per replicate instead of three (METHOD D6, the user). |

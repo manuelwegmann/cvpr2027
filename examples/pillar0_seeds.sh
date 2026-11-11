@@ -33,7 +33,7 @@
 #            36,540 steps at ~1.36 s, 10 validation rounds of 2 x 1,000 scans; ~20-25 h
 #            estimated on a Gefion H100 at 16+ workers (smoke 538571, loader bench 538572)
 #                                                                         afterok fold
-#   seedxt   teacher + 3 floor nets, test and val features   ~40-47 h      afterok fold,
+#   seedxt   teacher + 1 floor net, test and val features    ~26-31 h      afterok fold,
 #                                                                         beside train
 #   seedxs   the student, test and val features              ~31-36 h      afterok train
 #   seedm    merge per feature set + agreement (CPU)                       afterok both

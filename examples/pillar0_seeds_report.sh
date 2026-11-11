@@ -57,7 +57,7 @@ mkdir -p "$LOGS"
 PY=$R/.venv/bin/python; [ -x "$PY" ] || PY=python3
 SLURM_FLAGS="env PYTHONPATH=$R $PY -m rsqr_eval._slurm flags"
 # One job per replicate runs spectrum -> probe_rank_grid -> marginals; probe_rank_grid
-# dominates (2 models x 6 configs + 3 floor fp cells), so it gets that stage's resources.
+# dominates (2 models x 6 configs + 1 floor fp cell), so it gets that stage's resources.
 ARM_RES=$($SLURM_FLAGS probe_rank_grid)
 REP_RES=$($SLURM_FLAGS seeds_report)
 

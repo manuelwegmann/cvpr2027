@@ -30,7 +30,7 @@
 # plus the teacher pass, less with early stopping (earliest stop: epoch 8).
 #
 # Afterwards (afterok): the replicate's extract (profile `extract` resources, any card,
-# teacher + student + 3 floor nets in one job, METHOD A9/D6; test into grid/, then val into
+# teacher + student + 1 floor net in one job, METHOD A9/D6; test into grid/, then val into
 # grid_val/ with grid's calibration and policies) and analyze (fit on val, scored on test,
 # METHOD D4). This Hendrix copy keeps the single extract job the Gefion chains used before
 # 2026-11-11 (they now split it into a teacher part and a student part, merged:
@@ -155,7 +155,7 @@ J_T=$(submit "seed_train_r${REP}_l40s" "" "$TRAIN_RES" \
 CKPTS="--ckpt teacher=$RD/T_star.pt --ckpt $STUDENT=$RD/$STUDENT/checkpoint_best.pt"
 # Floor nets: untrained, T*'s architecture (BatchNorm folded), extracted at fp only.
 if [ "$FLOOR" = 1 ]; then
-  for s in 0 1 2; do CKPTS="$CKPTS --ckpt rand_s$s=random@$RD/T_star.pt#$s"; done
+  for s in 0; do CKPTS="$CKPTS --ckpt rand_s$s=random@$RD/T_star.pt#$s"; done     # METHOD D6: one
 fi
 
 J_X=$(submit "seedx_r${REP}_l40s" "$J_T" "$X_RES" \

@@ -5,7 +5,7 @@
 #
 # ── the jobs (METHOD A9, decided 2026-11-11; PROTOCOL §11) ──────────────────
 #
-#   seedxt_r<i>  teacher part: T* + the three floor nets (METHOD D6, fp only)
+#   seedxt_r<i>  teacher part: T* + the floor net(s) (METHOD D6: one, seed 0; fp only)
 #                -> $RD/grid_parts/teacher/{grid,grid_val}
 #                needs only T*, so it runs as soon as the fold is done, beside training
 #   seedxs_r<i>  student part: the student only
@@ -36,8 +36,8 @@
 # E2 = 5 quantized cells x (10 candidates + 1 FP reference) x 256 dev scans = 14,080
 # forwards (METHOD D2: 10 candidates since 2026-11-11). E3 = (cells of the job) forwards per
 # scan over test (5,082) and val (5,018).
-#   teacher job, 9 cells (teacher 6 + 3 floor nets at fp):
-#     256 + 14,080 + 9 x 10,100 = 105,236 forwards = 32.2-38.0 h      default 80 h
+#   teacher job, 7 cells (teacher 6 + 1 floor net at fp, METHOD D6):
+#     256 + 14,080 + 7 x 10,100 =  85,036 forwards = 26.0-30.7 h      default 64 h
 #   student job, 6 cells:
 #     256 + 14,080 + 6 x 10,100 =  74,936 forwards = 22.9-27.1 h      default 56 h
 # i.e. about twice the upper estimate. The data loader (4 workers, ~15 s of CPU per scan,
@@ -46,9 +46,11 @@
 #
 # ── knobs ───────────────────────────────────────────────────────────────────
 #   CONFIGS=...                     default is the METHOD D3 grid
-#   FLOOR=0                         leave out the three floor nets (on by default, D6)
+#   FLOOR=0                         leave out the floor net(s) (on by default, D6)
+#   FLOOR_SEEDS="0"                 floor nets to extract, by seed (METHOD D6: one, seed 0;
+#                                   e.g. "1 2" to add two later, merged in afterwards)
 #   ANALYZE=0                       no analyze job
-#   EXTRACT_TEACHER_TIME=HH:MM:SS   teacher part's wall time (default 80:00:00)
+#   EXTRACT_TEACHER_TIME=HH:MM:SS   teacher part's wall time (default 64:00:00)
 #   EXTRACT_STUDENT_TIME=HH:MM:SS   student part's wall time (default 56:00:00)
 #
 # RESUMABLE: a part whose grid/ and grid_val/ features both exist gets no job (the merge
@@ -56,8 +58,9 @@
 
 CONFIGS=${CONFIGS:-fp,w8a8,w6a6,w4a4,w3a4,w3a3}
 FLOOR=${FLOOR:-1}
+FLOOR_SEEDS=${FLOOR_SEEDS:-0}
 ANALYZE=${ANALYZE:-1}
-EXTRACT_TEACHER_TIME=${EXTRACT_TEACHER_TIME:-80:00:00}
+EXTRACT_TEACHER_TIME=${EXTRACT_TEACHER_TIME:-64:00:00}
 EXTRACT_STUDENT_TIME=${EXTRACT_STUDENT_TIME:-56:00:00}
 # extract: any bf16-capable GPU (the profile's "any" kind; on Gefion every card is an H100)
 XT_RES=$($SLURM_FLAGS extract time=$EXTRACT_TEACHER_TIME)
@@ -82,7 +85,7 @@ queue_extraction() {
   local s j_t="" j_s="" j_m dep_m
   # Floor nets: untrained, T*'s architecture (BatchNorm folded), extracted at fp only.
   if [ "$FLOOR" = 1 ]; then
-    for s in 0 1 2; do ck_t="$ck_t --ckpt rand_s$s=random@$rd/T_star.pt#$s"; done
+    for s in $FLOOR_SEEDS; do ck_t="$ck_t --ckpt rand_s$s=random@$rd/T_star.pt#$s"; done
   fi
 
   # The copies (not symlinks) make each grid_val a self-contained record of the

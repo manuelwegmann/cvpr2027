@@ -664,7 +664,7 @@ choice (2026-10-20).
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
 | D4 | Probe: standardise + balanced logistic regression. **Pillar-0: C chosen by 5-fold × 5-repeat CV on official val, the probe refit on all of val, scored once on official test**; swept C dropped | `AGREED` keep 2026-10-21; **val-fit / test-scored and its details `AGREED` 2026-11-11** | fix (probe unit) |
 | D5 | Two headline quantities at W4A4: DiD, and student − teacher quantized AUROC, reported as estimates with intervals, **no verdict**; absolute AUROC reported for every (model, cell) | `AGREED` 2026-10-21; verdict ("both required") **dropped** 2026-11-09; **n = 3 replicates** `AGREED` 2026-11-09 | fix |
-| D6 | Random-init floor: 3 untrained nets per replicate (Pillar-0 only) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02 | build into the chain |
+| D6 | Random-init floor: **1 untrained net per replicate** (Pillar-0 only; was 3) | `AGREED` 2026-10-21; placement and STL-10 decided 2026-11-02; **1 net `AGREED` 2026-11-11** | fix (chain) |
 | D7 | Geometry arms: one headline quantity (ρ@10 at W4A4, student − teacher), with its interval and **no verdict**, rest descriptive; raw teacher-FP PCA basis **(computed on official test, Pillar-0)** and ratio of means everywhere; PCA-truncated probes fit on val, scored on test | `AGREED` 2026-10-21; verdict dropped 2026-11-09; **test basis, val-fit PCA probes `AGREED` 2026-11-11** | fix (probe unit) |
 | D8 | Agreement statistics, trimmed | `AGREED` 2026-10-21 | fix |
 
@@ -814,6 +814,14 @@ choice (2026-10-20).
   from that.
 - **D6.** An untrained network is a stronger floor than chance, because a random deep net
   is a structured nonlinear function that a probe can use.
+  - **Decided 2026-11-11 (the user): one floor net per replicate** (`random@T_star.pt#0`),
+    not three. Reason: wall time; each floor net costs one fp forward per test and val scan
+    (~3 h on an H100) in the teacher's extract part. More nets can be added later (another
+    seed, extracted on the same GPU type under the same split and merged); if that happens
+    after results are seen, it is a deviation (PROTOCOL §14). Stated: the floor is one
+    random draw per replicate, so its spread across random initialisations is not
+    measured within a replicate; across the 3 replicates it is three different draws on
+    three T\* (seed 0 each time, on each replicate's folded architecture).
   - In the archive, the pilot's three random nets scored 0.657 against Pillar-0's ~0.80.
   - *Decided 2026-10-21:* `random@T_star.pt#{0,1,2}`, extracted at fp in the same job as
     each replicate's grid, and part of the standard chain rather than an add-on.
@@ -1220,3 +1228,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-11 | D4, D7, D6 | Pillar-0 probe details (the user): C by stratified 5-fold × 5-repeat CV on val (mean AUROC, no 1-SE), refit on all of val, scored once on test; swept C dropped, the val-fit / test-scored probe is the only estimator (headline, absolute AUROC, signal retained, PCA probes); PCA-truncated probes the same per k; teacher-FP PCA basis computed on test (ρ@10 unchanged). |
 | 2026-11-11 | A9 | "One job per replicate's grid" relaxed to "one GPU type, enforced" (the user): teacher + floor nets extracted after the fold, beside training; the student after training; merged per feature set with agreement recomputed; `merge_features` and the val/test check refuse mixed GPU types. For wall time; no measured quantity changes. |
 | 2026-11-11 | D2 | PTQ policy search cut from 30 to 10 candidates (the user): weight clips minmax, mse; activation clips mse, p99.99, p99, p95, p90 (cut: minmax, p99.999, p99.9, p99.5, p98, p85-p50). Wall time: the search per quantized model ~4.5 h instead of ~13 h. |
+| 2026-11-11 | D6 | One random-init floor net per replicate instead of three (the user); more can be added later (a deviation if after results). |

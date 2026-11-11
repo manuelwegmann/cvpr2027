@@ -517,7 +517,7 @@ def _assert_part(job, rd, part, ckpts):
 
 def _teacher_ckpts(rd):
     return [f"teacher={rd}/T_star.pt"] + [f"rand_s{s}=random@{rd}/T_star.pt#{s}"
-                                          for s in (0, 1, 2)]
+                                          for s in (0,)]   # METHOD D6: one floor net
 
 
 def _assert_merge(job, rd):
@@ -529,7 +529,7 @@ def _assert_merge(job, rd):
 
 
 def test_the_extract_chain_extracts_each_replicate_in_two_parts_then_merges(tmp_path):
-    """METHOD A9 (2026-11-11), D4: per replicate a teacher part (T* + 3 floor nets) and a
+    """METHOD A9 (2026-11-11), D4: per replicate a teacher part (T* + 1 floor net) and a
     student part (the student only), each one extract job doing test then val with the
     copied selection; a CPU merge afterok both, writing grid and grid_val; analyze afterok
     the merge, fitting on grid_val. The wall times are the two knobs."""
@@ -550,7 +550,7 @@ def test_the_extract_chain_extracts_each_replicate_in_two_parts_then_merges(tmp_
         _assert_part(xt, rd, "teacher", _teacher_ckpts(rd))
         _assert_part(xs, rd, ST, [f"{ST}={rd}/{ST}/checkpoint_best.pt"])
         assert "--dependency" not in xt and "--dependency" not in xs   # students exist
-        assert "--time=80:00:00" in xt and "--time=56:00:00" in xs
+        assert "--time=64:00:00" in xt and "--time=56:00:00" in xs
         assert f"--dependency=afterok:PENDING_seedxt_r{r}:PENDING_seedxs_r{r}" in m
         _assert_merge(m, rd)
         assert f"--dependency=afterok:PENDING_seedm_r{r}" in a
@@ -562,6 +562,11 @@ def test_the_extract_chain_extracts_each_replicate_in_two_parts_then_merges(tmp_
     assert re.findall(r"--ckpt (\S+)", _part_calls(j["seedxt_r1"])[0]) == \
         [f"teacher={d}/r1/T_star.pt"]
     assert "seeda_r1" not in j
+    # METHOD D6: one floor net (seed 0) by default; FLOOR_SEEDS adds others later.
+    j = _dry_jobs(run(FLOOR_SEEDS="1 2"))
+    assert re.findall(r"--ckpt (\S+)", _part_calls(j["seedxt_r1"])[0]) == \
+        [f"teacher={d}/r1/T_star.pt"] + [f"rand_s{s}=random@{d}/r1/T_star.pt#{s}"
+                                         for s in (1, 2)]
 
 
 def test_the_extract_chain_reuses_finished_parts_and_merges(tmp_path):
