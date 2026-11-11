@@ -1050,15 +1050,19 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
 # well below the floor. percentile(50) is the hard floor and clips to the interquartile
 # range -- past that the "clip" is discarding the bulk, not the tail.
 #
-# Note the LOOSEST-end warnings are benign and no upward extension is wanted: min-max IS the
-# p->100 limit, it is already on the grid, and it loses wherever 99.999 wins.
+# Note the LOOSEST-end warnings were benign and no upward extension was wanted: min-max IS
+# the p->100 limit, and it lost wherever 99.999 won.
+#
+# CUT 2026-11-11 (METHOD D2, the user's decision, for wall time): from 15 activation clips
+# to 5 -- mse, p99.99, p99, p95, p90 -- so 2 x 5 = 10 candidates per (model, cell) instead
+# of 30. Removed: minmax, p99.999, p99.9, p99.5, p98, p85, p80, p70, p60, p50. Stated in
+# METHOD D2: no rung between p99.99 and p99 (mse is the only candidate there), min-max is
+# reachable only through mse (alpha = 1), and p90 is the tightest rung. The edge warnings
+# in `select_policy` stay, and still say when a winner sits on either end of the ladder.
 DEFAULT_A_POLICIES: Tuple[Tuple[str, float], ...] = (
-    ("minmax", 0.0), ("mse", 0.0),
-    ("percentile", 99.999), ("percentile", 99.99), ("percentile", 99.9),
-    ("percentile", 99.5), ("percentile", 99.0), ("percentile", 98.0),
-    ("percentile", 95.0), ("percentile", 90.0), ("percentile", 85.0),
-    ("percentile", 80.0), ("percentile", 70.0), ("percentile", 60.0),
-    ("percentile", 50.0),
+    ("mse", 0.0),
+    ("percentile", 99.99), ("percentile", 99.0), ("percentile", 95.0),
+    ("percentile", 90.0),
 )
 DEFAULT_W_POLICIES: Tuple[str, ...] = ("minmax", "mse")
 
@@ -1151,7 +1155,8 @@ def select_policy(model: nn.Module, loader, calib: Calibration,
         elif best["a_percentile"] == ladder[-1]:
             print(f"[ptq] WARNING w{w_bits}a{a_bits}: winning activation clip is "
                   f"percentile({ladder[-1]}), the LOOSEST on the ladder — the optimum is "
-                  f"probably above it (or min-max, which is already offered).")
+                  f"probably above it (min-max is not on the grid since 2026-11-11; mse "
+                  f"can reach it, METHOD D2).")
     return results[0]["spec"], results
 
 

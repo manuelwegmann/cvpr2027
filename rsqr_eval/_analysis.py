@@ -165,14 +165,15 @@ def load_val_features(paths: Sequence[str], teacher: str, test, test_paths) -> D
                  f"{str(test['split_id'])!r} -- the val features the probe is fit on and "
                  f"the test features it is scored on come from different partitions")
     # METHOD A9: a replicate's grid is compared within itself, so the val features the probe
-    # is fit on and the test features it is scored on must come from one GPU type (the chain
-    # extracts both in one job). Read from extract_provenance.json, as merge_features does.
+    # is fit on and the test features it is scored on must come from one GPU type (each
+    # extract job does both passes; a grid merged from two jobs records their common GPU).
+    # Read from extract_provenance.json, as merge_features does.
     from rsqr_eval.merge_features import extract_gpu
     gpus = {q: extract_gpu(q) for q in list(paths) + list(test_paths)}
     if len({g for g in gpus.values() if g is not None}) > 1:
         sys.exit(f"[analysis] the val and test features were extracted on different GPU "
                  f"types ({gpus}); low-bit features differ across architectures (METHOD "
-                 f"A9) -- extract both in one job")
+                 f"A9) -- extract both on one GPU type")
     cv, ct = (sorted(str(c) for c in z["cells"]) for z in (val, test))
     if cv != ct:
         only_v, only_t = sorted(set(cv) - set(ct)), sorted(set(ct) - set(cv))

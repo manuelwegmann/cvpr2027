@@ -19,6 +19,8 @@ from rsqr_eval import _slurm
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPTS = sorted((REPO / "examples").glob("*.sh"))
+# Sourced by the scripts, not run on their own (no ACT prefix of their own).
+LIBS = sorted((REPO / "examples" / "lib").glob("*.sh"))
 
 
 # ── the cluster profile ──────────────────────────────────────────────────────
@@ -141,7 +143,7 @@ def test_stl10_splits_fix_the_holdout_and_carve_each_replicate_with_its_seed(
 
 # ── the scripts ──────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+@pytest.mark.parametrize("script", SCRIPTS + LIBS, ids=lambda p: p.name)
 def test_scripts_call_existing_stages_with_profile_resources(script):
     text = script.read_text()
     assert subprocess.run(["bash", "-n", str(script)]).returncode == 0
@@ -174,11 +176,12 @@ def _submits(text):
     return out
 
 
-@pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
+@pytest.mark.parametrize("script", SCRIPTS + LIBS, ids=lambda p: p.name)
 def test_every_extract_job_takes_the_extract_stage_resources(script):
     """Every job running rsqr_eval.extract takes its resources from the profile's `extract`
-    stage. No card type is pinned (METHOD A9): what keeps compared features on one GPU is
-    that each replicate's grid is ONE extract job, and merge_features' GPU check."""
+    stage. No card type is pinned (METHOD A9): what keeps compared features on one GPU type
+    is the GPU check in merge_features and in analyze's val/test check (on Gefion every
+    card is the same type)."""
     text = script.read_text()
     pinned = set(re.findall(r'(\w+)=\$\(\$SLURM_FLAGS extract\b', text))
     jobs = [res for res, body in _submits(text) if "rsqr_eval.extract" in body]
@@ -309,9 +312,10 @@ def test_the_pillar0_l40s_script_runs_a_separate_copy_of_the_replicate(tmp_path)
 
 
 def test_the_pillar0_chain_on_gefion_passes_the_budget_knobs(tmp_path):
-    """Dry run in a scratch copy on the gefion profile: fold then train per replicate, the
-    project account and partition on both, the budget knobs reaching train.py, and the
-    defaults (20 epochs, the whole train pool) unchanged when the knobs are unset."""
+    """Dry run in a scratch copy on the gefion profile: fold then train per replicate (and
+    the extraction behind them), the project account and partition on every job, the
+    budget knobs reaching train.py, and the defaults (20 epochs, the whole train pool)
+    unchanged when the knobs are unset."""
     for d in ("rsqr", "rsqr_eval", "examples"):
         shutil.copytree(REPO / d, tmp_path / d, ignore=shutil.ignore_patterns("__pycache__"))
     venv = tmp_path / ".venv" / "bin"
@@ -334,7 +338,8 @@ def test_the_pillar0_chain_on_gefion_passes_the_budget_knobs(tmp_path):
 
     j = jobs(MAX_STEPS="700", VAL_EVERY="70", N_TRAIN="2030", TRAIN_TIME="30:00:00",
              WORKERS="32")
-    assert set(j) == {"seed_fold_r1", "seed_train_r1", "seed_fold_r2", "seed_train_r2"}
+    assert set(j) == {f"{job}_r{r}" for r in (1, 2) for job in (
+        "seed_fold", "seed_train", "seedxt", "seedxs", "seedm", "seeda")}
     for name, sb in j.items():
         assert "--partition=defq" in sb and "--account=iu_0122" in sb and "hendrix" not in sb
     t = j["seed_train_r2"]
@@ -404,11 +409,25 @@ def test_the_pillar0_chain_jobs_run_under_plain_sh(tmp_path):
                                   REPLICATES="1"))
     assert out.returncode == 0, out.stdout + out.stderr
     bodies = [b for b in (tmp_path / "wraps").read_text().split("\0") if b]
-    assert len(bodies) == 2                                   # fold, train
+    assert len(bodies) == 6            # fold, train, teacher part, student part, merge, analyze
+    # what the stub extract's test pass would have left for the val pass to copy
+    for part, model in (("teacher", "teacher"), ("s_rand_lr3e-5", "s_rand_lr3e-5")):
+        _stage_part_grid(d / "grid_parts" / part, model)
     for body in bodies:
         assert not body.startswith("source ")
         res = _run_under_sh(body, tmp_path)
         assert res.returncode == 0, (body[:80], res.stderr)
+
+
+def _stage_part_grid(part, model):
+    """The files an extract part's test pass leaves in grid/ for its val pass to copy."""
+    g = part / "grid"
+    (g / "calibration").mkdir(parents=True)
+    files = {"ptq_split.json": "split", "ptq_selected.json": f"sel-{model}",
+             f"calibration/{model}.npz": f"cal-{model}"}
+    for f, text in files.items():
+        (g / f).write_text(text)
+    return files
 
 
 def test_the_submit_path_body_runs_under_plain_sh(tmp_path, monkeypatch):
@@ -454,6 +473,7 @@ def _pillar0_copy(tmp_path, reps=(1,)):
     for r in reps:
         (d / f"r{r}" / "s_rand_lr3e-5").mkdir(parents=True)
         (d / f"r{r}" / "s_rand_lr3e-5" / "checkpoint_best.pt").write_text("x")
+        (d / f"r{r}" / "s_rand_lr3e-5" / "results.json").write_text('{"completed": true}')
         (d / f"r{r}" / "T_star.pt").write_text("x")
     (d / "conditions.json").write_text("{}")
     return d
@@ -465,67 +485,128 @@ def _dry_jobs(out):
             for m in re.finditer(r"# (\S+)[^\n]*\n(sbatch[^\n]*)", out.stderr)}
 
 
-def test_the_extract_chain_extracts_test_and_val_in_one_job(tmp_path):
-    """(i) METHOD D4/A9: ONE extract job per replicate runs the test extraction, copies
-    grid's split, selected policies and calibration into grid_val, and extracts official val
-    there with --skip-selection and the same models; analyze fits on grid_val."""
+ST = "s_rand_lr3e-5"
+
+
+def _part_calls(job):
+    """(test call, val call) of an extract part job, and its --ckpt lists."""
+    calls = job.split("python -u -m rsqr_eval.extract")
+    assert len(calls) == 3, "a part's test and val extractions belong to one job"
+    return calls[1], calls[2]
+
+
+def _assert_part(job, rd, part, ckpts):
+    """One part job: test into <part>/grid, the copy of split + selection + calibration
+    into <part>/grid_val, then val there with --skip-selection and the same models."""
+    p = f"{rd}/grid_parts/{part}"
+    test_call, val_call = _part_calls(job)
+    assert f"--feature-set holdout --out {p}/grid " in test_call
+    assert "--skip-selection" not in test_call
+    assert (f"mkdir -p {p}/grid_val/calibration && cp {p}/grid/ptq_split.json "
+            f"{p}/grid/ptq_selected.json {p}/grid_val/ && cp -R {p}/grid/calibration/. "
+            f"{p}/grid_val/calibration/ && ") in test_call
+    assert "ln " not in job                                       # copies, not symlinks
+    assert f"--skip-selection --feature-set val --out {p}/grid_val" in val_call
+    ck = lambda c: re.findall(r"--ckpt (\S+)", c)                  # noqa: E731
+    assert ck(test_call) == ck(val_call) == ckpts
+    for c in (test_call, val_call):
+        assert c.count(f"--split {rd}/ptq_split.json") == 1
+    assert f"--gres={_slurm.resources('extract')['gres']}" in job
+    assert "export OMP_NUM_THREADS=1" in job       # the pins reach BOTH extractions
+
+
+def _teacher_ckpts(rd):
+    return [f"teacher={rd}/T_star.pt"] + [f"rand_s{s}=random@{rd}/T_star.pt#{s}"
+                                          for s in (0, 1, 2)]
+
+
+def _assert_merge(job, rd):
+    for fs in ("grid", "grid_val"):
+        assert (f"[ -f {rd}/{fs}/features.npz ] || python -u -m rsqr_eval.merge_features "
+                f"--into {rd}/grid_parts/teacher/{fs} --add {rd}/grid_parts/{ST}/{fs} "
+                f"--out {rd}/{fs} )") in job
+    assert "--gres" not in job                                    # a CPU job
+
+
+def test_the_extract_chain_extracts_each_replicate_in_two_parts_then_merges(tmp_path):
+    """METHOD A9 (2026-11-11), D4: per replicate a teacher part (T* + 3 floor nets) and a
+    student part (the student only), each one extract job doing test then val with the
+    copied selection; a CPU merge afterok both, writing grid and grid_val; analyze afterok
+    the merge, fitting on grid_val. The wall times are the two knobs."""
     d = _pillar0_copy(tmp_path, reps=(1, 2))
     env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion",
                REPLICATES="1 2")
-    run = lambda: subprocess.run(["bash", "examples/pillar0_seeds_extract.sh"],
-                                 cwd=tmp_path, capture_output=True, text=True, env=env)
+    run = lambda **kw: subprocess.run(["bash", "examples/pillar0_seeds_extract.sh"],  # noqa
+                                      cwd=tmp_path, capture_output=True, text=True,
+                                      env=dict(env, **kw))
     out = run()
     assert out.returncode == 0, out.stdout + out.stderr
     jobs = _dry_jobs(out)
-    assert set(jobs) == {"seedx_r1", "seeda_r1", "seedx_r2", "seeda_r2"}
+    assert set(jobs) == {f"{j}_r{r}" for r in (1, 2)
+                         for j in ("seedxt", "seedxs", "seedm", "seeda")}
     for r in (1, 2):
         rd = f"{d}/r{r}"
-        x = jobs[f"seedx_r{r}"]
-        calls = x.split("python -u -m rsqr_eval.extract")
-        assert len(calls) == 3, "both extractions belong to one job"
-        test_call, val_call = calls[1], calls[2]
-        assert f"--feature-set holdout --out {rd}/grid " in test_call
-        assert "--skip-selection" not in test_call
-        assert (f"mkdir -p {rd}/grid_val/calibration && cp {rd}/grid/ptq_split.json "
-                f"{rd}/grid/ptq_selected.json {rd}/grid_val/ && cp -R {rd}/grid/calibration/. "
-                f"{rd}/grid_val/calibration/ && ") in test_call
-        assert "ln " not in x                                     # copies, not symlinks
-        assert f"--skip-selection --feature-set val --out {rd}/grid_val" in val_call
-        ck = lambda c: re.findall(r"--ckpt (\S+)", c)
-        assert ck(test_call) == ck(val_call) and len(ck(test_call)) == 5   # T*, S, 3 floors
-        assert f"rand_s2=random@{rd}/T_star.pt#2" in ck(val_call)
-        assert test_call.count(f"--split {rd}/ptq_split.json") == 1
-        assert val_call.count(f"--split {rd}/ptq_split.json") == 1
-        assert f"--gres={_slurm.resources('extract')['gres']}" in x
-        a = jobs[f"seeda_r{r}"]
-        assert f"--dependency=afterok:PENDING_seedx_r{r}" in a
+        xt, xs, m, a = (jobs[f"{j}_r{r}"] for j in ("seedxt", "seedxs", "seedm", "seeda"))
+        _assert_part(xt, rd, "teacher", _teacher_ckpts(rd))
+        _assert_part(xs, rd, ST, [f"{ST}={rd}/{ST}/checkpoint_best.pt"])
+        assert "--dependency" not in xt and "--dependency" not in xs   # students exist
+        assert "--time=80:00:00" in xt and "--time=56:00:00" in xs
+        assert f"--dependency=afterok:PENDING_seedxt_r{r}:PENDING_seedxs_r{r}" in m
+        _assert_merge(m, rd)
+        assert f"--dependency=afterok:PENDING_seedm_r{r}" in a
         assert (f"rsqr_eval.analyze --features {rd}/grid/features.npz "
                 f"--fit-features {rd}/grid_val/features.npz") in a
-        # the thread pins reach BOTH extractions: exported, not a one-command prefix
-        assert "export OMP_NUM_THREADS=1" in x
+    j = _dry_jobs(run(EXTRACT_TEACHER_TIME="120:00:00", EXTRACT_STUDENT_TIME="80:00:00",
+                      FLOOR="0", ANALYZE="0"))
+    assert "--time=120:00:00" in j["seedxt_r1"] and "--time=80:00:00" in j["seedxs_r1"]
+    assert re.findall(r"--ckpt (\S+)", _part_calls(j["seedxt_r1"])[0]) == \
+        [f"teacher={d}/r1/T_star.pt"]
+    assert "seeda_r1" not in j
 
-    # complete only with BOTH feature files
-    (d / "r1" / "grid").mkdir()
-    (d / "r1" / "grid" / "features.npz").write_text("x")
-    assert "seedx_r1" in _dry_jobs(run())
-    (d / "r1" / "grid_val").mkdir()
-    (d / "r1" / "grid_val" / "features.npz").write_text("x")
+
+def test_the_extract_chain_reuses_finished_parts_and_merges(tmp_path):
+    """A part is complete, and gets no job, only with BOTH its feature files; the merge then
+    waits on what is left. A replicate is skipped only when both merged files exist."""
+    d = _pillar0_copy(tmp_path)
+    rd = d / "r1"
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion", REPLICATES="1")
+    run = lambda: subprocess.run(["bash", "examples/pillar0_seeds_extract.sh"],  # noqa
+                                 cwd=tmp_path, capture_output=True, text=True, env=env)
+
+    def touch(*rel):
+        for r_ in rel:
+            (rd / r_).parent.mkdir(parents=True, exist_ok=True)
+            (rd / r_).write_text("x")
+
+    (rd / ST / "results.json").write_text('{"best_epoch": 3}')       # still training
     out = run()
-    assert "seedx_r1" not in _dry_jobs(out) and "seedx_r2" in _dry_jobs(out)
-    assert "r1: reusing" in out.stderr
+    assert _dry_jobs(out) == {} and "has not finished training" in out.stderr
+    (rd / ST / "results.json").write_text('{"completed": true}')
+    touch("grid_parts/teacher/grid/features.npz")                 # half a teacher part
+    assert "seedxt_r1" in _dry_jobs(run())
+    touch("grid_parts/teacher/grid_val/features.npz")              # a whole one
+    out = run()
+    jobs = _dry_jobs(out)
+    assert "seedxt_r1" not in jobs and "reusing the teacher part" in out.stderr
+    assert "--dependency=afterok:PENDING_seedxs_r1 " in jobs["seedm_r1"] + " "
+    touch(f"grid_parts/{ST}/grid/features.npz", f"grid_parts/{ST}/grid_val/features.npz")
+    jobs = _dry_jobs(run())
+    assert set(jobs) == {"seedm_r1", "seeda_r1"}
+    assert "--dependency" not in jobs["seedm_r1"]
+    touch("grid/features.npz")                         # test merged, val not yet
+    assert set(_dry_jobs(run())) == {"seedm_r1", "seeda_r1"}
+    touch("grid_val/features.npz")
+    out = run()
+    assert _dry_jobs(out) == {} and "r1: reusing" in out.stderr
 
 
-def test_the_extract_chain_job_runs_under_plain_sh_and_copies_the_selection(tmp_path):
-    """(i) The captured --wrap body of the extract job runs under /bin/sh (dash on Gefion)
-    with a stub python; its copies land in grid_val as regular files."""
+def test_the_extract_chain_jobs_run_under_plain_sh_and_copy_the_selection(tmp_path):
+    """(i) Every captured --wrap body runs under /bin/sh (dash on Gefion) with a stub
+    python; each part's copies land in its own grid_val as regular files, never nested."""
     d = _pillar0_copy(tmp_path)
     stub = _fake_job_env(tmp_path)
-    g = d / "r1" / "grid"
-    (g / "calibration").mkdir(parents=True)
-    for f, text in (("ptq_split.json", "split"), ("ptq_selected.json", "sel"),
-                    ("calibration/teacher.npz", "cal-t"),
-                    ("calibration/s_rand_lr3e-5.npz", "cal-s")):
-        (g / f).write_text(text)
+    parts = {"teacher": "teacher", ST: ST}
+    staged = {p: _stage_part_grid(d / "r1" / "grid_parts" / p, m) for p, m in parts.items()}
     out = subprocess.run(["bash", "examples/pillar0_seeds_extract.sh", "--submit"],
                          cwd=tmp_path, capture_output=True, text=True,
                          env=dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}",
@@ -533,20 +614,106 @@ def test_the_extract_chain_job_runs_under_plain_sh_and_copies_the_selection(tmp_
                                   REPLICATES="1"))
     assert out.returncode == 0, out.stdout + out.stderr
     bodies = [b for b in (tmp_path / "wraps").read_text().split("\0") if b]
-    assert len(bodies) == 2                                   # extract, analyze
+    assert len(bodies) == 4                         # teacher part, student part, merge, analyze
     for body in bodies:
         assert not body.startswith("source ")
         res = _run_under_sh(body, tmp_path)
         assert res.returncode == 0, (body[:80], res.stderr)
-    v = d / "r1" / "grid_val"
-    for f, text in (("ptq_split.json", "split"), ("ptq_selected.json", "sel"),
-                    ("calibration/teacher.npz", "cal-t"),
-                    ("calibration/s_rand_lr3e-5.npz", "cal-s")):
-        assert (v / f).read_text() == text and not (v / f).is_symlink(), f
-    assert not (v / "calibration" / "calibration").exists()
+    for p, files in staged.items():
+        v = d / "r1" / "grid_parts" / p / "grid_val"
+        for f, text in files.items():
+            assert (v / f).read_text() == text and not (v / f).is_symlink(), f
+        assert not (v / "calibration" / "calibration").exists()
     # a rerun (calibration already there) copies into it again, never nests
     assert _run_under_sh(bodies[0], tmp_path).returncode == 0
-    assert not (v / "calibration" / "calibration").exists()
+    assert not (d / "r1" / "grid_parts" / "teacher" / "grid_val" / "calibration"
+                / "calibration").exists()
+
+
+def test_both_pillar0_chains_queue_the_same_extraction(tmp_path):
+    """pillar0_seeds.sh queues the extraction behind the fold and the training;
+    pillar0_seeds_extract.sh queues it for a student that exists. Same bodies (one shared
+    file), different dependencies: in the first, the teacher part waits for the fold only
+    and runs beside training, the student part waits for training."""
+    d = _pillar0_copy(tmp_path)
+    (d / "r1" / "split.json").write_text(json.dumps({"seed": 1}))
+    (d / "splits_manifest.json").write_text("{}")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion", REPLICATES="1")
+
+    def run(script):
+        out = subprocess.run(["bash", f"examples/{script}"], cwd=tmp_path,
+                             capture_output=True, text=True, env=env)
+        assert out.returncode == 0, out.stdout + out.stderr
+        return _dry_jobs(out)
+
+    wrap = lambda sb: sb[sb.index("--wrap="):]                          # noqa: E731
+    res = d / "r1" / ST / "results.json"
+    res.unlink()                                       # the train job has yet to run
+    seeds = run("pillar0_seeds.sh")
+    res.write_text('{"completed": true}')              # it has finished
+    extract = run("pillar0_seeds_extract.sh")
+    for j in ("seedxt_r1", "seedxs_r1", "seedm_r1", "seeda_r1"):
+        assert wrap(seeds[j]) == wrap(extract[j]), j
+    assert "seed_fold_r1" not in seeds                               # T* exists
+    assert "--dependency" not in seeds["seedxt_r1"]                  # so it starts at once
+    assert "--dependency=afterok:PENDING_seed_train_r1 " in seeds["seedxs_r1"]
+    assert "--dependency=afterok:PENDING_seedxt_r1:PENDING_seedxs_r1 " in seeds["seedm_r1"]
+
+
+def test_the_pillar0_chain_extracts_the_teacher_beside_training(tmp_path):
+    """fold -> {train, teacher part}; train -> student part; both -> merge -> analyze. And
+    it refuses extraction outputs that describe an earlier student or an earlier T*, but
+    reuses a finished teacher part of the T* it keeps."""
+    for dname in ("rsqr", "rsqr_eval", "examples"):
+        shutil.copytree(REPO / dname, tmp_path / dname,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+    venv = tmp_path / ".venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(sys.executable)
+    d = tmp_path / "runs" / "pillar0_seeds"
+    rd = d / "r1"
+    rd.mkdir(parents=True)
+    (rd / "split.json").write_text(json.dumps({"seed": 1}))
+    (d / "splits_manifest.json").write_text("{}")
+    env = dict(os.environ, PYTHONPATH=str(tmp_path), RSQR_CLUSTER="gefion", REPLICATES="1")
+    run = lambda: subprocess.run(["bash", "examples/pillar0_seeds.sh"], cwd=tmp_path,  # noqa
+                                 capture_output=True, text=True, env=env)
+    out = run()
+    assert out.returncode == 0, out.stdout + out.stderr
+    j = _dry_jobs(out)
+    after = lambda job: re.search(r"--dependency=afterok:(\S+)", j[job])  # noqa: E731
+    assert after("seed_train_r1").group(1) == "PENDING_seed_fold_r1"
+    assert after("seedxt_r1").group(1) == "PENDING_seed_fold_r1"
+    assert after("seedxs_r1").group(1) == "PENDING_seed_train_r1"
+    assert after("seedm_r1").group(1) == "PENDING_seedxt_r1:PENDING_seedxs_r1"
+    assert after("seeda_r1").group(1) == "PENDING_seedm_r1"
+    _assert_part(j["seedxt_r1"], str(rd), "teacher", _teacher_ckpts(str(rd)))
+    _assert_part(j["seedxs_r1"], str(rd), ST, [f"{ST}={rd}/{ST}/checkpoint_best.pt"])
+    _assert_merge(j["seedm_r1"], str(rd))
+
+    # a teacher part without T*: the fold would make a T* it does not describe
+    (rd / "grid_parts" / "teacher").mkdir(parents=True)
+    out = run()
+    assert out.returncode != 0 and "earlier T*" in out.stdout.replace("\n", " ")
+    # with T*, a finished teacher part is reused
+    (rd / "T_star.pt").write_text("x")
+    for fs in ("grid", "grid_val"):
+        (rd / "grid_parts" / "teacher" / fs).mkdir()
+        (rd / "grid_parts" / "teacher" / fs / "features.npz").write_text("x")
+    out = run()
+    assert out.returncode == 0, out.stdout + out.stderr
+    j = _dry_jobs(out)
+    assert "seed_fold_r1" not in j and "seedxt_r1" not in j
+    assert after("seedm_r1").group(1) == "PENDING_seedxs_r1"
+    # a student part or a merged grid describes an earlier student
+    for stale in (rd / "grid_parts" / ST, rd / "grid" / "features.npz",
+                  rd / "grid_val" / "features.npz"):
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("x") if stale.suffix else stale.mkdir()
+        out = run()
+        assert out.returncode != 0 and "earlier student" in out.stdout, stale
+        shutil.rmtree(stale) if stale.is_dir() else stale.unlink()
+    assert run().returncode == 0
 
 
 def test_the_report_chain_fits_the_rank_probes_on_val(tmp_path):

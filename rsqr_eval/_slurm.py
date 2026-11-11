@@ -20,8 +20,9 @@ VENV = os.environ.get("VENV", f"{REPO}/.venv")
 # `gpu`: None (CPU only), "any" (any bf16-capable card), or "large" (>= 48 GB: the folded
 # Pillar-0 W4A4 training step peaks at 40.1 GiB, smoke job 9876). No stage is pinned to a
 # card type (METHOD A9, 2026-11-09): low-bit features differ slightly across GPU
-# architectures, so everything compared within a replicate is extracted in ONE job (the
-# chains do), and merge_features refuses grids from different GPUs. Memory is host RAM: a 3-D
+# architectures, so everything compared within a replicate is extracted on ONE GPU type
+# (since 2026-11-11 possibly in two jobs), and merge_features and the val/test check refuse
+# feature files from different GPU types. Memory is host RAM: a 3-D
 # backbone's dataloader workers each hold a full Pillar-0 volume (2.49 GB), so 6 workers
 # with prefetch need 128G. Times are Hendrix-measured; the four completed Pillar-0 trains
 # took 40:05-40:15, hence 48 h.
@@ -48,6 +49,9 @@ STAGES: Dict[str, Dict[str, str]] = {
     "seeds_report":     {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
     "seeds_report_cls": {"mem": "8G", "cpus-per-task": "2", "time": "01:00:00"},
     "ft_seeds_report":  {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
+    # Joins a replicate's two extract directories and recomputes agreement.csv (METHOD A9,
+    # D8): ~15 cells (teacher 6, student 6, floor 3) of [5082, D] float32 in memory, one SVD per cell, single-threaded.
+    "merge_features": {"mem": "32G", "cpus-per-task": "4", "time": "02:00:00"},
     "decomp":      {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
     "plot_ft":     {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
     "plot_ft_seeds": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},

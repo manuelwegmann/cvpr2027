@@ -4,9 +4,9 @@
 #   bash examples/pillar0_seeds_report.sh            # print the jobs, submit nothing
 #   bash examples/pillar0_seeds_report.sh --submit   # queue them
 #
-# Per replicate with grid/features.npz and grid_val/features.npz (pillar0_seeds_extract.sh
-# writes both in one job, and its analyze job writes the probe tables), ONE CPU job running
-# in sequence:
+# Per replicate with grid/features.npz and grid_val/features.npz (pillar0_seeds.sh and
+# pillar0_seeds_extract.sh write both, merged from the teacher and student extract jobs,
+# and their analyze job writes the probe tables), ONE CPU job running in sequence:
 #
 #   spectrum          rho_k in the teacher-FP PC basis           report/spectrum/
 #   probe_rank_grid   probes on the top-k teacher-FP PCs, every   report/probe_rank_grid/

@@ -26,12 +26,23 @@
 # which also writes runs/pillar0_seeds/conditions.json, the admitted condition list every
 # analysis stage reads (METHOD A5; universe = the Merlin scan index under RSQR_DATA).
 #
-# ── per replicate, one afterok pair ─────────────────────────────────────────
+# ── per replicate, the whole chain in one --submit ──────────────────────────
 #
-#   fold   T* with BatchNorm recalibrated on THIS replicate's calib scans   ~25 min
-#   train  s_rand_lr3e-5 distilled from that T*: teacher cache over 14,663 + 1,000 scans,
-#          36,540 steps at ~1.36 s, 10 validation rounds of 2 x 1,000 scans; ~20-25 h
-#          estimated on a Gefion H100 at 16+ workers (smoke 538571, loader bench 538572)
+#   fold     T* with BatchNorm recalibrated on THIS replicate's calib scans   ~25 min
+#   train    s_rand_lr3e-5 distilled from that T*: teacher cache over 14,663 + 1,000 scans,
+#            36,540 steps at ~1.36 s, 10 validation rounds of 2 x 1,000 scans; ~20-25 h
+#            estimated on a Gefion H100 at 16+ workers (smoke 538571, loader bench 538572)
+#                                                                         afterok fold
+#   seedxt   teacher + 3 floor nets, test and val features   ~40-47 h      afterok fold,
+#                                                                         beside train
+#   seedxs   the student, test and val features              ~31-36 h      afterok train
+#   seedm    merge per feature set + agreement (CPU)                       afterok both
+#   seeda    analyze: fit on val, scored on test (CPU)                     afterok merge
+#
+# The extraction is split in two jobs on one GPU type (METHOD A9, 2026-11-11) so that only
+# the student's share follows training; the jobs, their bodies and the wall-time
+# arithmetic are in examples/lib/pillar0_extract.sh, shared with
+# examples/pillar0_seeds_extract.sh (which queues the same jobs for students that exist).
 #
 # Everything a replicate needs later sits in its own directory, and every later stage
 # refuses inputs from a different one (split_id stamps; see rsqr_eval/splits.py):
@@ -43,12 +54,18 @@
 #       T_star.pt, T_star.json
 #       teacher_cache.pt(.key)
 #       s_rand_lr3e-5/      checkpoint_best.pt, results.json, training_split.json
+#       grid_parts/teacher/{grid,grid_val}        teacher + floor nets, one extract job
+#       grid_parts/s_rand_lr3e-5/{grid,grid_val}  the student, one extract job
+#       grid/, grid_val/    the merged test and val grids every analysis reads
 #
 # Downstream stages take r<i>/ptq_split.json as --split. Handing them the base split.json
 # also works, but only with the matching --split-seed; the derived file cannot be wrong.
 #
-# RESUMABLE: a replicate whose T_star.pt exists skips its fold job; one whose student
-# directory already holds results.json is refused rather than overwritten.
+# RESUMABLE: a replicate whose T_star.pt exists skips its fold job (its teacher extract
+# then starts at once), and a complete teacher part (test and val features) gets no job.
+# Refused rather than overwritten: a student directory that already holds results.json; a
+# student part or a merged grid/grid_val (they describe an earlier student); a teacher part
+# when T* is about to be re-folded (it describes an earlier T*).
 #
 # Raw sbatch --wrap, not --submit: the login-node import stalls on NFS.
 set -euo pipefail
@@ -80,6 +97,8 @@ TRAIN_MEM=${TRAIN_MEM:-$(( WORKERS * 8 + 64 > 128 ? WORKERS * 8 + 64 : 128 ))G}
 #             subset; train.py --max-samples; recorded in training_split.json)
 # On Gefion: RSQR_CLUSTER=gefion, and TRAIN_TIME to fit the budget (the profile's 48 h is
 # Hendrix's; defq has no limit but defaults to 8 h, so a time is always passed).
+# The extraction knobs (CONFIGS, FLOOR, ANALYZE, EXTRACT_TEACHER_TIME, EXTRACT_STUDENT_TIME)
+# are documented in examples/lib/pillar0_extract.sh.
 MAX_STEPS=${MAX_STEPS:-36540}
 VAL_EVERY=${VAL_EVERY:-3654}
 N_TRAIN=${N_TRAIN:-}
@@ -87,7 +106,9 @@ DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 
 # ITK (SimpleITK, in the official Pillar-0 preprocessing) sizes its pool from the node, not the cpuset
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $R && $THREADS"
+# `export`, not a `VAR=x cmd` prefix: the extract bodies chain two extractions with &&,
+# and a prefix would pin threads for the first one only.
+ACT=". $R/.venv/bin/activate && cd $R && export $THREADS &&"
 ALLOC="PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True"
 LOGS=$R/logs/paper
 mkdir -p "$LOGS"
@@ -122,6 +143,9 @@ submit() {
   fi
 }
 
+# The extraction jobs (two parts, merge, analyze), shared with pillar0_seeds_extract.sh.
+. "$R/examples/lib/pillar0_extract.sh"
+
 for r in $REPLICATES; do
   RD=$D/r$r
   [ -f "$RD/split.json" ] || { echo "missing $RD/split.json"; exit 1; }
@@ -134,6 +158,17 @@ for r in $REPLICATES; do
     echo "refusing: $RD/$STUDENT already holds results.json. Move it aside to rerun r$r."
     exit 1
   fi
+  for f in "$RD/grid_parts/$STUDENT" "$RD/grid/features.npz" "$RD/grid_val/features.npz"; do
+    if [ -e "$f" ]; then
+      echo "refusing: $f exists and describes an earlier student. Move it aside to rerun r$r."
+      exit 1
+    fi
+  done
+  if [ ! -f "$RD/T_star.pt" ] && [ -e "$RD/grid_parts/teacher" ]; then
+    echo "refusing: $RD/grid_parts/teacher exists but T_star.pt does not: it describes an"
+    echo "earlier T*, and the fold would make a new one. Move it aside to rerun r$r."
+    exit 1
+  fi
 
   J_FOLD=""
   if [ -f "$RD/T_star.pt" ]; then
@@ -144,13 +179,16 @@ for r in $REPLICATES; do
 --split-seed $SEED --n-calib 256 --n-dev 256 --out $RD")
   fi
 
-  submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
+  J_TRAIN=$(submit "seed_train_r$r" "$J_FOLD" "$TRAIN_RES" \
     "$ALLOC python -u -m rsqr_eval.train --model pillar0 --ckpt $RD/T_star.pt \
 --split $RD/ptq_split.json --seed $SEED \
 --w-bits 4 8 --a-bits 4 8 --max-steps $MAX_STEPS --val-every $VAL_EVERY --lr 3e-5 --batch-size 1 \
 --val-window 3 --patience 3 \
 --workers $WORKERS ${N_TRAIN:+--max-samples $N_TRAIN} \
---teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT" >/dev/null
+--teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT")
+
+  # Teacher part afterok the fold (at once if T* exists), student part afterok training.
+  queue_extraction "$r" "$RD" "$J_FOLD" "$J_TRAIN"
 done
 
 if [ "$DRY" = 1 ]; then

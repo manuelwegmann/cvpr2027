@@ -302,10 +302,14 @@ def test_policy_search_clips_away_rare_outliers():
     loader = _outlier_loader(16)
     calib = calibrate(m, loader, n_batches=16)
 
-    best, grid = select_policy(m, loader, calib, w_bits=8, a_bits=4)
+    # Min-max left the default grid on 2026-11-11 (METHOD D2); it is offered here explicitly,
+    # beside the default activation clips, because the point is that the search prefers a
+    # clip to plain min-max when there is an outlier.
+    best, grid = select_policy(m, loader, calib, w_bits=8, a_bits=4,
+                               a_policies=(("minmax", 0.0),) + DEFAULT_A_POLICIES)
     # The best cosine per activation policy. Keyed on a_policy alone, a plain dict kept
-    # whichever of the 30 rows came last, and compared near-ties (a 99.999 clip that
-    # leaves this outlier alone against minmax) instead of the policies' best.
+    # whichever row came last, and compared near-ties (a loose clip that leaves this
+    # outlier alone against minmax) instead of the policies' best.
     by_policy = {}
     for r in grid:
         by_policy[r["a_policy"]] = max(by_policy.get(r["a_policy"], -1.0), r["cosine"])
@@ -640,3 +644,20 @@ def test_weight_scales_are_per_output_channel(w_policy):
     a = 2.0 ** torch.arange(-8, 8, dtype=torch.float32)[:, None]
     spec = QuantSpec(w_bits=4, a_bits=None, w_policy=w_policy)
     assert torch.equal(quantize_weight(a * w, spec), a * quantize_weight(w, spec))
+
+
+def test_the_policy_search_offers_exactly_the_method_d2_candidates():
+    """METHOD D2 (2026-11-11): 10 candidates per quantized cell -- weight clips minmax and
+    mse x activation clips mse, p99.99, p99, p95, p90. Any other list is a different PTQ
+    baseline from the registered one."""
+    from rsqr.ptq import candidate_specs
+    assert DEFAULT_W_POLICIES == ("minmax", "mse")
+    assert DEFAULT_A_POLICIES == (("mse", 0.0), ("percentile", 99.99), ("percentile", 99.0),
+                                  ("percentile", 95.0), ("percentile", 90.0))
+    got = {(s.w_policy, s.a_policy, s.a_percentile if s.a_policy == "percentile" else None)
+           for s in candidate_specs(4, 4)}
+    want = {(w, a, p if a == "percentile" else None)
+            for w in ("minmax", "mse")
+            for a, p in (("mse", 0), ("percentile", 99.99), ("percentile", 99.0),
+                         ("percentile", 95.0), ("percentile", 90.0))}
+    assert got == want and len(candidate_specs(4, 4)) == 10

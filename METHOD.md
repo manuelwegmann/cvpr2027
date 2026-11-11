@@ -66,7 +66,7 @@ choice (2026-10-20).
 | A6 | Labels: silver-standard, `-1` masked | `AGREED` | keep |
 | A7 | Pillar-0 preprocessing: reconstructed (archive) vs official (rave) | `AGREED` 2026-11-05: **official** (rave), from now on | built 2026-11-05 (unit F): `pillar0.py` runs the official pipeline; reconstruction removed |
 | A8 | STL-10 preprocessing and teachers | `AGREED` keep 2026-10-21 | keep |
-| A9 | GPU type: **any suitable card**; the models compared within a replicate are extracted in one job | `AGREED` 2026-11-09 (the user) | fix (Slurm profile, merge guard) |
+| A9 | GPU type: **any suitable card**; the models compared within a replicate are extracted on **one GPU type, enforced** (from 2026-11-11 they may come from more than one job: teacher and floor nets after the fold, the student after training) | `AGREED` 2026-11-09 (the user); **"one job" relaxed to "one GPU type, enforced" 2026-11-11** | fix (chain, merge, checks) |
 | A10 | lr 3e-5 carried over from the pilot, not re-tuned | `AGREED` | — |
 
 - **A1.** The STL-10 backbones are where the method has headroom (the archive's W4A4 DiD
@@ -269,6 +269,25 @@ choice (2026-10-20).
     GPU types. Across replicates the card may differ. That adds a tiny, real source of
     variation to the replicate spread, which the across-replicate interval already
     covers. Each artifact records its GPU (provenance).
+  - **Decided 2026-11-11 (the user): "one job" becomes "one GPU type, enforced".** Reason:
+    wall time. Extraction is the long pole (~3-3.5 days per replicate on one H100, from the
+    add-on's measured ~1.1 s per fp32 Pillar-0 forward, job 538837), and the teacher's and
+    floor nets' share of it needs only T\*, which exists ~25 min after the fold. So a
+    replicate's grid is extracted in two jobs: teacher + floor nets (calibration, policy
+    search, test and val features) as soon as T\* exists, running beside student training,
+    and the student after training, under the same `ptq_split.json`. The two are merged
+    (`merge_features`, test and val separately), and the agreement statistics (D8), which
+    compare every cell with the teacher's FP features, are recomputed on the merged grid.
+    The reason for the old rule is met by a check instead of by construction: every
+    feature file records its GPU (`extract_provenance.json`), and `merge_features` and
+    `analyze`/`probe_rank_grid` (val vs test) refuse files from different GPU types. On
+    Gefion every card is an H100 80 GB HBM3. Nothing that is measured changes: each model's
+    calibration, policy search and features are computed exactly as before, per model
+    (checked: per-model independence of E1/E2/E3 read in the code; one job vs two jobs +
+    merge bitwise identical on CPU). On a GPU the guarantee is "identical up to GPU kernel
+    nondeterminism": cuDNN may pick a different convolution algorithm depending on free
+    memory, i.e. on how many models share the card, a difference within run-to-run
+    tolerance. The merge also refuses parts whose non-floor models carry different configs.
   - Training and BatchNorm recalibration are not bitwise reproducible anyway (the bit
     draw is unseeded, C8), so their card does not matter beyond memory and bf16.
 
@@ -640,7 +659,7 @@ choice (2026-10-20).
 | ID | Decision | Status | Code |
 |---|---|---|---|
 | D1 | PTQ scheme: `ptq_best` only | `AGREED` 2026-10-21 | fix (remove the others) |
-| D2 | Policy search scored on **raw (uncentred)** cosine to own FP, as in the archive | `AGREED` 2026-10-21 | keep |
+| D2 | Policy search scored on **raw (uncentred)** cosine to own FP, as in the archive; **10 candidates**: 2 weight clips (minmax, mse) × 5 activation clips (mse, p99.99, p99, p95, p90) | `AGREED` 2026-10-21; candidate list cut from 30 to 10 `AGREED` 2026-11-11 (the user) | fix |
 | D3 | Cell grid: fp, w8a8, w6a6, w4a4, **w3a4, w3a3** | `AGREED` 2026-10-21 | fix |
 | D3b | Secondary endpoint cell: **w3a4** | `AGREED` 2026-10-21 | — |
 | D4 | Probe: standardise + balanced logistic regression. **Pillar-0: C chosen by 5-fold × 5-repeat CV on official val, the probe refit on all of val, scored once on official test**; swept C dropped | `AGREED` keep 2026-10-21; **val-fit / test-scored and its details `AGREED` 2026-11-11** | fix (probe unit) |
@@ -657,9 +676,25 @@ choice (2026-10-20).
   Only `ptq_best` was used for results. Dropping the other two also removes the per-tensor
   weight option, the legacy quantizer and `rsqr.ptq`'s per-batch `a_policy="dynamic"` (G).
 - **D2. Policy search.**
-  - *What it does:* for each model and each cell it tries 30 candidate quantizers: 2
-    weight clips (minmax, mse) × 15 activation clips (minmax, mse, p99.999, p99.99, p99.9,
-    p99.5, p99, p98, p95, p90, p85, p80, p70, p60, p50) (`rsqr/ptq.py:1107-1209`).
+  - **Decided 2026-11-11 (the user): 10 candidates.** Weight clips: both kept (minmax,
+    mse). Activation clips kept: **mse, p99.99, p99, p95, p90**; cut: minmax, p99.999,
+    p99.9, p99.5, p98, p85, p80, p70, p60, p50. Reason: wall time; the search is 5 cells ×
+    (candidates + 1 FP reference) × 256 dev scans per quantized model, 39,680 forwards at
+    30 candidates (~12-14 h on an H100), 14,080 at 10 (~4.5 h). Applies to every backbone
+    (one search space in `rsqr/ptq.py`); STL-10's amendment may revisit it.
+    Consequences, stated:
+    - The ladder is coarser at the headline cells: between p99.99 and p99 (0.005% and
+      0.5% per tail) there is no rung. p99.9 was the w4a4 winner in the CT-CLIP era.
+      mse, which picks α per tensor, is the only candidate between them.
+    - The loosest percentile is p99.99. Min-max is no longer a candidate, but mse can
+      reach it (α = 1 is min-max).
+    - p90 is the tightest rung; at w3a3 (descriptive) the optimum may be tighter. The
+      search prints an edge-of-grid warning when the winner sits on either end of the
+      percentile ladder (`select_policy`), and the selected policies are recorded per cell.
+  - *What it did until 2026-11-11:* for each model and each cell it tried 30 candidate
+    quantizers: 2 weight clips (minmax, mse) × 15 activation clips (minmax, mse, p99.999,
+    p99.99, p99.9, p99.5, p99, p98, p95, p90, p85, p80, p70, p60, p50)
+    (`rsqr/ptq.py:1107-1209`).
   - Each candidate quantizes the model, runs the dev scans, and is scored by how close its
     features are to *the same model's* FP features. The closest wins.
   - It uses no labels and no holdout scans; teacher and student each get their own search.
@@ -1183,3 +1218,5 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-11 | D4 | Pillar-0 probes: C by CV on official val, refit on all of val, scored once on official test (replaces 5×5 CV inside the holdout). Inner-CV details, swept C, PCA probes and the ρ@10 basis set: probe unit. |
 | 2026-11-11 | A4, C2b, C5 | Pillar-0 budget 36,540 optimizer steps (= the Hendrix pilot's 20 × 1,827, batch 1); cosine to 0 stepped per optimizer step over them; validation every 3,654 steps (10 rounds) on the 1,000 early-stopping scans; window 3 rounds, patience 3 rounds (earliest stop round 6). The user. |
 | 2026-11-11 | D4, D7, D6 | Pillar-0 probe details (the user): C by stratified 5-fold × 5-repeat CV on val (mean AUROC, no 1-SE), refit on all of val, scored once on test; swept C dropped, the val-fit / test-scored probe is the only estimator (headline, absolute AUROC, signal retained, PCA probes); PCA-truncated probes the same per k; teacher-FP PCA basis computed on test (ρ@10 unchanged). |
+| 2026-11-11 | A9 | "One job per replicate's grid" relaxed to "one GPU type, enforced" (the user): teacher + floor nets extracted after the fold, beside training; the student after training; merged per feature set with agreement recomputed; `merge_features` and the val/test check refuse mixed GPU types. For wall time; no measured quantity changes. |
+| 2026-11-11 | D2 | PTQ policy search cut from 30 to 10 candidates (the user): weight clips minmax, mse; activation clips mse, p99.99, p99, p95, p90 (cut: minmax, p99.999, p99.9, p99.5, p98, p85-p50). Wall time: the search per quantized model ~4.5 h instead of ~13 h. |

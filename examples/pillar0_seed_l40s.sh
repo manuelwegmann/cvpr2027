@@ -32,7 +32,10 @@
 # Afterwards (afterok): the replicate's extract (profile `extract` resources, any card,
 # teacher + student + 3 floor nets in one job, METHOD A9/D6; test into grid/, then val into
 # grid_val/ with grid's calibration and policies) and analyze (fit on val, scored on test,
-# METHOD D4), with the same bodies as examples/pillar0_seeds_extract.sh.
+# METHOD D4). This Hendrix copy keeps the single extract job the Gefion chains used before
+# 2026-11-11 (they now split it into a teacher part and a student part, merged:
+# examples/lib/pillar0_extract.sh): Hendrix's cards are mixed, and one job is one card by
+# construction. Its outputs are the same files either way.
 #
 # ── knobs ───────────────────────────────────────────────────────────────────
 #   REP=1             the replicate

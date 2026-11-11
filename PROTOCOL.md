@@ -181,9 +181,9 @@ computed in floating point. It measures accuracy, not speed, and no speed is cla
 ## 7. Evaluation of frozen features
 
 - **Cells [D3]:** fp, w8a8, w6a6, w4a4, w3a4, w3a3.
-- **PTQ baseline [D1, D2]:** `ptq_best` only. Per model and cell, 30 candidates (2 weight
-  clips × 15 activation clips) are scored on the dev scans by raw cosine to that model's own
-  FP features. The best is kept. No labels and no holdout scans are used. Teacher and
+- **PTQ baseline [D1, D2]:** `ptq_best` only. Per model and cell, 10 candidates (2 weight
+  clips: minmax, mse × 5 activation clips: mse, p99.99, p99, p95, p90) are scored on the
+  dev scans by raw cosine to that model's own FP features. The best is kept. No labels and no holdout scans are used. Teacher and
   student each get their own search.
 - **Extraction precision [B8]:** fp32 for every reported number. cuDNN TF32 convolutions
   stay at PyTorch's default (on).
@@ -269,9 +269,12 @@ budget, number of replicates and decomposition tracking), committed before its f
 - Hardware [A9]: the Gefion cluster (DCAI), where every card is an NVIDIA H100 80 GB
   (HBM3). The W4A4 training step needs about 40 GiB. Low-bit features differ slightly
   between GPU architectures, so all models of one replicate's grid (teacher, student,
-  floor nets) are extracted in one job, on one card, and `merge_features` refuses grids
-  from different GPU types. On Gefion all replicates run on the same card type. Each
-  artifact records its card.
+  floor nets) are extracted on one GPU type: teacher and floor nets in one job right after
+  the fold (beside student training), the student in a second job after training, under
+  the same split, then merged; the result equals one job's up to GPU kernel
+  nondeterminism. `merge_features` and the analysis refuse feature files from
+  different GPU types. On Gefion every card is the same type. Each artifact records its
+  card.
 
 ## 12. What changed from v1
 
@@ -358,3 +361,5 @@ reported as such in the paper.
 | 2026-11-11 | Merlin's official split (METHOD A2/A3, the user and the supervisor): test = official test, val = official val (probes fit there; 1,000 for early stopping), calib/dev from official train; admission on val and test (21 counted); probe fit on val and scored on test (D4); per-step cosine over the pilot's step count (A4/C2b; exact values `[DECIDE]`); §2, §4, §5.2, §7, §8, §12, §13 updated (limitation 11 rewritten, 14 added). |
 | 2026-11-11 | Budget and early stopping filled in (METHOD A4/C2b/C5, the user): 36,540 optimizer steps, per-step cosine, validation every 3,654 steps, window 3 / patience 3 rounds (§5.2, §12). |
 | 2026-11-11 | Probe details filled in (METHOD D4/D7, the user): C by 5-fold × 5-repeat CV on val, refit on val, scored on test; swept C dropped; PCA-truncated probes the same; teacher-FP basis on test (§7, §8.3, §8.5, §12). |
+| 2026-11-11 | §11: a replicate's grid is extracted in two jobs (teacher + floor nets after the fold, student after training) on one GPU type, enforced, instead of one job (METHOD A9, the user; wall time). |
+| 2026-11-11 | §7: PTQ policy search 10 candidates instead of 30 (METHOD D2, the user). |

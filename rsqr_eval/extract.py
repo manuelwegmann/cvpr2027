@@ -21,6 +21,14 @@ at 1.05 s/scan, i.e. the job is entirely dataloader-bound and GPU work hides ins
 data wait. One pass per config would cost roughly the config count in wall time for
 identical results.
 
+Nothing a model gets here depends on which other models share the job: its calibration
+(own hooks and SDPA patch per model), its policy search (own loader pass and weight-range
+cache) and its features (the shared weight-range cache is keyed by layer object) are
+computed per model. The one exception is agreement.csv's teacher-FP columns, which need the
+teacher's FP cell in the same payload. So a replicate's grid may be extracted in two jobs on
+one GPU type, teacher + floor nets and then the student (METHOD A9, 2026-11-11), and joined
+by `merge_features`, which recomputes agreement.csv on the merged grid.
+
 Test scans come from split.json by NAME, never by re-deriving a permutation — the dataset
 drops scans without a labels row, so an index-based selection would shift silently if the
 discovered count ever changed.
@@ -631,10 +639,20 @@ def main():
     with open(os.path.join(args.out, "extract_provenance.json"), "w") as fh:
         json.dump(provenance(config=vars(args)), fh, indent=2)
 
+    write_agreement(payload, cells, floors, args.out)
+
+
+def write_agreement(payload, cells, floors, out_dir, tag="extract"):
+    """Write `out_dir/agreement.csv` (METHOD D8) for `cells` of `payload`, and print it.
+
+    Shared with `merge_features`, which recomputes the table on a grid merged from separate
+    extract jobs (METHOD A9, 2026-11-11): a job without the teacher cannot fill the
+    teacher-FP columns, so the table has to be rebuilt once every cell is in one payload.
+    """
     df = agreement_table(payload, cells)
-    agree_csv = os.path.join(args.out, "agreement.csv")
+    agree_csv = os.path.join(out_dir, "agreement.csv")
     df.to_csv(agree_csv, index=False)
-    print(f"[extract] wrote {agree_csv}\n")
+    print(f"[{tag}] wrote {agree_csv}\n")
 
     show = ["model", "config", "scheme", "spread", "cos_centred_own_fp",
             "cka_teacher_fp", "var_kept_teacher_fp", "effective_rank"]
@@ -644,9 +662,10 @@ def main():
     collapsed = df[((df.get("var_kept_teacher_fp", 1) < 0.25) | (df.effective_rank < 2.0))
                    & ~df.model.isin(floors)]
     if len(collapsed):
-        print(f"\n[extract] WARNING: {len(collapsed)} cells look collapsed (variance kept "
+        print(f"\n[{tag}] WARNING: {len(collapsed)} cells look collapsed (variance kept "
               f"< 0.25 or effective rank < 2) — expect chance-level probes:")
         print(collapsed[["model", "config", "scheme"]].to_string(index=False))
+    return df
 
 
 if __name__ == "__main__":
