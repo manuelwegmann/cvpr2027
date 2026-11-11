@@ -78,16 +78,23 @@ STUDENT=s_rand_lr3e-5
 # 48 GB or more: the folded W4A4 training step peaks at 40.1 GiB (smoke 9875/9876), the
 # profile's "large" GPU kind (A40, L40S or H100 on Hendrix). Overrides, any cluster:
 #   TRAIN_GRES / FOLD_GRES   e.g. gpu:h100:1     TRAIN_TIME   e.g. 60:00:00
-# Dataloader workers (throughput only): the official preprocessing costs ~15 s of CPU per
-# scan, so 4 workers cap training at ~3.7 s/scan whatever the GPU. Each worker needs a CPU
-# and ~6-8 GB RAM (one 2.49 GB volume being built plus two queued); the train job asks for
-# WORKERS + 2 CPUs and max(128, 8 * WORKERS + 64) GB.
-#   WORKERS      default 12 (fits the A40 and H100 nodes; an L40S node has only 8 CPUs and
-#                ~57 GB per GPU, so use WORKERS=6 there)
+# Dataloader workers and their host RAM (throughput and memory only; no result depends on
+# them): the official preprocessing costs ~15 s of CPU per scan, and each prepared volume is
+# 2.49 GB. Job 408 (Hendrix, 12 workers, PyTorch's prefetch 2 and pinned copies, 160 GB) was
+# killed by the host-RAM limit. The Gefion loader bench (job 538572: prefetch 1, no pinning)
+# was GPU-bound from ~16 workers. So by default: 16 workers, one queued volume each, no
+# pinned copy -- ~16 x 2 x 2.49 GB ~ 80 GB in use; the train job asks for WORKERS + 2 CPUs
+# and max(128, 8 * WORKERS + 64) GB (192 GB at 16).
+#   WORKERS      default 16 (use 6 on an L40S node: 8 CPUs and ~57 GB per GPU)
+#   PREFETCH     default 1 (volumes queued per worker; PyTorch's default is 2)
+#   PIN          default 0 (1 = pinned host copies, PyTorch's default; doubles queued RAM)
 #   TRAIN_MEM    e.g. 200G to override the memory rule
 # (r1's fold, job 8454, drew a node whose CUDA driver failed and died on the wall clock;
 # fold_bn now refuses to run without a GPU.)
-WORKERS=${WORKERS:-12}
+WORKERS=${WORKERS:-16}
+PREFETCH=${PREFETCH:-1}
+PIN=${PIN:-0}
+PIN_FLAG=""; [ "$PIN" = 0 ] && PIN_FLAG="--no-pin-memory"
 TRAIN_MEM=${TRAIN_MEM:-$(( WORKERS * 8 + 64 > 128 ? WORKERS * 8 + 64 : 128 ))G}
 # The training budget (METHOD A4, C2b, C5; agreed 2026-11-11). Set from METHOD, never ad hoc:
 #   MAX_STEPS default 36540 (the Hendrix pilot's optimizer steps)
@@ -184,7 +191,7 @@ for r in $REPLICATES; do
 --split $RD/ptq_split.json --seed $SEED \
 --w-bits 4 8 --a-bits 4 8 --max-steps $MAX_STEPS --val-every $VAL_EVERY --lr 3e-5 --batch-size 1 \
 --val-window 3 --patience 3 \
---workers $WORKERS ${N_TRAIN:+--max-samples $N_TRAIN} \
+--workers $WORKERS --prefetch-factor $PREFETCH $PIN_FLAG ${N_TRAIN:+--max-samples $N_TRAIN} \
 --teacher-cache $RD/teacher_cache.pt --out $RD/$STUDENT")
 
   # Teacher part afterok the fold (at once if T* exists), student part afterok training.

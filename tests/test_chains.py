@@ -353,6 +353,12 @@ def test_the_pillar0_chain_on_gefion_passes_the_budget_knobs(tmp_path):
     assert "--max-steps\\ 36540\\ " in t and "--val-every\\ 3654\\ " in t
     assert "--val-window\\ 3\\ " in t and "--patience\\ 3\\ " in t
     assert "--epochs" not in t and "--max-samples" not in t
+    # Loader host RAM (job 408 was killed by it): 16 workers, one queued volume each, no
+    # pinned copies, and the CPUs and memory sized from the worker count.
+    assert "--workers\\ 16\\ --prefetch-factor\\ 1\\ --no-pin-memory" in t
+    assert "--cpus-per-task=18" in t and "--mem=192G" in t
+    t = jobs(PIN="1", PREFETCH="2", WORKERS="8")["seed_train_r1"]
+    assert "--workers\\ 8\\ --prefetch-factor\\ 2\\ " in t and "--no-pin-memory" not in t
 
 
 def _fake_job_env(tmp_path):
