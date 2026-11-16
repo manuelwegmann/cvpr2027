@@ -13,11 +13,21 @@ against a teacher whose output had cosine 0.281 to the one it was distilled from
 collapses the states into weights: afterwards there is exactly one teacher, its statistics
 cannot drift between training and evaluation, and nothing downstream has a BatchNorm knob.
 
-Statistics are accumulated as per-channel sum / sum-of-squares / count over the whole
-calibration set rather than by running the layers in train mode. At batch size 1 PyTorch's
-`running_var` is an average of per-batch variances, so the between-sample variance of the
-channel means never enters it and the estimate is systematically too small; raw moments
-give the true population variance and are batch-size independent.
+Statistics are per-channel population moments over the whole calibration set rather than
+the layers run in train mode. At batch size 1 PyTorch's `running_var` is an average of
+per-batch variances, so the between-sample variance of the channel means never enters it
+and the estimate is systematically too small; pooled moments give the true population
+variance and are batch-size independent.
+
+**Recalibration is sequential (METHOD C6, 2026-11-13).** A BatchNorm's input depends on
+every BatchNorm before it, so the layers are estimated one at a time in execution order,
+each with the new statistics of all earlier layers installed (`rsqr.ptq.collect_bn_stats`).
+Until 2026-11-13 all layers were measured in one pass with the published statistics
+upstream and then swapped in together, so every layer after the first was calibrated on
+inputs it never sees once folded. Every recalibrated T* before that date (Pillar-0 r1, job
+539059; the archive's jobs 2511 and earlier) and the Merlin measurements quoted below were
+made that way. Cost: one pass over the calib scans per BatchNorm (8 for Pillar-0), each
+stopped at the layer being measured, so loading the scans dominates.
 
 **Recalibration is not always safe, and `--bn-stats published` exists because of it.**
 BatchNorm running statistics are part of the learned function, not an estimate to be

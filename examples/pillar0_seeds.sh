@@ -28,7 +28,7 @@
 #
 # ── per replicate, the whole chain in one --submit ──────────────────────────
 #
-#   fold     T* with BatchNorm recalibrated on THIS replicate's calib scans   ~25 min
+#   fold     T* with BatchNorm recalibrated on THIS replicate's calib scans   ~3 h 
 #   train    s_rand_lr3e-5 distilled from that T*: teacher cache over 14,663 + 1,000 scans,
 #            36,540 steps at ~1.36 s, 10 validation rounds of 2 x 1,000 scans; ~20-25 h
 #            estimated on a Gefion H100 at 16+ workers (smoke 538571, loader bench 538572)

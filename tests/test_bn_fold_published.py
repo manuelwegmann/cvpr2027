@@ -73,6 +73,7 @@ def test_population_and_per_batch_variance_agree():
     m, x = _model(), _data(n=32)
     batches = [x[i:i + 4] for i in range(0, len(x), 4)]
     pop = collect_bn_stats(m, [(b,) for b in batches])
+    _install(m, pop)              # the inputs the sequential statistics were measured on
 
     acts = {}
     hs = [bn.register_forward_pre_hook(
@@ -91,26 +92,49 @@ def test_population_and_per_batch_variance_agree():
         assert abs(ratio - 1.0) < 0.05, (name, ratio)
 
 
-def _bn_inputs(m, x):
-    """Each BatchNorm's input on `x` in one forward, i.e. the exact population moments."""
-    acts = {}
-    hs = [bn.register_forward_pre_hook(lambda _m, i, n=n: acts.__setitem__(n, i[0].detach()))
-          for n, bn in (("bn1", m.bn1), ("bn2", m.bn2), ("bn3", m.bn3))]
+def _install(m, stats):
+    for n, (mean, var) in stats.items():
+        bn = dict(m.named_modules())[n]
+        bn.running_mean.copy_(mean)
+        bn.running_var.copy_(var)
+
+
+def _bn_input(m, name, x):
+    """One BatchNorm's input on all of `x` in one full forward."""
+    got = {}
+    bn = dict(m.named_modules())[name]
+    h = bn.register_forward_pre_hook(lambda _m, i: got.__setitem__("x", i[0].detach()))
     with torch.no_grad():
         m(x)
-    for h in hs:
-        h.remove()
-    return {n: (a.mean(dim=(0, 2, 3, 4)), a.var(dim=(0, 2, 3, 4), unbiased=False))
-            for n, a in acts.items()}
+    h.remove()
+    return got["x"]
+
+
+def _moments(a):
+    dims = [0] + list(range(2, a.dim()))
+    return a.double().mean(dim=dims).float(), a.double().var(dim=dims, unbiased=False).float()
+
+
+def _sequential_reference(m, x, order=("bn1", "bn2", "bn3")):
+    """Ground truth for sequential recalibration, computed the slow obvious way on a copy:
+    for each layer in turn, a full forward over all scans with every upstream layer already
+    holding its new statistics, then install this layer's."""
+    import copy
+    m = copy.deepcopy(m)
+    want = {}
+    for n in order:
+        want[n] = _moments(_bn_input(m, n, x))
+        _install(m, {n: want[n]})
+    return want
 
 
 @pytest.mark.parametrize("bs", [1, 4, 16])
 def test_collect_bn_stats_is_the_population_moments_at_any_batch_size(bs):
     """What T* folds. At batch size 1 a per-batch variance average never sees the spread of
-    the channel means across scans; accumulating raw moments does, so every batch size must
-    give the moments of all scans pooled."""
+    the channel means across scans; merging moments does, so every batch size must give the
+    moments of all scans pooled, layer by layer with the new statistics upstream."""
     m, x = _model(), _data(n=16)
-    want = _bn_inputs(m, x)
+    want = _sequential_reference(m, x)
     got = collect_bn_stats(m, [(x[i:i + bs],) for i in range(0, 16, bs)])
     for n in want:
         assert torch.allclose(got[n][0], want[n][0], rtol=1e-4, atol=1e-5), n
@@ -154,6 +178,114 @@ def test_collect_bn_stats_stops_after_n_batches():
     for n in first_two:
         assert torch.equal(capped[n][1], first_two[n][1]), n
         assert not torch.allclose(capped[n][1], every[n][1]), n
+
+
+def test_collect_bn_stats_is_a_fixed_point_once_installed():
+    """The defining property of a correct recalibration: with the returned statistics
+    installed, every BatchNorm's input on the calibration data has exactly those moments.
+    A one-pass collection (all layers measured with the old statistics upstream) fails
+    this for every layer after the first."""
+    m, x = _model(), _data(n=16)
+    stats = collect_bn_stats(m, [(x[i:i + 4],) for i in range(0, 16, 4)])
+    _install(m, stats)
+    for n in ("bn1", "bn2", "bn3"):
+        mean, var = _moments(_bn_input(m, n, x))
+        assert torch.allclose(stats[n][0], mean, rtol=1e-4, atol=1e-5), n
+        assert torch.allclose(stats[n][1], var, rtol=1e-4, atol=1e-5), n
+
+
+def test_one_pass_collection_would_differ_downstream():
+    """Guards the fixture: if upstream statistics did not change downstream inputs, the
+    sequential tests above could not tell the two procedures apart."""
+    m, x = _model(), _data(n=16)
+    seq = _sequential_reference(m, x)
+    one_pass = {n: _moments(_bn_input(m, n, x)) for n in ("bn1", "bn2", "bn3")}
+    assert torch.allclose(seq["bn1"][1], one_pass["bn1"][1], rtol=1e-4)
+    for n in ("bn2", "bn3"):
+        assert not torch.allclose(seq[n][1], one_pass[n][1], rtol=1e-2), n
+
+
+class _Reordered(nn.Module):
+    """Registered b-then-a, called a-then-b; a tail that only the order pass may reach."""
+
+    def __init__(self):
+        super().__init__()
+        self.conv_b, self.bn_b = nn.Conv3d(4, 4, 3, padding=1, bias=False), nn.BatchNorm3d(4)
+        self.conv_a, self.bn_a = nn.Conv3d(1, 4, 3, padding=1, bias=False), nn.BatchNorm3d(4)
+        self.tail = nn.Linear(4, 2)
+        self.tail_calls = 0
+
+    def forward(self, x):
+        x = torch.relu(self.bn_a(self.conv_a(x)))
+        x = torch.relu(self.bn_b(self.conv_b(x)))
+        self.tail_calls += 1
+        return self.tail(x.mean(dim=(2, 3, 4)))
+
+
+def _reordered():
+    torch.manual_seed(0)
+    m = _Reordered().eval()
+    for bn in (m.bn_a, m.bn_b):
+        bn.running_mean.normal_(0.0, 0.3)
+        bn.running_var.uniform_(0.3, 2.0)
+    return m
+
+
+def test_collect_bn_stats_follows_execution_order_and_stops_early():
+    from rsqr.ptq import bn_call_order
+    m, x = _reordered(), _data(n=8)
+    assert list(dict(m.named_modules()).keys()).index("bn_b") < \
+        list(dict(m.named_modules()).keys()).index("bn_a")
+    assert bn_call_order(m, x[:1]) == ["bn_a", "bn_b"]
+    want = _sequential_reference(m, x, order=("bn_a", "bn_b"))
+    m.tail_calls = 0
+    got = collect_bn_stats(m, [(x[:4],), (x[4:],)])
+    for n in ("bn_a", "bn_b"):
+        assert torch.allclose(got[n][1], want[n][1], rtol=1e-4, atol=1e-5), n
+    assert m.tail_calls == 1          # the order pass only; every collection pass stopped early
+
+
+def test_collect_bn_stats_is_not_swallowed_by_a_models_except_exception():
+    class Guarded(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.inner = _reordered()
+
+        def forward(self, x):
+            try:
+                return self.inner(x)
+            except Exception:                       # noqa: BLE001  the case under test
+                return torch.zeros(len(x), 2)
+
+    m, x = Guarded().eval(), _data(n=8)
+    got = collect_bn_stats(m, [(x,)])
+    want = _sequential_reference(m.inner, x, order=("bn_a", "bn_b"))
+    assert torch.allclose(got["inner.bn_b"][1], want["bn_b"][1], rtol=1e-4, atol=1e-5)
+    assert m.inner.tail_calls == 1    # the order pass only
+
+
+def test_collect_bn_stats_refuses_a_shared_batchnorm():
+    class Shared(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.conv, self.bn = nn.Conv3d(1, 1, 3, padding=1), nn.BatchNorm3d(1)
+
+        def forward(self, x):
+            return self.bn(self.conv(self.bn(x)))
+
+    with pytest.raises(RuntimeError, match="more than once"):
+        collect_bn_stats(Shared().eval(), [(_data(n=2),)])
+
+
+def test_collect_bn_stats_variance_survives_a_large_mean():
+    """E[x^2] - E[x]^2 in float32 cancels catastrophically when the mean dwarfs the spread
+    (here 1e3 vs 1e-2); the merged float64 estimate must not."""
+    torch.manual_seed(0)
+    m = nn.Sequential(nn.Identity(), nn.BatchNorm3d(2)).eval()
+    x = 1000.0 + 0.01 * torch.randn(8, 2, 6, 8, 8)
+    _, var = collect_bn_stats(m, [(x[i:i + 2],) for i in range(0, 8, 2)])["1"]
+    want = x.double().var(dim=(0, 2, 3, 4), unbiased=False).float()
+    assert torch.allclose(var, want, rtol=1e-2), (var, want)
 
 
 def test_g0_fires_where_g2_passes():

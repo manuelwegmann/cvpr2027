@@ -619,6 +619,18 @@ choice (2026-10-20).
     batch 16 sits exactly at the limit (398 validation images = 25 batches for 25 cells);
     larger calib/dev sets (A3) or batch > 16 would be refused.
 - **C6.** Pillar-0 has 8 BatchNorm layers, all in the patch-embedding stem.
+  - **Decided 2026-11-13 (the user): recalibration is sequential.** A BatchNorm's input
+    depends on the statistics of every BatchNorm before it. So the layers are estimated one
+    at a time, in the order the forward calls them: layer 1 on the calib scans, its new
+    statistics installed, then layer 2 measured with layer 1's new statistics in place, and
+    so on. With all of them installed, every layer's input on the calib scans has exactly the
+    statistics it holds. The old procedure measured all 8 in one pass with the *published*
+    statistics upstream and then swapped them in together, so layers 2-8 were calibrated on
+    inputs they never see after the fold. Every recalibrated T\* before this date (Pillar-0
+    r1, job 539059; the archive's pilot, job 2511) was built the old way; its numbers (G0
+    spread ratio 0.49, centred cosine 0.39, T\* FP AUROC) do not describe the corrected
+    procedure. Same estimator otherwise (population moments over the calib set, now merged
+    in float64). Cost: one pass over the calib scans per layer, each stopped at that layer.
   - **Decided 2026-11-09 (the user): recalibrate-and-fold stays, with the official
     preprocessing (A7).** This is the revisit asked for below. The choice follows the
     archive's official-preprocessing pilot, the only recipe run end to end on official
@@ -1229,3 +1241,4 @@ decided here, dated and logged, before the code it touches is changed.
 | 2026-11-11 | A9 | "One job per replicate's grid" relaxed to "one GPU type, enforced" (the user): teacher + floor nets extracted after the fold, beside training; the student after training; merged per feature set with agreement recomputed; `merge_features` and the val/test check refuse mixed GPU types. For wall time; no measured quantity changes. |
 | 2026-11-11 | D2 | PTQ policy search cut from 30 to 10 candidates (the user): weight clips minmax, mse; activation clips mse, p99.99, p99, p95, p90 (cut: minmax, p99.999, p99.9, p99.5, p98, p85-p50). Wall time: the search per quantized model ~4.5 h instead of ~13 h. |
 | 2026-11-11 | D6 | One random-init floor net per replicate instead of three (the user); more can be added later (a deviation if after results). |
+| 2026-11-13 | C6 | BatchNorm recalibration made sequential (the user): layers estimated one at a time in execution order, each with all upstream layers' new statistics installed. The one-pass collector measured layers 2-8 on inputs produced with the published statistics upstream. Recalibrated T\* from before this date (r1 job 539059, archive job 2511) are void for the recalibrated arm. |

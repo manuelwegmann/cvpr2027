@@ -30,8 +30,10 @@ STAGES: Dict[str, Dict[str, str]] = {
     "train":    {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "48:00:00"},
     "finetune": {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "40:00:00"},
     "extract":  {"gpu": "any", "mem": "96G", "cpus-per-task": "6", "time": "40:00:00"},
-    # One forward per calib scan plus the gates; the node matters more than the card
-    # (fold_bn refuses a CPU fallback).
+    # Sequential recalibration (METHOD C6, 2026-11-13): one pass over the calib scans per
+    # BatchNorm, for the G1 halves and again for the full set, so 2 x 8 x 256 = 4,096 scan
+    # reads for Pillar-0 plus the gates. Loader-bound: job 539059 read ~2.7 s/scan at 4
+    # workers, so expect ~3 h. The node matters more than the card (no CPU fallback).
     "fold_bn":  {"gpu": "any", "mem": "128G", "cpus-per-task": "6", "time": "06:00:00"},
     "mem_probe": {"gpu": "large", "mem": "64G", "cpus-per-task": "2", "time": "01:00:00"},
     # CPU stages. The probe stages parallelise across cells with joblib.

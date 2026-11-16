@@ -1169,75 +1169,138 @@ def bn_modules(model: nn.Module) -> Dict[str, nn.Module]:
             if isinstance(m, nn.modules.batchnorm._BatchNorm)}
 
 
+class _StopForward(BaseException):
+    """Ends a collection forward at the BatchNorm being measured. A BaseException, so a
+    model's own `except Exception` cannot swallow it and run the rest of the network."""
+
+
+def _first_input(batch, device):
+    x = batch[0] if isinstance(batch, (list, tuple)) else batch
+    return x.to(device) if device is not None else x
+
+
+def bn_call_order(model: nn.Module, x) -> List[str]:
+    """The BatchNorms in the order one forward on `x` calls them.
+
+    Sequential recalibration needs execution order, which `named_modules()` (registration
+    order) does not promise. This one forward runs to the end, so that a BatchNorm called
+    more than once (a shared module, which has no single input distribution to estimate)
+    is caught wherever its second call is; one never called cannot be estimated either.
+    Both raise.
+    """
+    bns = bn_modules(model)
+    order: List[str] = []
+    handles = []
+
+    def make(name):
+        def hook(_mod, _inputs):
+            if name in order:
+                raise RuntimeError(f"BatchNorm {name} is called more than once per forward; "
+                                   "sequential recalibration does not support shared BatchNorms")
+            order.append(name)
+        return hook
+
+    for name, mod in bns.items():
+        handles.append(mod.register_forward_pre_hook(make(name)))
+    try:
+        with torch.no_grad():
+            model(x)
+    finally:
+        for h in handles:
+            h.remove()
+    missing = sorted(set(bns) - set(order))
+    if missing:
+        raise RuntimeError(f"BatchNorm(s) never called in a forward: {missing}")
+    return order
+
+
 @torch.no_grad()
 def collect_bn_stats(model: nn.Module, loader, device=None,
                      n_batches: int = -1) -> Dict[str, Tuple]:
-    """Re-estimate BatchNorm running statistics on `loader`, in full precision.
+    """Re-estimate BatchNorm running statistics on `loader`, in full precision, one layer
+    at a time in execution order.
 
     `fold_bn` uses this to recalibrate a model's BatchNorms on the calibration scans before
     folding them into the preceding convolutions (the Pillar-0 teacher T*).
 
-    Statistics are accumulated as per-channel sum / sum-of-squares / count over the whole
-    calibration set, NOT by running the layers in train mode. That matters at batch size 1:
-    PyTorch's running_var is an average of per-batch variances, so with N=1 the
-    between-sample variance of the channel means never enters the estimate and the result is
-    systematically too small. Accumulating raw moments gives the true population variance
-    and is **batch-size independent** — N=1 and N=32 produce the same answer.
+    **Sequential.** A BatchNorm's input depends on the statistics of every BatchNorm before
+    it. Collecting all layers in one pass measures layer k on inputs produced with the OLD
+    statistics upstream; once all new statistics are installed, layer k sees a different
+    input than the one it was calibrated on. So: layer 1 is estimated, installed, then
+    layer 2 is estimated with layer 1's new statistics in place, and so on. Each layer costs
+    one pass over `loader`; the pass stops at the layer being measured, so nothing
+    downstream of it runs. The model's buffers are restored at the end: the caller installs
+    the returned statistics (fold_bn does).
+
+    **Estimator.** Per-channel population moments over the whole calibration set, NOT the
+    layers run in train mode. PyTorch's running_var is an average of per-batch variances,
+    so at batch size 1 the between-sample variance of the channel means never enters it.
+    Per-batch mean and variance are merged exactly (Chan et al.) in float64, so the result
+    is the variance of all pooled values and is batch-size independent.
     """
     bns = bn_modules(model)
     if not bns:
         return {}
 
-    # Force eval for the collection pass and restore afterwards. In train mode a BatchNorm
-    # updates its own running statistics from every forward, so collecting under train()
-    # would silently overwrite the pretrained values we are trying to measure against --
-    # and no later restore could recover them, because the damage happens here rather than
-    # at application time. The caller already sets eval; this makes it not matter.
+    # Eval for every pass: a BatchNorm in train mode would normalise with batch statistics
+    # and overwrite its own running buffers. Modes and buffers are restored at the end.
     was_training = {n: m.training for n, m in bns.items()}
+    saved = {n: (m.running_mean.detach().clone(), m.running_var.detach().clone())
+             for n, m in bns.items()}
     for m in bns.values():
         m.eval()
 
-    acc: Dict[str, list] = {}
-    handles = []
-
-    def make(name):
-        def hook(_mod, inputs):
-            if not inputs:
-                return
-            x = inputs[0].detach().float()
-            dims = [0] + list(range(2, x.dim()))          # keep the channel axis
-            s, ss = x.sum(dims), (x * x).sum(dims)
-            c = x.numel() // x.shape[1]
-            if name not in acc:
-                acc[name] = [s, ss, c]
-            else:
-                acc[name][0] += s
-                acc[name][1] += ss
-                acc[name][2] += c
-        return hook
-
-    for name, mod in bns.items():
-        handles.append(mod.register_forward_pre_hook(make(name)))
-
+    out: Dict[str, Tuple] = {}
     try:
-        for i, batch in enumerate(loader):
-            if n_batches > 0 and i >= n_batches:
-                break
-            x = batch[0] if isinstance(batch, (list, tuple)) else batch
-            if device is not None:
-                x = x.to(device)
-            model(x)
-    finally:
-        for h in handles:
-            h.remove()
-        for n, m in bns.items():
-            m.train(was_training[n])
+        first = next(iter(loader), None)
+        if first is None:
+            raise ValueError("collect_bn_stats: empty loader")
+        order = bn_call_order(model, _first_input(first, device))
 
-    out = {}
-    for name, (s, ss, c) in acc.items():
-        mean = s / c
-        var = (ss / c - mean * mean).clamp(min=0.0)
-        out[name] = (mean.cpu(), var.cpu())
+        for name in order:
+            mod = bns[name]
+            acc = {"n": 0, "mean": None, "m2": None}
+
+            def hook(_mod, inputs, acc=acc):
+                x = inputs[0].detach().float()
+                dims = [0] + list(range(2, x.dim()))        # keep the channel axis
+                nb = x.numel() // x.shape[1]
+                mb = x.mean(dims).double()
+                vb = x.var(dims, unbiased=False).double()
+                if acc["mean"] is None:
+                    acc["n"], acc["mean"], acc["m2"] = nb, mb, vb * nb
+                else:
+                    n, tot = acc["n"], acc["n"] + nb
+                    d = mb - acc["mean"]
+                    acc["mean"] = acc["mean"] + d * (nb / tot)
+                    acc["m2"] = acc["m2"] + vb * nb + d * d * (n * nb / tot)
+                    acc["n"] = tot
+                raise _StopForward
+
+            h = mod.register_forward_pre_hook(hook)
+            try:
+                for i, batch in enumerate(loader):
+                    if n_batches > 0 and i >= n_batches:
+                        break
+                    try:
+                        model(_first_input(batch, device))
+                    except _StopForward:
+                        pass
+            finally:
+                h.remove()
+            if acc["mean"] is None:
+                raise RuntimeError(f"BatchNorm {name} saw no input")
+            mean = acc["mean"].float()
+            var = (acc["m2"] / acc["n"]).clamp(min=0.0).float()
+            out[name] = (mean.cpu(), var.cpu())
+            # Install for the passes that measure the layers after this one.
+            mod.running_mean.copy_(mean.to(mod.running_mean))
+            mod.running_var.copy_(var.to(mod.running_var))
+    finally:
+        for n, m in bns.items():
+            m.running_mean.copy_(saved[n][0])
+            m.running_var.copy_(saved[n][1])
+            m.train(was_training[n])
     return out
 
 
