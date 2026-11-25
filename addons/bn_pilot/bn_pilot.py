@@ -47,7 +47,7 @@ ARMS = ("shared", "private")
 SEED = 20261116
 BATCH = 8
 STEPS = 1000
-VAL_EVERY = 125
+VAL_EVERY = 250
 LR = 3e-6                       # 3e-5 (METHOD A10) broke Merlin within 4 steps (2026-11-16)
 GRID = (4, 8)                   # METHOD C1
 CELLS = [(w, a) for w in range(GRID[0], GRID[1] + 1) for a in range(GRID[0], GRID[1] + 1)]
@@ -55,7 +55,8 @@ N_ES = len(CELLS) * BATCH       # fit validates one batch per cell
 EVAL_CELLS = [(8, 8), (6, 6), (4, 4)]
 EXEMPT = ("i3.conv1",)          # Merlin's stem, as in bbc.quant
 EXEMPT_BITS = 8
-OBS_SEED_SCANS = 32             # published baseline: FP scans its observers are seeded on
+OBS_SEED_BATCHES = 32           # published baseline: FP batches its observers are seeded on,
+                                # as fit seeds a student (32 batches of BATCH train scans)
 PROBE_FOLDS, PROBE_INNER = 5, 3
 MIN_POS = MIN_NEG = 50          # METHOD A5 admission, on the eval scans
 STAGES = ("stem", "layer1", "layer2", "layer3", "layer4")
@@ -282,6 +283,9 @@ def train(args):
             w_bits=GRID, a_bits=GRID, lr=LR, batch_size=BATCH, n_train=steps * BATCH,
             max_steps=steps, val_every=val_every,
             val_dataset=_Scans(lists["es"], paths, spec.preprocess), early_stopping=False,
+            # No selection: a window longer than the run never fills, so fit returns and
+            # saves the final student (with its final observer ranges).
+            val_window=-(-steps // val_every) + 1,
             output_dir=str(odir), seed=SEED, exempt=EXEMPT, exempt_bits=EXEMPT_BITS,
             num_workers=args.workers, prefetch_factor=2, pin_memory=False)
         if args.arm == "private":
@@ -343,8 +347,9 @@ def evaluate(args):
     track_cells()
     rf = _fit_module()
 
-    def loader(names):
-        return DataLoader(_Scans(names, paths, spec.preprocess), batch_size=1, shuffle=False,
+    def loader(names, batch_size=1):
+        return DataLoader(_Scans(names, paths, spec.preprocess), batch_size=batch_size,
+                          shuffle=False,
                           num_workers=args.workers, prefetch_factor=2 if args.workers else None,
                           timeout=LOADER_TIMEOUT if args.workers else 0)
 
@@ -359,12 +364,14 @@ def evaluate(args):
                 continue
             ck = torch.load(path, map_location="cpu", weights_only=True)
             net.load_state_dict(ck["student"], strict=True)
-            print(f"[bn_pilot] {arm}: round {ck['epoch']} from {path}")
+            which = "final student" if ck["epoch"] == -1 else f"round {ck['epoch']}"
+            print(f"[bn_pilot] {arm}: {which} from {path}")
         net.to(dev).eval()
         for p in net.parameters():
             p.requires_grad_(False)
         obs[arm] = _observers_for(net, ck and ck["observers"],
-                                  loader(lists["train"][:OBS_SEED_SCANS]), dev)
+                                  loader(lists["train"][:OBS_SEED_BATCHES * BATCH], BATCH),
+                                  dev)
         nets[arm] = net
         cells[arm] = ([None] if arm == "published" else []) + EVAL_CELLS
 
@@ -451,7 +458,8 @@ def report(args):
         v = [r["val_loss"] for r in lc]
         rows.append(f"| {arm} | {st['status'].splitlines()[0][:40]} | "
                     f"{' → '.join(f'{x:.4f}' for x in (v[0], min(v[1:] or v), v[-1])) if v else '–'} "
-                    f"| {res.get('best_epoch', '–')} | {grow:.3g} | "
+                    f"| {'final' if res.get('best_epoch') == -1 else res.get('best_epoch', '–')} "
+                    f"| {grow:.3g} | "
                     f"{lc[-1].get('val_fp_cos_centred', float('nan')) if lc else float('nan'):.4f} "
                     f"| {st.get('peak_gib') or float('nan'):.1f} |")
     if rows:
@@ -460,8 +468,28 @@ def report(args):
                   "per cell): untrained → best → last. Observer growth: largest median "
                   "activation range over its seeded value. Centred FP cos: the student's FP "
                   "features against the teacher's, last round.", "",
-                  "| arm | status | val loss | selected round | observer growth | "
+                  "| arm | status | val loss | evaluated | observer growth | "
                   "centred FP cos | peak GiB |", "|---|---|---|---|---|---|---|", *rows, ""]
+        lines += ["Per validation round. Activation range: median / largest upper observer "
+                  "range over all quantized layers, relative to the seeded value (1 = "
+                  "unchanged; a runaway shows here, the cosine loss cannot see it).", "",
+                  "| arm | round | step | val loss | centred FP cos | act. range median | "
+                  "act. range max |", "|---|---|---|---|---|---|---|"]
+        for arm in ARMS:
+            f = root / arm / "results.json"
+            if not f.exists():
+                continue
+            res = json.load(open(f))
+            obs = {o["epoch"]: o for o in res.get("observer_curve", [])}
+            o0 = obs.get(0)
+            for r in res.get("loss_curve", []):
+                o = obs.get(r["epoch"])
+                med = f"{o['hi_median'] / o0['hi_median']:.3g}" if o and o0 else "–"
+                mx = f"{o['hi_max'] / o0['hi_max']:.3g}" if o and o0 else "–"
+                lines.append(f"| {arm} | {r['epoch']} | {r.get('step', 0)} | "
+                             f"{r['val_loss']:.4f} | {r.get('val_fp_cos_centred', float('nan')):.4f} "
+                             f"| {med} | {mx} |")
+        lines.append("")
     dr = root / "private" / "private_drift.json"
     if dr.exists():
         d = json.load(open(dr))
@@ -498,6 +526,16 @@ def report(args):
                     continue
                 d = s - base.loc[c].reindex(s.index)
                 lines.append(f"- {m} {c}: {d.mean():+.3f} ({int((d > 0).sum())}/{len(d)})")
+        cols = [(m, c) for m in ("published", *ARMS) for c in order
+                if ((r.model == m) & (r.cell == c)).any()]
+        lines += ["", "Per condition (positives / negatives among the eval scans):", "",
+                  "| condition | pos / neg | " + " | ".join(f"{m} {c}" for m, c in cols) + " |",
+                  "|---|---|" + "---|" * len(cols)]
+        a = r.set_index(["condition", "model", "cell"]).auroc
+        for cond, g in r.groupby("condition"):
+            lines.append(f"| {cond} | {g.n_pos.iloc[0]} / {g.n_neg.iloc[0]} | " + " | ".join(
+                f"{a[(cond, m, c)]:.3f}" if (cond, m, c) in a.index else "–" for m, c in cols)
+                + " |")
         lines.append("")
     md = "\n".join(lines) + "\n"
     root.mkdir(parents=True, exist_ok=True)

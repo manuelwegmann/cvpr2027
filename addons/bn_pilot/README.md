@@ -39,8 +39,9 @@ fine-tune".
 - Batch 8 and 1,000 steps, i.e. 8,000 official-train scans drawn with a fixed seed. Each
   cell's private statistics get about 40 updates.
 - lr 3e-6. 3e-5 broke Merlin within 4 steps on 2026-11-16. 3e-6 is not tuned.
-- Early stopping off. `fit` still picks the centre of the best 3-round window. It validates
-  every 125 steps on 200 official-val scans, one batch per cell.
+- No early stopping and no checkpoint selection: the student evaluated is the final one
+  (step 1,000), with its final observer ranges. Validation every 250 steps on 200
+  official-val scans (one batch per cell) only logs the curves.
 
 Two pilot-only patches apply in the pilot's processes:
 - Merlin's in-block gradient checkpointing is off. Its recompute ran outside the quantized
@@ -53,7 +54,7 @@ Two pilot-only patches apply in the pilot's processes:
   channel, plus the activation ranges of `fit`'s observers saved with the selected
   checkpoint. Like the two papers, this evaluates what was trained, with no separate PTQ
   calibration. The published baseline uses the same quantizer, its observers seeded on 32
-  FP scans the way `fit` seeds a student.
+  FP batches of 8 train scans, the way `fit` seeds a student.
 - **Cells:** fp (published model only), w8a8, w6a6, w4a4. All lie inside the training grid.
 - **Score:** linear-probe AUROC per condition, using the project's probe
   (`rsqr_eval.probing.nested_auc`: standardise, balanced logistic regression, C by inner

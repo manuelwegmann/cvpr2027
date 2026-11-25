@@ -13,7 +13,7 @@ R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 OUT=$R/runs/bn_pilot2
-SM=""; TAG=""; TT=04:00:00; ET=06:00:00
+SM=""; TAG=""; TT=05:00:00; ET=04:00:00
 [ "${SMOKE:-0}" = 1 ] && { SM="--smoke"; TAG="_smoke"; TT=01:00:00; ET=01:00:00; }
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
 [ -f "$OUT/scans.json" ] || { echo "no $OUT/scans.json: run the scans step first (README)"; exit 1; }

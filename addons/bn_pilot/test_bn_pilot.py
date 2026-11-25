@@ -126,6 +126,22 @@ def test_private_through_fit(tmp_path):
     assert P.Cell.now is None
 
 
+def test_window_longer_than_the_run_saves_the_final_student(tmp_path):
+    """train() passes val_window = rounds + 1, so fit selects nothing and keeps the last."""
+    m = _net()
+    P.add_private_bn(m, CELLS)
+    s = P._fit_module().fit(
+        m, _Vols(32, 0), w_bits=(4, 5), a_bits=(4, 5), lr=1e-2, batch_size=4,
+        max_steps=8, val_every=2, val_window=5, val_dataset=_Vols(16, 1),
+        early_stopping=False, output_dir=str(tmp_path), device=torch.device("cpu"),
+        num_workers=0, exempt=("0",))
+    ck = torch.load(tmp_path / "checkpoint_best.pt", weights_only=True)
+    assert ck["epoch"] == -1
+    assert all(torch.equal(ck["student"][k], v) for k, v in s.state_dict().items())
+    res = json.load(open(tmp_path / "results.json"))
+    assert len(res["loss_curve"]) == 5 and res["loss_curve"][-1]["step"] == 8
+
+
 def test_shared_through_fit_keeps_the_published_statistics(tmp_path):
     m = _net()
     before = _bufs(m)
