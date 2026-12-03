@@ -7,8 +7,8 @@
 covers what checksums cannot:
 
   merlin      the four tables are there; the volumes are counted and matched against the
-              report and label tables (the scan index of METHOD A2); the labels hold only
-              -1 / 0 / 1 (METHOD A6); a sample of volumes opens and has a 3-D header
+              report and label tables (the project's scan index); the labels hold only
+              -1 / 0 / 1; a sample of volumes opens and has a 3-D header
   stl10       the torchvision binary files
   pillar0     the pinned checkpoint and its model code
   torch_home  the two ImageNet weight files

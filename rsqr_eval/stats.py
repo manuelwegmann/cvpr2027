@@ -2,9 +2,8 @@
 
 Kept separate from the default reporting path because the default output is descriptive
 (AUROC tables and drop-from-own-FP curves) while these answer a different question: is a
-difference distinguishable from noise. They run in seconds from stored out-of-fold scores,
-so `analyze.py` computes them (on by default, `--no-stats` to skip) without refitting
-anything.
+difference distinguishable from noise. They run in seconds from stored scores, without
+refitting anything.
 
 Every function here is validated against a reference implementation in tests/test_stats.py —
 AUROC against sklearn including ties, Wilcoxon against scipy exact and approximate,

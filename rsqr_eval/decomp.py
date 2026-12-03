@@ -22,9 +22,9 @@ is fine. Taking U from the teacher features of the TRAINING rows (3180, already 
 teacher cache) and measuring on the val rows reproduces the full-holdout terms to ~1-2%
 with the identity still exact to 1e-16. So: basis from train rows, moments on val rows,
 and lam_k is the held-out teacher variance along u_k rather than an exact eigenvalue.
-`--decomp-probe holdout` goes one step further and takes the moments on the evaluation
-holdout (8000 images on STL-10) instead of the 398 val rows: ~20x the rows, and the final
-point then describes the same images as the extract grid. Its teacher features are the
+`Probe(..., holdout=dataset)` goes one step further and takes the moments on an
+evaluation holdout instead of the val rows (on STL-10, 8000 images: ~20x the rows), so the
+final point describes the same images as the evaluation. Its teacher features are the
 untrained student's FP features, checked against the teacher cache on the val rows first.
 
 Two readings that will otherwise mislead:
@@ -40,9 +40,17 @@ Cost, by design small (see `Probe`): the teacher side is free (the fit's teacher
 the inputs are staged on the GPU once, and each point is one no-grad forward of the val set
 per cell under the training quantizer, observers frozen. Nothing is checkpointed.
 
-    # during training (writes <out>/decomp.npz, rewritten atomically at every point)
-    python -m rsqr_eval.train ... --decomp [--decomp-points 25] [--decomp-cells fp w4a4 ...]
-    # afterwards: figures + a tidy CSV
+Tracking is attached to a training run through `rsqr.fit`'s private `_probe` hook. The
+probe writes <out>/decomp.npz, rewritten atomically at every point:
+
+    from rsqr_eval import decomp
+    probe = decomp.Probe(f"{out}/decomp.npz", cells=("fp", "w8a8", "w4a4", "w2a4"),
+                         n_points=25)          # holdout=<Dataset> to measure off the val rows
+    rsqr.fit(model, train_dataset, ..., output_dir=out, _probe=probe)
+
+fit needs validation rows for the moments (its val split, or `val_dataset=`); the basis
+comes from the train rows of its teacher cache. Afterwards, figures and a tidy CSV:
+
     python -m rsqr_eval.decomp --npz <out>/decomp.npz --out <out>/decomp
 """
 
@@ -57,9 +65,9 @@ import numpy as np
 
 from rsqr_eval import _slurm
 
-# The D3 grid (METHOD), so the cells are the extract grid's. They are measured under the
-# training quantizer (the fit's EMA observers), not extract's ptq_best, so the final point
-# describes the same configs but not the same quantized features.
+# The cells measured by default. They are measured under the training quantizer (the
+# fit's EMA observers), not a calibrated PTQ policy, so the final point describes the same
+# configs as an evaluation but not the same quantized features.
 DEFAULT_CELLS = ("fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3")
 TERMS = ("mean", "spectrum", "misalign")
 
@@ -331,7 +339,7 @@ def draw(d, out, max_k=256):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--npz", required=True, help="decomp.npz written by train --decomp")
+    ap.add_argument("--npz", required=True, help="decomp.npz written by a decomp.Probe during rsqr.fit")
     ap.add_argument("--out", required=True, help="directory for figures + decomp_terms.csv")
     ap.add_argument("--max-k", type=int, default=256)
     _slurm.add_argument(ap)

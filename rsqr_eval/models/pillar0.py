@@ -17,7 +17,7 @@ Verified against the downloaded checkpoint:
 
 The 11 channels are HU windows of one volume ("multiwindow" in the checkpoint name), so the
 disk read is a single scan; the channels are derived in preprocessing, which is the OFFICIAL
-pipeline (rave + pillar-pretrain, METHOD A7): see the preprocessing section below.
+pipeline (rave + pillar-pretrain): see the preprocessing section below.
 
 Two integration details that are not obvious from the model card:
 
@@ -147,9 +147,9 @@ def build_model(checkpoint=None) -> nn.Module:
     return model
 
 
-# ── preprocessing: OFFICIAL (rave + pillar-pretrain), METHOD A7 ─────────────
+# ── preprocessing: OFFICIAL (rave + pillar-pretrain) ───────────────────────
 #
-# Decided 2026-11-05: every Pillar-0 result uses the official pipeline. The archive's own
+# Every Pillar-0 result uses the official pipeline. The archive's own
 # reconstruction (eleven guessed clinical windows over nibabel RAS arrays, [0, 1], -1000 HU
 # padding) fed the model axes and windows it was not trained on and is gone; the archive
 # keeps it. This section is the archive's `pillar0_rave.py`, verified there on 2026-11-03/04
@@ -188,9 +188,10 @@ def build_model(checkpoint=None) -> nn.Module:
 # behind a linear convolution of the input, so its published running statistics describe the
 # input the model was trained on. On two scans (archive, 2026-11-03) the un-normalised windows
 # put that layer's input mean 0.19-0.24 published s.d. from the stored mean (variance ratio
-# 0.5-0.6); normalised, 5.3-5.7 s.d. (variance ratio 12-16), and the normalised version made
-# `fold_bn` collapse T* (archive job 1022, G0 spread ratio 0.054). `python -m
-# rsqr_eval.preproc_view` repeats that check; run it whenever this section changes.
+# 0.5-0.6); normalised, 5.3-5.7 s.d. (variance ratio 12-16), and with the normalised
+# version a BN-folded teacher collapsed (feature spread 0.054 of the published model's).
+# `python -m rsqr_eval.preproc_view` repeats that check; run it whenever this section
+# changes.
 #
 # Why 1.5 mm and not the 1.25 in today's configs: rate-evals reads `merlin_cache_1.5mm`, the
 # pretraining README writes that directory, and rave's own default was 1.5 mm at its release
@@ -223,7 +224,7 @@ def _rave():
     except ImportError as exc:
         raise ImportError(
             "Pillar-0's official preprocessing needs rave and SimpleITK in the venv: "
-            "scripts/setup_env.sh installs both (METHOD A7)") from exc
+            "scripts/setup_env.sh installs both") from exc
     return rve, Config, CTProcessor, sitk
 
 
@@ -371,7 +372,7 @@ from rsqr.ptq import fold_batchnorm, conv_bn_pairs as _conv_bn_pairs  # noqa: E4
 # `RelativePosEmb.posemb` -- but only in eval mode: `RelativePosEmb.forward` clears the memo
 # whenever `self.training` is true. So at EVALUATION it executes on calibration batch 1 (FP)
 # and never again, i.e. it is effectively FP and frozen; during student TRAINING it is
-# recomputed every step, quantized at HIGH_PRECISION_BITS, and trained. METHOD B6.
+# recomputed every step, quantized at HIGH_PRECISION_BITS, and trained.
 #
 # The final Linear is deliberately NOT here. The "keep the last layer at 8 bits" convention
 # protects the mapping from features to task outputs, and this model has no classifier --

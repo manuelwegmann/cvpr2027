@@ -38,8 +38,8 @@ _NUM_WORKERS = 4
 # pin-memory threads, so a worker can in principle deadlock on a lock it inherited held; on
 # Gefion, with no wall-time limit, that would leave a job hung silently until --time. The
 # slowest legitimate Pillar-0 batch is about a minute (~30 s of `_io.with_retry` backoff plus
-# 15-35 s of preprocessing under contention; first batch at 48 workers 32.5 s, Gefion job
-# 538572), so 600 s fires only on a real hang. Shared by fold_bn and extract.
+# 15-35 s of preprocessing under contention; first batch at 48 workers 32.5 s on Gefion),
+# so 600 s fires only on a real hang. Shared with rsqr_eval.extract.
 LOADER_TIMEOUT = 600.0
 _OBS_INIT_BATCHES = 32   # batches used to seed the observers before epoch 1
 # Activation-range drift relative to the FP-seeded value. A healthy run barely moves:
@@ -99,7 +99,7 @@ def _freeze_bn(model: nn.Module) -> int:
 
 
 def _active_stochastic_layers(model: nn.Module) -> List[str]:
-    """Modules that would make the student's train-mode forward random (METHOD C4).
+    """Modules that would make the student's train-mode forward random.
 
     RSQR trains in train() mode against an eval-mode teacher cache, so an active dropout
     or stochastic-depth layer would change the function being matched, step by step.
@@ -126,10 +126,10 @@ def _active_stochastic_layers(model: nn.Module) -> List[str]:
 # ── bit-width sampler ──────────────────────────────────────────────────────────
 
 class BitWidthSampler:
-    """I.i.d. uniform sampler over the full (w_bits, a_bits) Cartesian grid (METHOD C1b).
+    """I.i.d. uniform sampler over the full (w_bits, a_bits) Cartesian grid.
 
     Each draw is one cell chosen uniformly at random, independent of earlier draws, from
-    Python's unseeded `random` (C8). The archive drew without replacement (every cell once
+    Python's unseeded `random`. The archive drew without replacement (every cell once
     per round of len(configs)); both have the same expected objective, only the variance
     differs, and i.i.d. is the simpler one to state. `configs` returns all pairs in fixed
     order — used to drive deterministic validation.
@@ -317,7 +317,7 @@ def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
 class _PassOrder:
     """Seeded pass-by-pass order over `n` training positions, handed out in slices.
 
-    Step mode (METHOD C2b, 2026-11-11) trains in rounds of a fixed number of optimizer steps
+    Step mode trains in rounds of a fixed number of optimizer steps
     that cross pass boundaries. Each pass is one `torch.randperm` from the loader's seeded
     generator, so every scan is seen once per pass in a reproducible order, exactly as an
     epoch's shuffle would; `take(k)` returns the next k positions, starting the next pass
@@ -447,11 +447,11 @@ def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cac
     probe must leave the training trajectory bit-for-bit unchanged. That also takes
     dataloading off the per-probe cost entirely.
 
-    The probe's forwards run in fp32 whatever training runs in (METHOD B8, open question
-    7): its values become a figure, and every reported number is computed in fp32. The
-    teacher cache it may compare against stays as cached (bf16 on CUDA); that is ~1e-4 in
-    ||psi - phi||^2 on unit features (6.7e-5 ResNet18, 1.4e-4 ViT-B/16, CPU bf16 as a proxy
-    on STL-10 in the unit-2 review), ~7x below the 1e-3 the probe's own checks allow.
+    The probe's forwards run in fp32 whatever training runs in: its values become a figure,
+    and every reported number is computed in fp32. The teacher cache it may compare against
+    stays as cached (bf16 on CUDA); that is ~1e-4 in ||psi - phi||^2 on unit features
+    (6.7e-5 ResNet18, 1.4e-4 ViT-B/16, CPU bf16 as a proxy on STL-10), ~7x below the 1e-3
+    the probe's own checks allow.
     """
     def staged(ds):
         inputs, pos = [], []
@@ -532,7 +532,7 @@ def _write_artifacts(out, epoch, avg, state_dict, loss_curve, meta, observer_sta
     or node fault on a long run loses at most the epochs since the last improvement,
     never the whole run — state_dict is already CPU-resident, so this is a plain
     torch.save, no extra device transfer. The observer ranges of the same epoch go in
-    with the weights (METHOD C5): provenance for the selected student.
+    with the weights: provenance for the selected student.
     """
     torch.save({"epoch": epoch, "student": state_dict, "observers": observer_state},
                out / "checkpoint_best.pt")
@@ -557,7 +557,7 @@ def _teacher_cache_key(caller_key, seed, n_dataset, subset_idx, precision) -> st
     carries what `fit` cannot see (which teacher, which named scans). Positions alone are
     not enough: every replicate trains on a Subset of the same length, so their positions
     coincide exactly while the scans behind them do not. `precision` ("bf16" under CUDA
-    autocast, else "fp32") is part of it too (METHOD C7): the same teacher's features
+    autocast, else "fp32") is part of it too: the same teacher's features
     differ by ~1e-3 between the two, so a cache written on one device type is not the
     target set of a run on another.
     """
@@ -641,7 +641,7 @@ def fit(
         a_bits:     inclusive (min, max) activation bit-width range to sample over.
         epochs:     max epochs (early stopping may halt sooner). Ignored in step mode.
         max_steps, val_every:
-                    step mode (METHOD A4/C2b/C5, Pillar-0 2026-11-11): train for `max_steps`
+                    step mode: train for `max_steps`
                     optimizer steps in rounds of `val_every`, validating after each round;
                     the cosine runs over `max_steps` and is stepped after every optimizer
                     step. Training crosses pass boundaries without a break (`_PassOrder`).
@@ -663,8 +663,8 @@ def fit(
         val_frac:   fraction held out for the early-stopping signal. Ignored when
                     `val_dataset` is given.
         val_dataset:
-                    an explicit early-stopping set (METHOD C5; Pillar-0 validates on a
-                    fixed 1,000 of Merlin's official val). Every one of the `n_train`
+                    an explicit early-stopping set (e.g. a fixed subset of Merlin's
+                    official val). Every one of the `n_train`
                     sampled items of `dataset` is then trained on (no `val_frac` cut), and
                     validation runs on all of `val_dataset`. The teacher cache covers both,
                     training rows first. Its key separates such a run from a `val_frac` run
@@ -676,7 +676,7 @@ def fit(
         output_dir: if given, save best checkpoint + loss curve here; else write nothing.
         device:     defaults to CUDA if available, then Apple-Silicon MPS, else CPU.
         early_stopping:
-                    on by default (METHOD C5). False runs the full `epochs` budget; the
+                    on by default. False runs the full `epochs` budget; the
                     returned student is the selected checkpoint either way. Note that
                     `CosineAnnealingLR(T_max=epochs)` anneals to zero at `epochs`
                     regardless of when training stops, so an early stop selects a
@@ -792,7 +792,7 @@ def fit(
         raise ValueError(
             f"{len(stochastic)} active dropout / stochastic-depth layer(s), e.g. "
             f"{stochastic[0]!r}: the student would match the teacher's features through a "
-            f"random function (METHOD C4). Build the model with them at 0.")
+            f"random function. Build the model with them at 0.")
 
     n_bn = _freeze_bn(student)
 

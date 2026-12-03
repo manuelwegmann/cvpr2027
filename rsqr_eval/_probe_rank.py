@@ -1,34 +1,24 @@
-"""Shared machinery behind the rank-probe entry points.
+"""Rank-probe machinery for `subspace`: linear probes on the first k principal components.
 
-There is one entry point per kind of label -- `probe_rank_grid` for the CT conditions
-(AUROC), `probe_rank_cls` for balanced multiclass benchmarks (top-1) -- because their loops
-genuinely differ, and this repo's history says that is exactly when a single script
-branching on everything starts dropping columns from tables without a word (`_analysis.py`
-exists for the same reason). What does NOT differ lives here.
-
-The two findings the whole analysis rests on are enforced by `val_fit_curve`, the one place
-the CT grid chooses either estimator (Pillar-0: fit on official val, scored on official test,
-METHOD D4/D7 2026-11-11), and by `probe_curve`, its cross-validated sibling for a single
-labelled set (`probe_rank_cls` has its own accuracy job, on the same raw basis with the same
-unscaled anchor):
+`val_fit_curve` fits each probe on official val and scores it on official test;
+`probe_curve` is its cross-validated sibling for a single labelled set. Two properties
+carry the reading of every curve:
 
   * **projections go through `probing.unscaled`.** `probing.pipeline` standardizes its input,
     which on PCA coordinates whitens them -- a component holding 1e-6 of the leading
     eigenvalue is divided up to unit variance and handed PC1's weight. Measured on Pillar-0
     `cardiomegaly`, the full 1152-component projection reads 0.543 through `pipeline` against
-    0.800 unrotated: a clean-looking collapse produced entirely by the scaler.
-  * **the anchor is the same unscaled probe on the UNPROJECTED features** (METHOD D7,
-    question 6). It is the denominator for retention, and anchoring that on the largest k
-    instead would let one point of the curve define 100% for every other point.
+    0.800 unrotated: a collapse produced entirely by the scaler.
+  * **the anchor is the same unscaled probe on the UNPROJECTED features.** It is the
+    denominator for retention; anchoring on the largest k instead would let one point of
+    the curve define 100% for every other point.
 
 The projection is onto the raw (unstandardised) teacher-FP principal components, the basis
 `spectrum.py` measures rho in. Projecting a cell onto all D components is a rotation of its
 own centred features, L2 logistic regression is invariant under a rotation, and the
 centring is absorbed by the intercept, so k=D reproduces the anchor exactly (up to solver
-tolerance) for EVERY cell; `endpoint_gap` checks it. The headline AUROC of `analyze`
-(`probing.pipeline`, standardised) is a different estimator and is reported separately.
+tolerance) for EVERY cell; `endpoint_gap` checks it.
 """
-
 import os
 import sys
 from typing import Dict, List, Sequence
@@ -37,14 +27,7 @@ import numpy as np
 import pandas as pd
 from joblib import Parallel, delayed
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt                       # noqa: E402
-from matplotlib.ticker import NullLocator             # noqa: E402
-
-from rsqr_eval import figures, probing                # noqa: E402
-
-DEFAULT_KS = "5,10,20,50,100,200,full"
+from rsqr_eval import figures, probing
 
 # Values of the `probe` column: which estimator produced the row. Naming the module's
 # load-bearing asymmetry in the data beats leaving it in prose, and it keeps `k` an honest
@@ -129,7 +112,7 @@ def _val_fit_cell(Pv, yv, Pt, yt, fold_sets, estimator, tag: Dict) -> Dict:
 
 def val_fit_curve(Pv, Xv, yv, Pt, Xt, yt, fold_sets, ks: Sequence[int],
                   cum_var: np.ndarray, tag: Dict, n_jobs: int) -> List[Dict]:
-    """`probe_curve` for the Pillar-0 probes (METHOD D4/D7, 2026-11-11): one PCA row per k
+    """`probe_curve` with the probe fit on val and scored on test: one PCA row per k
     plus the anchor row, each FIT on val and SCORED on test.
 
     `Pv`/`Pt` are the val and test rows already projected onto the one basis and already
@@ -194,81 +177,3 @@ def diagnostics_note(df: pd.DataFrame, by: Sequence[str] = ("condition",),
             + (f"  ** ABOVE the {ENDPOINT_TOL:.2f} tolerance: a full-rank projection should "
                "reproduce the unrotated probe, so this says the estimator on the components "
                "is not the one intended **" if gap > ENDPOINT_TOL else ""))
-
-
-# ── figures ────────────────────────────────────────────────────────────────
-#
-# Single panel with a twin y-axis, which is a convention nothing else in rsqr_eval uses --
-# the house pattern is stacked panels with sharex. A twin axis distorts when a range is
-# FITTED to its series, because that is the step where the author chooses the gap between
-# the curves. So neither range is fitted: each axis spans its own full attainable range,
-# decided before the data.
-
-def twin_axes(title: str, ylabel: str, ks: Sequence[int], *, left, right,
-              left_color=figures.INK_2):
-    """A framed left axis and a hand-styled twin, sharing a log x in k.
-
-    `figures._frame` is applied to the LEFT axis only, for two concrete reasons: it hides the
-    right spine, which is the one the twin exists to carry; and it draws a y-grid, so running
-    it on both would produce two grids at positions that do not correspond, visually
-    asserting a correspondence between the scales that does not exist.
-
-    The right axis takes the variance series' colour on its spine, ticks and label, so which
-    curve belongs to which scale needs no legend lookup. That is redundant with the markers,
-    not a substitute -- the house rule is that identity never rests on colour alone, and in
-    greyscale the markers and dashes still separate the series. `left_color` is neutral by
-    default because a panel carrying two probe lines has no single colour to claim.
-
-    `left`/`right` are `(lo, hi, ticks)`. Equal tick counts make the gridlines coincide, so
-    one grid serves both axes. **`right=None` skips the twin entirely** and returns `None`
-    in its place -- for a panel whose second quantity is carried elsewhere, where drawing a
-    second axis anyway would spend the reader's attention on a scale the figure is not
-    making a claim about.
-    """
-    fig, ax = plt.subplots(figsize=(9, 5.2), facecolor=figures.SURFACE)
-    ax2 = ax.twinx() if right is not None else None
-
-    figures._frame(ax, title, ylabel)
-    ax.set_ylim(left[0], left[1])
-    ax.set_yticks(left[2])
-    ax.yaxis.label.set_color(left_color)
-    ax.tick_params(axis="y", colors=left_color)
-    ax.spines["left"].set_color(left_color)
-
-    if ax2 is not None:
-        ax2.set_ylim(right[0], right[1])
-        ax2.set_yticks(right[2])
-        ax2.set_ylabel("cumulative variance explained", color=VAR_COLOR, fontsize=9)
-        ax2.tick_params(axis="y", colors=VAR_COLOR, labelsize=9)
-        ax2.spines["top"].set_visible(False)
-        ax2.spines["left"].set_visible(False)
-        ax2.spines["right"].set_visible(True)
-        ax2.spines["right"].set_color(VAR_COLOR)
-        ax2.spines["bottom"].set_color(figures.GRID)
-
-    x = np.asarray(ks, dtype=float)
-    ax.set_xscale("log")
-    ax.set_xticks(x)
-    ax.set_xticklabels([str(int(k)) for k in ks])
-    ax.xaxis.set_minor_locator(NullLocator())
-    ax.set_xlim(x[0] * 0.82, x[-1] * 1.22)
-    ax.set_xlabel("principal components kept (k), log scale", color=figures.INK_2,
-                  fontsize=9)
-    return fig, ax, ax2, x
-
-
-def draw_variance(ax2, x, cum_var):
-    ax2.plot(x, cum_var, color=VAR_COLOR, linewidth=1.8, linestyle=VAR_DASH,
-             marker=figures.MARKERS[1], markersize=5, zorder=3, label="variance explained")
-
-
-def legend(ax, ax2, loc="lower right"):
-    """One legend built from both axes; `ax2=None` for a single-axis panel."""
-    h1, l1 = ax.get_legend_handles_labels()
-    h2, l2 = ax2.get_legend_handles_labels() if ax2 is not None else ([], [])
-    ax.legend(h1 + h2, l1 + l2, frameon=False, labelcolor=figures.INK_2, fontsize=9, loc=loc)
-
-
-AUROC_LEFT = (0.5, 1.0, np.arange(0.5, 1.01, 0.1))
-AUROC_RIGHT = (0.0, 1.0, np.arange(0.0, 1.01, 0.2))
-RETENTION_LIM = (0.0, 1.08, np.arange(0.0, 1.01, 0.2))

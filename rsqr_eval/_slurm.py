@@ -17,46 +17,27 @@ VENV = os.environ.get("VENV", f"{REPO}/.venv")
 
 # ── what each stage needs, independent of the cluster ─────────────────────────
 #
-# `gpu`: None (CPU only), "any" (any bf16-capable card), or "large" (>= 48 GB: the folded
-# Pillar-0 W4A4 training step peaks at 40.1 GiB, smoke job 9876). No stage is pinned to a
-# card type (METHOD A9, 2026-11-09): low-bit features differ slightly across GPU
-# architectures, so everything compared within a replicate is extracted on ONE GPU type
-# (since 2026-11-11 possibly in two jobs), and merge_features and the val/test check refuse
-# feature files from different GPU types. Memory is host RAM: a 3-D
-# backbone's dataloader workers each hold a full Pillar-0 volume (2.49 GB), so 6 workers
-# with prefetch need 128G. Times are Hendrix-measured; the four completed Pillar-0 trains
-# took 40:05-40:15, hence 48 h.
+# `gpu`: None (CPU only), "any" (any bf16-capable card), or "large" (>= 48 GB). No stage is pinned to a card type: low-bit features differ slightly
+# across GPU architectures, so everything compared within one grid is extracted on ONE
+# GPU type, and merge_features and the val/test check refuse feature files from different
+# GPU types. Memory is host RAM: a 3-D backbone's dataloader workers each hold a full
+# Pillar-0 volume (2.49 GB), so 6 workers with prefetch need ~100G.
 STAGES: Dict[str, Dict[str, str]] = {
+    # `train` and `analyze` are the resource classes the add-ons' submit scripts ask for
+    # (`python -m rsqr_eval._slurm flags train|analyze ...`): a training job and a CPU
+    # probe job. Their scripts override time, CPUs and memory per job.
     "train":    {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "48:00:00"},
-    "finetune": {"gpu": "large", "mem": "128G", "cpus-per-task": "6", "time": "40:00:00"},
     "extract":  {"gpu": "any", "mem": "96G", "cpus-per-task": "6", "time": "40:00:00"},
-    # Sequential recalibration (METHOD C6, 2026-11-13): one pass over the calib scans per
-    # BatchNorm, for the G1 halves and again for the full set, so 2 x 8 x 256 = 4,096 scan
-    # reads for Pillar-0 plus the gates. Loader-bound: job 539059 read ~2.7 s/scan at 4
-    # workers, so expect ~3 h. The node matters more than the card (no CPU fallback).
-    "fold_bn":  {"gpu": "any", "mem": "128G", "cpus-per-task": "6", "time": "06:00:00"},
-    "mem_probe": {"gpu": "large", "mem": "64G", "cpus-per-task": "2", "time": "01:00:00"},
     # CPU stages. The probe stages parallelise across cells with joblib.
     "analyze":     {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
-    # The D4 probe over every STL-10 cell (5x5 CV with nested C, ~1,800 fits per cell).
-    "analyze_cls": {"mem": "32G", "cpus-per-task": "32", "time": "08:00:00"},
-    "probe_rank_grid": {"mem": "48G", "cpus-per-task": "32", "time": "12:00:00"},
-    # One multinomial fit on STL-10's 8000 x 768 takes ~13 s; jobs are cut at
-    # (cell, k, C) so 32 workers fill.
-    "probe_rank_cls":  {"mem": "48G", "cpus-per-task": "32", "time": "08:00:00"},
+    # Reference-only probes (one cell x conditions x |ks|+1) plus one projection per cell.
+    "subspace":    {"mem": "48G", "cpus-per-task": "32", "time": "04:00:00"},
     "spectrum":    {"mem": "48G", "cpus-per-task": "8", "time": "02:00:00"},
     "marginals":   {"mem": "16G", "cpus-per-task": "4", "time": "00:30:00"},
-    "fit_head":    {"mem": "32G", "cpus-per-task": "8", "time": "02:00:00"},
-    "analyze_ft":  {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    "seeds_report":     {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    "seeds_report_cls": {"mem": "8G", "cpus-per-task": "2", "time": "01:00:00"},
-    "ft_seeds_report":  {"mem": "16G", "cpus-per-task": "4", "time": "01:00:00"},
-    # Joins a replicate's two extract directories and recomputes agreement.csv (METHOD A9,
-    # D8): ~15 cells (teacher 6, student 6, floor 3) of [5082, D] float32 in memory, one SVD per cell, single-threaded.
+    # Joins two extract directories and recomputes agreement.csv: ~15 cells of [5082, D]
+    # float32 in memory, one SVD per cell, single-threaded.
     "merge_features": {"mem": "32G", "cpus-per-task": "4", "time": "02:00:00"},
     "decomp":      {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
-    "plot_ft":     {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
-    "plot_ft_seeds": {"mem": "4G", "cpus-per-task": "1", "time": "00:15:00"},
 }
 
 # ── how a cluster spells those needs ─────────────────────────────────────────

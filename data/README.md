@@ -21,7 +21,7 @@ data/
 │   ├── merlin_data/                     one CT volume per scan: <study id>.nii.gz
 │   ├── reports_final.xlsx               report findings + Merlin's own train/val/test split
 │   ├── zero_shot_findings_disease_cls.csv   labels: 1 positive, 0 negative, -1 not determinable
-│   │                                    (masked; not simply missing: see METHOD A5/A6)
+│   │                                    (masked; not simply missing: see rsqr_eval/labels.py)
 │   ├── metadata.csv                     demographics + acquisition parameters
 │   ├── five_years_disease_task.csv      present, unused
 │   └── README.md                        Merlin's own README, unused

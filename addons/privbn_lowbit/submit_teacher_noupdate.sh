@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Follow-up (agreed 2026-11-25): the teacher run through the sampled student's training with
-# no weight updates (`train --no-weight-updates`), then evaluated exactly as the students
+# The teacher run through the sampled student's training with no weight updates (`train --no-weight-updates`), then evaluated exactly as the students
 # are now (`extract --ranges observers`, probe). Everything is submit.sh's training run (same
 # scans in the same order, seed, steps, sampled cells, private BN in training mode, observer
 # updates, validation, final checkpoint) except that the optimizer's step is removed: the
@@ -13,12 +12,11 @@
 # the main run's train/teacher_cache.pt (copied, sha256-checked; its key covers the teacher,
 # scans, seed and precision). The published teacher's evaluation files are copies of
 # runs/privbn_lowbit/eval_qw_obs_ranges/ (themselves copies of eval_qw/); only its probe
-# rows are refit. README, "Follow-up: the teacher run through training without weight updates".
+# rows are refit. README, "Runs".
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 OUT=$R/runs/privbn_lowbit_teacher_noupdate
 ED=eval_qw_obs_ranges
@@ -28,7 +26,7 @@ TRAIN_CPUS=${TRAIN_CPUS:-56}; TRAIN_WORKERS=${TRAIN_WORKERS:-48}; TRAIN_MEM=${TR
 EVAL_CPUS=28; EVAL_WORKERS=24; PROBE_CPUS=64
 for f in scans.json conditions.json train/teacher_cache.pt train/teacher_cache.pt.key \
          $ED/selection.teacher.json $ED/features/teacher.npz $ED/features/teacher.json; do
-  [ -f "$OUT/$f" ] || { echo "no $OUT/$f (README, 'Follow-up: the teacher run through training without weight updates')"; exit 1; }
+  [ -f "$OUT/$f" ] || { echo "no $OUT/$f (README, 'Runs')"; exit 1; }
 done
 for f in train/checkpoint_best.pt train/status.json $ED/features/student.npz \
          $ED/selection.student.json; do
@@ -36,7 +34,7 @@ for f in train/checkpoint_best.pt train/status.json $ED/features/student.npz \
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/privbn_lowbit
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

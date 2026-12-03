@@ -44,8 +44,8 @@ TORCH_PINS=$(grep -E '^torch(vision)?==' requirements.txt)
 # shellcheck disable=SC2086
 $PIP install --index-url "$TORCH_INDEX" --extra-index-url https://pypi.org/simple $TORCH_PINS
 $PIP install -r requirements.txt
-# Pillar-0's official preprocessing (METHOD A7), at the commit the archive verified; its
-# runtime dependencies are pinned in requirements.txt.
+# Pillar-0's official preprocessing (rave), at a pinned commit; its runtime dependencies
+# are pinned in requirements.txt.
 $PIP install --no-deps "rad-vision-engine @ https://github.com/YalaLab/rave/archive/20adeb873021c864e9410fae8898b0c8da309769.zip"
 $PIP install --no-deps -e .
 

@@ -92,7 +92,7 @@ def test_universe_is_recovered_from_a_derived_split(tmp_path):
 
 
 def test_draws_are_random_and_a_condition_is_admitted_only_if_it_passes_everywhere():
-    """METHOD A5: no draw is rejected (replicate i is seed i); a condition is admitted only
+    """No draw is rejected (replicate i is seed i); a condition is admitted only
     if it clears the threshold on EVERY replicate's holdout."""
     labels = np.zeros((len(NAMES), 3), np.float32)
     labels[:200, 0] = 1                                  # common: passes everywhere
@@ -175,7 +175,7 @@ def test_a_derived_split_is_used_as_is_whatever_seed_is_passed(tmp_path):
 
 
 def test_a_base_split_needs_an_explicit_seed(tmp_path):
-    """METHOD C8 / H: there is no default carve seed, so another replicate's calib/dev
+    """There is no default carve seed, so another replicate's calib/dev
     cannot be reproduced by omission."""
     path = _write(tmp_path / "s.json", splits.make_base_split(NAMES, 200, seed=1))
     with pytest.raises(SystemExit, match="replicate seed"):
@@ -184,7 +184,7 @@ def test_a_base_split_needs_an_explicit_seed(tmp_path):
 
 
 def test_a_base_split_is_carved_with_its_own_seed(tmp_path):
-    """METHOD C8: one replicate seed draws the holdout and carves calib/dev."""
+    """One replicate seed draws the holdout and carves calib/dev."""
     path = _write(tmp_path / "s.json", splits.make_base_split(NAMES, 200, seed=5))
     splits.resolve_split(path, 20, 20, seed=5)
     with pytest.raises(SystemExit, match="drawn with seed 5"):
@@ -257,7 +257,7 @@ def test_teacher_is_checked_through_the_ptq_split_beside_it(tmp_path):
 
 
 def test_an_unverifiable_checkpoint_is_refused(tmp_path):
-    """METHOD H: a checkpoint with no split file beside it is treated like a mismatch."""
+    """A checkpoint with no split file beside it is treated like a mismatch."""
     d = _derived(NAMES[:100], NAMES[100:110], NAMES[110:130], NAMES[130:])
     with pytest.raises(SystemExit, match="cannot be verified"):
         splits.assert_checkpoint_split(str(tmp_path / "old" / "ckpt.pt"), d, tag="t")
@@ -287,7 +287,7 @@ def test_a_fit_file_is_refused_where_the_holdout_is_expected(tmp_path):
     (None, None, "feature_set / split_id"), (None, "x", "feature_set"),
     ("holdout", None, "split_id")])
 def test_an_unstamped_file_is_refused(tmp_path, feature_set, split_id, missing):
-    """METHOD H: either stamp missing is fatal, whatever partition is expected."""
+    """Either stamp missing is fatal, whatever partition is expected."""
     path = _npz(tmp_path / "f.npz", feature_set, split_id)
     for expect in ("holdout", None):
         with pytest.raises(SystemExit, match=f"no {missing} stamp"):

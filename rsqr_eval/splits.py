@@ -8,10 +8,10 @@ different ones:
     DERIVED ptq_split    holdout | calib | dev | train   `make_ptq_split`
                          (+ val | earlystop, carried through from an official base)
 
-Pillar-0 uses Merlin's official train/val/test column (METHOD A2/A3, 2026-11-11): holdout =
-official test, `val_names` = official val (the probes' fit set, METHOD D4), and
-`earlystop_names` = a seeded random subset of val, the student's label-free early-stopping
-set (METHOD C5). The fit pool is official train, from which calib/dev are carved as before.
+Pillar-0 uses Merlin's official train/val/test column: holdout = official test,
+`val_names` = official val (the probes' fit set), and `earlystop_names` = a seeded random
+subset of val, the student's label-free early-stopping set. The fit pool is official
+train, from which calib/dev are carved.
 
 The invariant that matters, and the reason this is a module rather than four lines inside
 a script: **no calibration or selection scan may appear in the test set.** If it did, the
@@ -21,33 +21,31 @@ asserted here, on every run, rather than trusted.
 
 ## Why `resolve_split` exists
 
-`extract` and `fold_bn` used to re-derive calib/dev from a base split with a *default*
-seed (the archive's `CALIB_SEED`), no matter which partition the model in front of them
-had been trained under.
-Point them at a replicate's base split and they silently reproduce a different replicate's
-calib/dev — and nothing raises, because the re-derived split is internally consistent, just
-not the one the student saw. `resolve_split` accepts either kind of file and only derives
+Re-deriving calib/dev from a base split with a *default* seed, no matter which partition
+the model in front of it had been trained under, silently reproduces a different
+replicate's calib/dev when pointed at a replicate's base split — and nothing raises,
+because the re-derived split is internally consistent, just not the one the student saw. `resolve_split` accepts either kind of file and only derives
 when handed a base one, which makes the written `ptq_split.json` the single source of truth
-for a replicate. There is no default carve seed any more (METHOD C8, H): deriving from a
+for a replicate. There is no default carve seed any more: deriving from a
 base split needs the replicate seed passed explicitly.
 
 ## Why `split_fingerprint` exists
 
 Passing the right file is not something to be trusted either. Every derived split carries
-a `split_id` over all four name lists, and downstream artifacts (`features.npz`, the head
-and finetune outputs) carry it forward, so a cell built under one partition cannot be
+a `split_id` over all four name lists, and downstream artifacts (`features.npz`, student
+checkpoints) carry it forward, so a cell built under one partition cannot be
 silently compared against a cell built under another.
 
 ## CLI
 
-Pillar-0 (METHOD A3): Merlin's official split, one base split per replicate seed (each
+Pillar-0: Merlin's official split, one base split per replicate seed (each
 with its own early-stopping subset of val), and the condition list admitted on val and test:
 
     python -m rsqr_eval.splits --official --replicates 3 --out runs/pillar0_seeds
     # -> runs/pillar0_seeds/{r1..r3/split.json, splits_manifest.json, conditions.json}
 
-The random scan-level draw (`--n-holdout N`, METHOD A5 as of 2026-11-02) is kept for other
-universes and the tests; it is no longer the Pillar-0 design.
+The random scan-level draw (`--n-holdout N`) is kept for other universes and the tests;
+Pillar-0 uses the official split.
 """
 
 import argparse
@@ -61,10 +59,10 @@ import numpy as np
 
 # Keys of a derived split, in the order the fingerprint consumes them.
 _SPLIT_KEYS = ("holdout_names", "calib_names", "dev_names", "train_names")
-# Keys only an official-split partition carries (METHOD A3). Fingerprinted when present,
+# Keys only an official-split partition carries. Fingerprinted when present,
 # so a split without them keeps the split_id it always had.
 _VAL_KEYS = ("val_names", "earlystop_names")
-# Early-stopping scans drawn from official val per replicate (METHOD C5, 2026-11-11).
+# Early-stopping scans drawn from official val per replicate.
 N_EARLYSTOP = 1000
 
 
@@ -106,7 +104,7 @@ def make_base_split(names: Sequence[str], n_holdout: int,
     """Draw a base `holdout | fit` partition over `names`, by name.
 
     Uniform, unstratified: the holdout must be an unbiased sample of the population the
-    absolute AUROCs are claimed on. No draw is rejected (METHOD A5); conditions are admitted
+    absolute AUROCs are claimed on. No draw is rejected; conditions are admitted
     afterwards, see `admitted_conditions`.
 
     The names are sorted before the permutation, so the partition depends on the set of
@@ -132,7 +130,7 @@ def make_base_split(names: Sequence[str], n_holdout: int,
 
 def make_official_base_split(names: Sequence[str], official: Dict[str, str], seed: int,
                              n_earlystop: int = N_EARLYSTOP) -> Dict[str, object]:
-    """Base split from Merlin's official column (METHOD A2/A3): holdout = test, val = val,
+    """Base split from Merlin's official column: holdout = test, val = val,
     fit pool = train, and `earlystop_names` = `n_earlystop` scans of val drawn with `seed`.
 
     `official` maps every scan name to "train", "val" or "test"
@@ -248,7 +246,7 @@ def resolve_split(path: str, n_calib: int, n_dev: int,
         if seed is None:
             raise SystemExit(f"{path} is a base split: deriving calib/dev from it needs the "
                              f"replicate seed (--split-seed); there is no default")
-        # The replicate seed drew the holdout and carves calib/dev (METHOD C8). A base
+        # The replicate seed drew the holdout and carves calib/dev. A base
         # split that records its seed must be carved with that same seed.
         if blob.get("seed") is not None and int(blob["seed"]) != int(seed):
             raise SystemExit(f"{path} was drawn with seed {blob['seed']} but --split-seed "
@@ -326,17 +324,16 @@ def load_ptq_split(path: str) -> Dict[str, object]:
     """Load a derived split, asserting disjointness and that its stamp matches its content.
 
     A `split_id` that disagrees with the names beneath it means the file was edited after
-    it was written, so anything already stamped with the old id — features, heads,
-    finetunes — no longer describes this partition. A file without a `split_id` is refused
-    (METHOD H: there is no unstamped path).
+    it was written, so anything already stamped with the old id — features, checkpoints —
+    no longer describes this partition. A file without a `split_id` is refused.
     """
     with open(path) as fh:
         split = json.load(fh)
     assert_disjoint(split)
     stamped = split.get("split_id")
     if stamped is None:
-        raise SystemExit(f"{path} carries no split_id (METHOD H: there is no unstamped "
-                         f"path); write derived splits with splits.write_ptq_split")
+        raise SystemExit(f"{path} carries no split_id; write derived splits with "
+                         f"splits.write_ptq_split")
     actual = split_fingerprint(split)
     if stamped != actual:
         raise AssertionError(
@@ -366,8 +363,8 @@ def write_base_split(split: Dict[str, object], path: str) -> None:
 # that overlaps the scans it trained on, and every number is then inflated with nothing
 # raised. Both kinds of checkpoint sit next to a file that names their partition:
 #
-#   T_star.pt           <- fold_bn writes ptq_split.json into the same directory
-#   checkpoint_best.pt  <- train writes training_split.json into the same directory
+#   a teacher checkpoint  <- ptq_split.json in the same directory
+#   checkpoint_best.pt    <- training_split.json (write_training_split) in the same directory
 #
 # so the check needs no change to the checkpoint format.
 
@@ -397,7 +394,7 @@ def checkpoint_split_id(ckpt_path: str):
         with open(student) as fh:
             blob = json.load(fh)
         if not blob.get("split_id"):
-            raise SystemExit(f"{student} carries no split_id (METHOD H)")
+            raise SystemExit(f"{student} carries no split_id")
         return blob["split_id"]
     teacher = os.path.join(d, "ptq_split.json")
     if os.path.exists(teacher):
@@ -408,7 +405,7 @@ def checkpoint_split_id(ckpt_path: str):
 def assert_checkpoint_split(ckpt_path: str, split: Dict[str, object], *, tag: str) -> None:
     """Refuse a checkpoint built under a different partition than `split`.
 
-    Unknown (no file beside it) is fatal too (METHOD H): an unverifiable checkpoint is
+    Unknown (no file beside it) is fatal too: an unverifiable checkpoint is
     treated like a mismatched one.
     """
     have = checkpoint_split_id(ckpt_path)
@@ -416,8 +413,7 @@ def assert_checkpoint_split(ckpt_path: str, split: Dict[str, object], *, tag: st
     if have is None:
         raise SystemExit(
             f"[{tag}] {ckpt_path} has no {TRAINING_SPLIT} or ptq_split.json beside it, so "
-            f"the split it was built under cannot be verified against {want} (METHOD H: "
-            f"there is no unstamped path).")
+            f"the split it was built under cannot be verified against {want}.")
     if have != want:
         raise SystemExit(
             f"[{tag}] {ckpt_path} was built under split {have}, but this stage runs split "
@@ -428,7 +424,7 @@ def assert_checkpoint_split(ckpt_path: str, split: Dict[str, object], *, tag: st
               f"{os.path.basename(ckpt_path)} verified against split {want}")
 
 
-# ── condition admission (METHOD A5) ────────────────────────────────────────
+# ── condition admission ───────────────────────────────────────────────────
 #
 # Replicate splits are drawn purely at random: no draw is rejected. A condition is ADMITTED
 # only if it clears `n_pos >= min_pos and n_neg >= min_neg` (with -1 masked) on EVERY
@@ -436,8 +432,7 @@ def assert_checkpoint_split(ckpt_path: str, split: Dict[str, object], *, tag: st
 # stage reads. Label counts only: no feature, no AUROC, exists when the list is fixed. The
 # archive instead rejected a whole draw that starved a frozen condition.
 
-# The archive's threshold. METHOD A5: the threshold is OPEN (data talk); these are defaults
-# passed explicitly through the CLI, and the value used is written into the file.
+# Defaults, passed explicitly through the CLI; the value used is written into the file.
 MIN_POS = 50
 MIN_NEG = 50
 
@@ -466,9 +461,9 @@ def admitted_conditions(counts_by_replicate, min_pos: int, min_neg: int) -> List
 
 
 def official_admission(names, labels, label_names, official, min_pos: int, min_neg: int):
-    """Counts on official val and on official test, and the conditions admitted on BOTH
-    (METHOD A5, 2026-11-11): the probe is fit on val and scored on test, so it needs
-    positives and negatives on each. Label counts only. Returns `(counts, admitted)`, with
+    """Counts on official val and on official test, and the conditions admitted on BOTH:
+    the probe is fit on val and scored on test, so it needs positives and negatives on
+    each. Label counts only. Returns `(counts, admitted)`, with
     counts = {"val": {cond: (pos, neg)}, "test": {...}} over every label column."""
     pos = {n: i for i, n in enumerate(names)}
     counts = {}
@@ -505,23 +500,22 @@ def main():
     ap.add_argument("--out", required=True, help="parent directory for r1..rN")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--official", action="store_true",
-                      help="Merlin's official train/val/test column (METHOD A3, Pillar-0): "
+                      help="Merlin's official train/val/test column (Pillar-0): "
                            "holdout = test, val = val, fit pool = train; admission on val "
                            "AND test")
     mode.add_argument("--n-holdout", type=int, default=None,
-                      help="random scan-level holdout of this size per replicate (the "
-                           "2026-11-02 design; not Pillar-0's since 2026-11-11)")
+                      help="random scan-level holdout of this size per replicate")
     ap.add_argument("--n-earlystop", type=int, default=N_EARLYSTOP,
                     help="--official: val scans drawn per replicate for the student's "
-                         "label-free early stopping (METHOD C5: 1000)")
+                         "label-free early stopping")
     ap.add_argument("--reports", default=None,
                     help="--official: override the reports table holding the Split column")
     ap.add_argument("--replicates", type=int, default=3, choices=range(1, 101),
                     metavar="N")
     ap.add_argument("--min-pos", type=int, default=MIN_POS,
-                    help="admission threshold (METHOD A5: 50/50, agreed 2026-11-09)")
+                    help="admission threshold (positives)")
     ap.add_argument("--min-neg", type=int, default=MIN_NEG,
-                    help="admission threshold (METHOD A5: 50/50, agreed 2026-11-09)")
+                    help="admission threshold (negatives)")
     ap.add_argument("--labels", default=None, help="override the labels CSV")
     args = ap.parse_args()
 
@@ -553,7 +547,7 @@ def main():
         splits = [(seed, make_official_base_split(names, official, seed, args.n_earlystop),
                    None) for seed in range(1, args.replicates + 1)]
         rule = ("n_pos >= min_pos and n_neg >= min_neg, -1 masked, on official val and on "
-                "official test (METHOD A5, 2026-11-11)")
+                "official test")
         extra = {"partition": "merlin_official", "n_holdout": sizes["test"],
                  "n_val": sizes["val"],
                  "counts": {p: {c: list(cnt[c]) for c in admitted}
@@ -566,7 +560,7 @@ def main():
             n_replicates=args.replicates, min_pos=args.min_pos, min_neg=args.min_neg)
         manifest["n_holdout"] = args.n_holdout
         rule = ("n_pos >= min_pos and n_neg >= min_neg, -1 masked, on every "
-                "replicate's holdout (METHOD A5)")
+                "replicate's holdout")
         extra = {"n_holdout": args.n_holdout}
 
     for i, (seed, split, counts_r) in enumerate(splits, start=1):

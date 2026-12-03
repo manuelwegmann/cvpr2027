@@ -1,8 +1,7 @@
 """Figure: the sampled RSQR student vs the teacher run through training without weight updates.
 
-The layout of plot_obs_ranges.py, with the baseline of README "Follow-up: the teacher run
-through training without weight updates" (2026-11-25). Both models are evaluated the same
-way: private BN per cell formed during the (same) training loop, activation ranges from the
+The layout of plot_obs_ranges.py, against the teacher run through training without weight
+updates (`train --no-weight-updates`). Both models are evaluated the same way: private BN per cell formed during the (same) training loop, activation ranges from the
 checkpoint's training observers (`extract --ranges observers`), FP with the published
 statistics.
 
@@ -19,12 +18,27 @@ The published teacher's rows of the two evaluations are checked to be identical 
     (dots) and mean (bar, number above its cloud). Paired: same folds per condition.
 
 Writes runs/privbn_lowbit_teacher_noupdate/eval_qw_obs_ranges/noupdate_vs_sampled_auroc.{pdf,png}.
+
+--setup a2_1pass: the same figure for the a2_1pass student (w 2-8 x a 2-8, one pass) against
+the teacher run through that training without weight updates, at fp and its 8 cells:
+  teacher   runs/privbn_lowbit_a2_1pass_noupdate/eval_qw_obs_ranges (model "student")
+  sampled   runs/privbn_lowbit_a2_1pass/eval_qw (model "student")
+Writes runs/privbn_lowbit_a2_1pass_noupdate/eval_qw_obs_ranges/noupdate_vs_sampled_auroc.{pdf,png}.
+
+--setup main3: the sampled student trained for 3 passes (main3) against the same student
+trained for 1 pass (the main run) as the reference, at fp and the 4 main cells; (b) is the
+3-pass student's change from the 1-pass one:
+  reference runs/privbn_lowbit/eval_qw_obs_ranges (model "student")
+  sampled   runs/privbn_lowbit_main3/eval_qw (model "student")
+Writes runs/privbn_lowbit_main3/eval_qw/one_vs_three_passes_auroc.{pdf,png}.
+
 From rsqr_gefion/:
 
     PYTHONPATH=addons/privbn_lowbit:addons/backbone_compare:addons/backbone_compare/.pylib:. \
-      .venv/bin/python addons/privbn_lowbit/plot_noupdate.py
+      .venv/bin/python addons/privbn_lowbit/plot_noupdate.py [--setup a2_1pass|main3]
 """
 
+import argparse
 from pathlib import Path
 
 import matplotlib
@@ -46,6 +60,35 @@ CELLS = ["fp", "w8a8", "w4a4", "w2a8", "w2a4"]
 LABEL = {"fp": "FP", "w8a8": "W8A8", "w4a4": "W4A4", "w2a8": "W2A8", "w2a4": "W2A4"}
 OUT = EVALS["teacher"] / "noupdate_vs_sampled_auroc"
 SEED = 0
+FIGSIZE = (7.4, 2.7)
+REF_WORD = "teacher"            # what (b) measures the change from
+OUT_NAME = "noupdate_vs_sampled_auroc"
+
+# --setup: which pair of runs. 'main' is the module defaults above.
+SETUPS = {
+    "a2_1pass": dict(
+        EVALS={"teacher": R / "privbn_lowbit_a2_1pass_noupdate" / "eval_qw_obs_ranges",
+               "sampled": R / "privbn_lowbit_a2_1pass" / "eval_qw"},
+        ARMS={"teacher": ("Teacher, no weight updates", "#9a9893"),
+              "sampled": ("PRoSD, sampled bit widths (w 2–8 × a 2–8)", "#6250d6")},
+        CELLS=[*CELLS, "w8a2", "w4a2", "w2a2", "w3a3"],
+        LABEL={**LABEL, "w8a2": "W8A2", "w4a2": "W4A2", "w2a2": "W2A2", "w3a3": "W3A3"},
+        FIGSIZE=(11.0, 2.9)),
+    "main3": dict(
+        EVALS={"teacher": R / "privbn_lowbit" / "eval_qw_obs_ranges",
+               "sampled": R / "privbn_lowbit_main3" / "eval_qw"},
+        ARMS={"teacher": ("PRoSD, 1 pass (1,896 steps)", "#a99ee6"),
+              "sampled": ("PRoSD, 3 passes (5,688 steps)", "#6250d6")},
+        REF_WORD="1 pass", OUT_NAME="one_vs_three_passes_auroc"),
+}
+
+
+def configure(setup):
+    if setup == "main":
+        return
+    g = globals()
+    g.update(SETUPS[setup])
+    g["OUT"] = (EVALS["sampled"] if setup == "main3" else EVALS["teacher"]) / OUT_NAME
 
 
 def minus(s):
@@ -79,13 +122,16 @@ def random_floor(conds):
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--setup", choices=("main", *SETUPS), default="main")
+    configure(ap.parse_args().setup)
     a = load()
     floor = random_floor(list(a["teacher"].index))
     n_cond = len(a["teacher"])
     plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 8,
                          "axes.labelcolor": INK, "text.color": INK,
                          "pdf.fonttype": 42, "ps.fonttype": 42})
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.4, 2.7),
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=FIGSIZE,
                                    gridspec_kw={"width_ratios": [1.15, 1], "wspace": 0.3})
 
     # (a) mean AUROC: two columns per precision, value printed vertically above each.
@@ -126,8 +172,8 @@ def main():
     ax2.set_xlim(-0.5, len(CELLS) - 0.5)
     span = hi - lo
     ax2.set_ylim(lo - 0.06 * span, hi + 0.16 * span)    # headroom for the mean row
-    ax2.set_ylabel("AUROC change from teacher")
-    ax2.set_title("(b) Change from teacher, same precision", loc="left", fontsize=8,
+    ax2.set_ylabel(f"AUROC change from {REF_WORD}")
+    ax2.set_title(f"(b) Change from {REF_WORD}, same precision", loc="left", fontsize=8,
                   color=INK)
     style(ax2)
 

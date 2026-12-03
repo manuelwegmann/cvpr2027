@@ -11,24 +11,21 @@
 # weights). EVAL_ONLY=1 queues no training: the student's branch starts at once from the
 # existing <out>/train/checkpoint_best.pt (or <out>/smoke/train/ with SMOKE=1).
 #
-# Before, once (CPU, seconds): the scan and condition lists (README.md, "Run").
+# Before, once (CPU, seconds): the scan and condition lists (`scans` step, README.md).
 #
 # Jobs (all afterok):
 #   train            student (1 GPU)  ─> select_student ─> extract_student ─┐
 #   select_teacher   (1 GPU)          ─> extract_teacher ──────────────────┴─> probe (CPU)
 # The teacher branch needs nothing from training and runs beside it.
 #
-# Resources. Loading a Merlin scan is CPU-bound (~4.2 s single-threaded, 84 % of it
-# decompressing and reading the NIfTI; profiled 2026-11-18). The BN pilot's 24 workers on
-# 28 CPUs fed ~0.31 s/scan, so its 2.7 s steps waited on data; the GPU part of a step is
-# 1.6 s with the MSE weight clip (bench job 541199). Training therefore gets 48 workers on
-# 56 CPUs (~0.16 s/scan expected, i.e. GPU-bound) and more memory for them; the smoke run
-# measures s/step and MaxRSS. Override with TRAIN_CPUS / TRAIN_WORKERS / TRAIN_MEM.
+# Resources. Loading a Merlin scan is CPU-bound (~4.2 s single-threaded, mostly
+# decompressing and reading the NIfTI); 24 workers feed ~0.31 s/scan, while the GPU part of
+# a step is ~1.6 s with the MSE weight clip. Training therefore gets 48 workers on 56 CPUs
+# (GPU-bound) and memory for them; the smoke run measures s/step and MaxRSS. Override with TRAIN_CPUS / TRAIN_WORKERS / TRAIN_MEM.
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 OUT=${OUT:-$R/runs/privbn_lowbit}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
@@ -53,7 +50,7 @@ for f in features/teacher.npz features/student.npz; do
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/privbn_lowbit
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

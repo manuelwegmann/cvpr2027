@@ -1,10 +1,9 @@
-"""GPU smoke test on the real backbones (ROADMAP "Before publishing"; METHOD B1b, C4).
+"""GPU smoke test on a real backbone.
 
     python scripts/gpu_smoke.py --model pillar0
-    python scripts/gpu_smoke.py --model stl10_vit_b16
 
 The CPU suite runs the coverage guard and the stochastic-layer check on a tiny backbone and
-on a CPU ViT; this runs them on the real models, on a GPU, on real inputs, through the same
+on a CPU ViT; this runs them on a real model, on a GPU, on real inputs, through the same
 code paths training and extraction use. Per model:
 
   c4        no active dropout / stochastic-depth layer (what `rsqr.fit` refuses)
@@ -17,17 +16,13 @@ code paths training and extraction use. Per model:
   cost      median W4A4 forward time with and without the guard (the open decision on
             the guard's cost), and peak GPU memory
 
-Run it as the training jobs run (examples/pillar0_seeds.sh), with
-PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: without it fragmentation alone can push the
-Pillar-0 training step over an A40's memory.
+Run it with PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True: without it fragmentation alone
+can push the Pillar-0 training step over an A40's memory.
 
 Pillar-0 is built from the published weights with their own BatchNorm statistics folded
-(exact algebra), i.e. the same architecture as a T*, which is what every Pillar-0 job trains
-and evaluates (METHOD C6). It matters for memory: the stem's BatchNorms sit on
-full-resolution activations of the 384^3 volume and each saves its fp32 input for backward;
-unfolded, the training step does not fit on an A40 (jobs 6250, 6256), folded it is the
-step the archive's replicates trained with on A40s. Exits non-zero if any check fails.
-Writes nothing.
+(exact algebra). It matters for memory: the stem's BatchNorms sit on full-resolution
+activations of the 384^3 volume and each saves its fp32 input for backward; unfolded, the
+training step does not fit on an A40. Exits non-zero if any check fails. Writes nothing.
 """
 
 import argparse
@@ -103,7 +98,7 @@ def _time(fn, reps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--model", required=True, help="pillar0 | stl10_vit_b16 | stl10_resnet18")
+    ap.add_argument("--model", required=True, help="a backbone in rsqr_eval.models (pillar0)")
     ap.add_argument("--n", type=int, default=2, help="real inputs (batches) to calibrate on")
     ap.add_argument("--batch-size", type=int, default=None,
                     help="default 1 for pillar0, 8 otherwise")
@@ -132,11 +127,11 @@ def main(argv=None):
 
     t0 = time.perf_counter()
     model = backbone.build_model().to(dev).eval()     # adapter asserts (SDPA / fused) run here
-    if args.model == "pillar0":                       # T*'s architecture (see the docstring)
+    if args.model == "pillar0":                       # BN folded (see the docstring)
         print(f"[smoke] folded {ptq.fold_batchnorm(model)} BatchNorm layers (published stats)")
     # The student is copied BEFORE any forward, as `rsqr.fit` copies it from a fresh model:
     # Pillar-0's RelativePosEmb memoizes its cpb_mlp output on the first eval-mode forward
-    # (METHOD B6), and a copy carrying that memo would skip cpb_mlp while the observers are
+    # (exempt at 8 bit), and a copy carrying that memo would skip cpb_mlp while the observers are
     # seeded, then run it unseeded once training mode clears the memo.
     student = copy.deepcopy(model)
     print(f"[smoke] built in {time.perf_counter() - t0:.0f} s, "

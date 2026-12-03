@@ -1,7 +1,6 @@
 """Figure: published Merlin vs both RSQR students with their training activation ranges.
 
-The layout of pbl_figure.py, with the follow-up of README "Follow-up: activation ranges from
-training" (2026-11-25) worked in. Both students use their checkpoint's training observers as
+Both students use their checkpoint's training observers as
 activation ranges (`extract --ranges observers`) and private BN per cell:
 
   sampled   trained private statistics at every cell,

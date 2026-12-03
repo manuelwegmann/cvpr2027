@@ -1,4 +1,4 @@
-"""Attention probabilities P on the linear grid (METHOD B5, B11).
+"""Attention probabilities P on the linear grid.
 
 P is quantized like every other activation entering a matmul: the affine grid of
 `_fake_quant_affine`, with a range calibrated from its own histogram at evaluation and

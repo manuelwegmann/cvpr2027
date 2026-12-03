@@ -1,4 +1,4 @@
-"""Step mode of `rsqr.fit` (METHOD A4/C2b/C5, Pillar-0 2026-11-11).
+"""Step mode of `rsqr.fit`.
 
 The promises: exactly `max_steps` optimizer steps; the cosine over `max_steps`, stepped
 after every optimizer step (reaching 0 at the last); validation after every `val_every`
@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import importlib                                                         # noqa: E402
 
 F = importlib.import_module("rsqr.fit")    # the module; `rsqr.fit` the attribute is the function
-from test_finetune import tb                                           # noqa: E402,F401
+
 
 LR = 1e-3
 
@@ -140,23 +140,7 @@ def test_epoch_mode_is_unchanged_when_no_step_knob_is_given(tmp_path, tb):
     assert all("step" not in r for r in res["loss_curve"])
 
 
-def test_train_passes_the_step_budget_and_refuses_half_of_it(tmp_path, monkeypatch, tb):
-    import rsqr
-    from rsqr_eval import train
-    from test_official_split import _official_tiny_split, _train_argv
-    p, _ = _official_tiny_split(tmp_path, tb)
-    seen = {}
-    monkeypatch.setattr(rsqr, "fit", lambda model, ds, **kw: seen.update(kw))
-    monkeypatch.setattr(sys, "argv", _train_argv(p, tmp_path / "s", "--max-steps", "36540",
-                                                 "--val-every", "3654", "--patience", "3"))
-    train.main()
-    assert (seen["max_steps"], seen["val_every"], seen["patience"]) == (36540, 3654, 3)
-    monkeypatch.setattr(sys, "argv", _train_argv(p, tmp_path / "t", "--max-steps", "10"))
-    with pytest.raises(SystemExit, match="go together"):
-        train.main()
-
-
-# ── review additions (each caught a surviving planted bug) ──────────────────
+# ── more schedule checks ──────────────────────────────────────────────────────
 def _record(monkeypatch):
     """Wrap `_train_steps`: record the cache positions trained on and the LR after every
     optimizer step."""

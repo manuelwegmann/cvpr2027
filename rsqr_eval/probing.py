@@ -94,19 +94,6 @@ def oof_scores(X, y, C, folds, estimator=pipeline) -> np.ndarray:
     return s
 
 
-def oof_predictions(X, y, C, folds, estimator=pipeline) -> np.ndarray:
-    """Out-of-fold class predictions -- the multiclass sibling of `oof_scores`.
-
-    `LogisticRegression` is multinomial on a multiclass `y` without any change of estimator,
-    so the balanced-accuracy path and the binary AUROC path differ only in what is read off
-    the fitted model: `predict` here, `decision_function` there.
-    """
-    p = np.zeros(len(y), dtype=int)
-    for tr, te in folds:
-        p[te] = estimator(C).fit(X[tr], y[tr]).predict(X[te])
-    return p
-
-
 def nested_auc(X, y, fold_sets, inner_folds: int, seed: int) -> Tuple[float, float]:
     """AUROC with C chosen by inner-fold CV — never sees the scores it is judged on."""
     aucs = []
@@ -158,7 +145,7 @@ def evaluate_cell(X, y, fold_sets, C_grid: Sequence[float] = C_GRID,
 
 def val_fit_auc(Xv, yv, Xt, yt, fold_sets, C_grid: Sequence[float] = C_GRID,
                 estimator=pipeline) -> Tuple[Dict, np.ndarray]:
-    """The Pillar-0 probe (METHOD D4, decided 2026-11-11): C chosen on val, fit on val,
+    """The Pillar-0 probe: C chosen on val, fit on val,
     scored once on test.
 
     1. **Choose C on val only.** `fold_sets` are stratified folds over the VAL labels
@@ -196,33 +183,3 @@ def val_fit_auc(Xv, yv, Xt, yt, fold_sets, C_grid: Sequence[float] = C_GRID,
     return ({"best_C": best_C, "auc": auc(yt, scores), "cv_auc": means[best],
              "curve": {f"{c:g}": m for c, m in zip(C_grid, means)}}, scores)
 
-
-def nested_accuracy(X, y, fold_sets, inner_folds: int, seed: int) -> Tuple[float, float]:
-    """Top-1 accuracy of a multinomial linear probe, `C` chosen by inner-fold CV.
-
-    The binary `nested_auc` above is the right endpoint for the CT tables, where classes are
-    rare, wildly imbalanced and partly unlabelled. STL-10 is none of those: exactly balanced,
-    fully labelled, ten mutually exclusive natural-image classes, and top-1 accuracy is the
-    metric it is reported with.
-
-    Same estimator as the binary path -- scaler inside the pipeline, lbfgs to the global
-    optimum of a convex objective, `C` never chosen on the fold it is scored on -- so the
-    two endpoints differ only in the metric, not in how the probe is fitted.
-    """
-    accs = []
-    for i, folds in enumerate(fold_sets):
-        pred = np.zeros(len(y), dtype=int)
-        for tr, te in folds:
-            k = int(min(inner_folds, np.bincount(y[tr]).min()))
-            if k < 2:
-                C = C_GRID[len(C_GRID) // 2]
-            else:
-                inner = list(StratifiedKFold(k, shuffle=True,
-                                             random_state=seed + i).split(X[tr], y[tr]))
-                means = [np.mean([(pipeline(c).fit(X[tr][a], y[tr][a]).predict(X[tr][b])
-                                   == y[tr][b]).mean() for a, b in inner])
-                         for c in C_GRID]
-                C = C_GRID[int(np.argmax(means))]
-            pred[te] = pipeline(C).fit(X[tr], y[tr]).predict(X[te])
-        accs.append(float((pred == y).mean()))
-    return float(np.mean(accs)), float(np.std(accs, ddof=1)) if len(accs) > 1 else 0.0

@@ -195,7 +195,7 @@ def main(argv=None):
 
     prov = {
         "model": spec.name, "feat_dim": spec.feat_dim, "variants": variants,
-        "random_init": "rsqr_eval.extract.randomize(build(), seed) (METHOD D6 rule)",
+        "random_init": "rsqr_eval.extract.randomize(build(), seed)",
         "weights": spec.checkpoint, "weights_sha256": sha256(spec.checkpoint),
         "source": spec.source, "features": spec.features,
         "preprocessing": spec.preprocessing, "n_scans": len(names),

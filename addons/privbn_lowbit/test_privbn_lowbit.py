@@ -1,6 +1,6 @@
 """CPU tests of the low-bit private-BN add-on. From addons/privbn_lowbit:
 
-    PYTHONPATH=.:../bn_pilot:../backbone_compare:../backbone_compare/.pylib:../.. \
+    PYTHONPATH=.:../backbone_compare:../backbone_compare/.pylib:../.. \
       ../../.venv/bin/python -m pytest test_privbn_lowbit.py -q -p no:cacheprovider
 """
 
@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import Dataset
 
-import bn_pilot as bp
+import private_bn as pbn
 import privbn_lowbit as P
 
 rf = importlib.import_module("rsqr.fit")
@@ -49,10 +49,12 @@ def _restore(monkeypatch):
     monkeypatch.setattr(rf, "BitWidthSampler", ORIG_SAMPLER)
     monkeypatch.setattr(rf, "_OBS_INIT_BATCHES", ORIG_OBS)
     P.configure("merlin")
+    P.configure_setup("main")
     yield
     P.configure("merlin")
+    P.configure_setup("main")
     P.StepSampler.watch = ()
-    bp.Cell.now = None
+    pbn.Cell.now = None
 
 
 def _bufs(m):
@@ -78,7 +80,7 @@ def _record(monkeypatch):
     seen = []
 
     def spy(modules, spec, **kw):
-        seen.append((spec, kw, bp.Cell.now))
+        seen.append((spec, kw, pbn.Cell.now))
         from contextlib import nullcontext
         return nullcontext()
     monkeypatch.setattr(rf, "_static_quantized_forward", spy)
@@ -104,7 +106,7 @@ def test_patch_tells_the_bns_the_cell_and_restores_it(monkeypatch):
 
     class Inner:
         def __enter__(self):
-            seen.append(bp.Cell.now)
+            seen.append(pbn.Cell.now)
 
         def __exit__(self, *a):
             return False
@@ -112,14 +114,14 @@ def test_patch_tells_the_bns_the_cell_and_restores_it(monkeypatch):
     P.patch_fit()
     P.patch_fit()                                     # idempotent
     assert rf._quant_ctx._privbn_lowbit
-    bp.Cell.now = None
+    pbn.Cell.now = None
     with rf._quant_ctx(None, 3, 5, {}, False):
-        assert bp.Cell.now == (3, 5)
-    assert seen == [(3, 5)] and bp.Cell.now is None
+        assert pbn.Cell.now == (3, 5)
+    assert seen == [(3, 5)] and pbn.Cell.now is None
     with pytest.raises(ValueError):
         with rf._quant_ctx(None, 2, 4, {}, False):
             raise ValueError
-    assert bp.Cell.now is None
+    assert pbn.Cell.now is None
 
 
 class _Vols(Dataset):
@@ -147,7 +149,7 @@ def test_through_fit_mse_clip_and_private_cells(tmp_path, monkeypatch):
     monkeypatch.setattr(ptq, "weight_absmax", spy)
     cells = [(2, 4), (2, 5), (3, 4), (3, 5)]
     m = _net()
-    bp.add_private_bn(m, cells)
+    pbn.add_private_bn(m, cells)
     before = _bufs(m)
     P.patch_fit()
     s = rf.fit(m, _Vols(32, 0), w_bits=(2, 3), a_bits=(4, 5), lr=1e-2, batch_size=4,
@@ -162,7 +164,7 @@ def test_through_fit_mse_clip_and_private_cells(tmp_path, monkeypatch):
     assert moved and moved <= {P.key(c) for c in cells}
     ck = torch.load(tmp_path / "checkpoint_best.pt", weights_only=True)
     assert ck["epoch"] == -1
-    assert bp.Cell.now is None
+    assert pbn.Cell.now is None
     d = P.drift(s, cells)
     assert set(d) == {P.key(c) for c in cells}
 
@@ -176,7 +178,7 @@ def test_fixed_train_cell(tmp_path):
         P.train_ranges((1, 4))
     cells = [(2, 4), (2, 5), (3, 4), (3, 5)]
     m = _net()
-    bp.add_private_bn(m, cells)
+    pbn.add_private_bn(m, cells)
     before = _bufs(m)
     P.patch_fit()
     seen = []
@@ -198,7 +200,8 @@ def test_fixed_train_cell(tmp_path):
 
 
 
-def test_no_weight_updates_through_fit(tmp_path):
+@pytest.mark.parametrize("a_bits", [(4, 5), (2, 3)])       # (2, 3): the a2 setups' low cells
+def test_no_weight_updates_through_fit(tmp_path, a_bits):
     """train --no-weight-updates: rsqr.fit runs as training does (the same scans in the same
     order, the same cell draws for the same `random` state, every optimizer step reached),
     the drawn cells' private statistics and the observer ranges move, and no weight changes:
@@ -206,34 +209,37 @@ def test_no_weight_updates_through_fit(tmp_path):
     features stay the teacher's. A normal run beside it does change the weights. Both
     patches are undone afterwards."""
     import random
-    cells = [(2, 4), (2, 5), (3, 4), (3, 5)]
+    cells = [(w, a) for w in (2, 3) for a in a_bits]
     P.patch_fit()
 
     def run(out, no_upd):
         m = _net()
-        bp.add_private_bn(m, cells)
+        pbn.add_private_bn(m, cells)
         ref = {k: p.detach().clone() for k, p in m.named_parameters()}
         bufs = _bufs(m)
         seen = []
 
         def hook(mod, inp):                  # training forwards only; copied into fit's student
             if torch.is_grad_enabled() and mod.training:
-                seen.append((bp.Cell.now, float(inp[0].sum())))
+                seen.append((pbn.Cell.now, float(inp[0].sum())))
         m.register_forward_pre_hook(hook)
         random.seed(5)
-        with (P.no_weight_updates() if no_upd else contextlib.nullcontext({})) as rec:
-            s = rf.fit(m, _Vols(32, 0), w_bits=(2, 3), a_bits=(4, 5), lr=1e-2, batch_size=4,
+        with (P.no_weight_updates() if no_upd else contextlib.nullcontext({})) as rec, \
+                P.count_draws() as draws:
+            s = rf.fit(m, _Vols(32, 0), w_bits=(2, 3), a_bits=a_bits, lr=1e-2, batch_size=4,
                        n_train=32, max_steps=8, val_every=4, val_window=3,
                        val_dataset=_Vols(16, 1), early_stopping=False, output_dir=str(out),
                        device=torch.device("cpu"), num_workers=0, exempt=("0",))
-        return s, ref, bufs, seen, rec
+        return s, ref, bufs, seen, rec, draws
 
-    s0, ref0, _, seen0, _ = run(tmp_path / "a", False)
-    s1, ref1, bufs1, seen1, rec = run(tmp_path / "b", True)
+    s0, ref0, _, seen0, _, draws0 = run(tmp_path / "a", False)
+    s1, ref1, bufs1, seen1, rec, draws1 = run(tmp_path / "b", True)
     assert torch.optim.Adam is ORIG_ADAM and rf.BitWidthSampler is ORIG_SAMPLER
     assert len(seen1) == 8 and seen1 == seen0          # same scans, order and cells
     assert rec["optimizer_steps"] == 8
-    assert rec["cells"] == dict(collections.Counter(P.key(c) for c, _ in seen1))
+    for d, seen in ((draws0, seen0), (draws1, seen1)):     # every run counts its draws
+        assert set(d) == {P.key(c) for c in cells} and sum(d.values()) == 8
+        assert {k: n for k, n in d.items() if n} == dict(collections.Counter(P.key(c) for c, _ in seen))
     assert any(not torch.equal(p, ref0[k]) for k, p in s0.named_parameters())
     assert P._weights_unchanged(s1, ref1, tmp_path / "b" / "checkpoint_best.pt") == \
         {"returned": True, "saved": True}
@@ -241,7 +247,7 @@ def test_no_weight_updates_through_fit(tmp_path):
     for k in ("1.running_mean", "1.running_var", "4.running_var"):
         assert torch.equal(after[k], bufs1[k]), "published statistics must not move"
     moved = {k.split(".")[1].split("_")[1] for k in bufs1 if not torch.equal(bufs1[k], after[k])}
-    assert moved == set(rec["cells"])                  # exactly the drawn cells' statistics
+    assert moved == {k for k, n in draws1.items() if n}  # exactly the drawn cells' statistics
     res = json.load(open(tmp_path / "b" / "results.json"))
     assert res["observer_curve"][-1]["hi_median"] != res["observer_curve"][0]["hi_median"]
     assert all(abs(r["val_fp_cos_centred"] - 1) < 1e-6 for r in res["loss_curve"])
@@ -303,13 +309,13 @@ def test_make_scans(tmp_path, monkeypatch):
 def _tiny_models():
     teacher = _net(0)
     student = copy.deepcopy(teacher)
-    bp.add_private_bn(student, P.GRID_CELLS)
+    pbn.add_private_bn(student, P.GRID_CELLS)
     with torch.no_grad():
         for p in student.parameters():
             if p.requires_grad:
                 p.add_(0.01 * torch.randn_like(p))
         for mod in student.modules():               # give the eval cells their own stats
-            if isinstance(mod, bp.PrivateBN):
+            if isinstance(mod, pbn.PrivateBN):
                 for c in P.EVAL_CELLS:
                     mean, var = mod.stats(c)
                     mean.add_(0.2 * c[0] / 8)
@@ -405,6 +411,17 @@ def test_select_extract_probe_report(tiny):
     assert "Activation clip" in md and "upper range" in md
     assert not (P._root(args) / "summary.md").exists()           # all of it in eval_qw/
 
+    # --compare: another run's probe results set beside this run's (here this run's rows,
+    # the student's AUROCs raised by 0.01; the teacher's are equal, so the check reads 0)
+    other = r.copy()
+    other.loc[other.model == "student", "auroc"] += 0.01
+    other.to_csv(P._root(args) / "other.csv", index=False)
+    P.report(argparse.Namespace(**{**vars(args), "compare": [f"S={P._root(args) / 'other.csv'}"]}))
+    md = (root / "summary.md").read_text()
+    assert "## Beside the students" in md and "| S |" in md
+    assert "+0.010 / " in md                                          # S − this student
+    assert "S 0." in md                                               # teacher check: 0
+
 
 def test_extract_fp_and_cell_rows_match_direct_forwards(tiny):
     """Row content: fp = the model as is (published BN); a cell = quantized_forward with that
@@ -421,16 +438,16 @@ def test_extract_fp_and_cell_rows_match_direct_forwards(tiny):
     n0 = lists["val"][:4]
     vols = [x for x, _ in P._loader(n0, args, 4)][0]
     with torch.no_grad():
-        bp.Cell.now = None
+        pbn.Cell.now = None
         assert np.allclose(z["X_fp"][:4], net(vols).numpy(), atol=1e-5)
         c = (2, 4)
         sel = json.load(open(root / "selection.student.json"))["cells"]["w2a4"]["clip"]
         cal = Calibration.load(str(root / "calib" / "student.w2a4.npz"))
-        bp.Cell.now = c
+        pbn.Cell.now = c
         with quantized_forward([net], P.qspec(c, sel), cal, exempt=P.EXEMPT,
                                exempt_bits=P.EXEMPT_BITS):
             ref = net(vols).numpy()
-        bp.Cell.now = None
+        pbn.Cell.now = None
     assert np.allclose(z["X_w2a4"][:4], ref, atol=1e-5)
     assert not np.allclose(z["X_w2a4"][:4], z["X_fp"][:4], atol=1e-3)
 
@@ -438,23 +455,23 @@ def test_extract_fp_and_cell_rows_match_direct_forwards(tiny):
 def test_histograms_recorded_with_the_cells_quantized_weights(tiny):
     """The saved histograms equal a calibrate() pass inside a weight-only quantized_forward
     at that cell (Cell.now set), and differ from the FP-weight pass the first full run used.
-    That pass gave the trained student constant features at w <= 4 (2026-11-18)."""
+    That pass gives a trained student constant features at w <= 4."""
     from rsqr.ptq import Calibration, calibrate, quantized_forward, QuantSpec
     args, nets = tiny
     a = argparse.Namespace(**{**vars(args), "model": "student"})
     P.select(a)
-    assert bp.Cell.now is None
+    assert pbn.Cell.now is None
     net = nets["student"]
     xs = [x for x, _ in P._loader(P._lists(args)["calib"], args)]
     c = (2, 4)
     saved = Calibration.load(str(P._eval_root(args) / "calib" / "student.w2a4.npz"))
     with torch.no_grad():
-        bp.Cell.now = c
+        pbn.Cell.now = c
         with quantized_forward([net], QuantSpec(w_bits=2, a_bits=None, w_policy="mse"), None,
                                exempt=P.EXEMPT, exempt_bits=P.EXEMPT_BITS):
             ref = calibrate(net, [(x,) for x in xs], n_batches=-1)
         fpw = calibrate(net, [(x,) for x in xs], n_batches=-1)
-        bp.Cell.now = None
+        pbn.Cell.now = None
     assert set(saved.hists) == set(ref.hists)
     for k in ref.hists:
         assert np.allclose(saved.hists[k].counts, ref.hists[k].counts)
@@ -464,9 +481,9 @@ def test_histograms_recorded_with_the_cells_quantized_weights(tiny):
     later = [k for k in ref.hists if k != first_conv]
     assert any(not np.allclose(saved.hists[k].counts, fpw.hists[k].counts) for k in later)
     # record_histograms restores whatever cell was set before it.
-    bp.Cell.now = (8, 8)
+    pbn.Cell.now = (8, 8)
     P.record_histograms(net, c, xs[:1], torch.device("cpu"))
-    assert bp.Cell.now == (8, 8)
+    assert pbn.Cell.now == (8, 8)
 
 
 # ── Pillar-0: batch 1 x 8 accumulated, one cell per step, cached MSE ranges ──
@@ -554,7 +571,7 @@ def _cells_seen(net):
 
     def hook(mod, inp):
         if torch.is_grad_enabled() and mod.training:
-            seen.append(bp.Cell.now)
+            seen.append(pbn.Cell.now)
     net.register_forward_pre_hook(hook)
     return seen
 
@@ -631,6 +648,223 @@ def test_make_scans_same_as(tmp_path, monkeypatch):
         P.make_scans(tmp_path / "q", quant_scans=q, same_as=tmp_path / "other.json")
 
 
+# ── setup a2: a 2-8, 3 passes, extra evaluation cells ──────────────────────
+
+def test_setup_a2_grid_cells_and_back():
+    P.configure_setup("a2")
+    assert P.SETUP == "a2" and P.PASSES == 3 and P.A_GRID == (2, 8)
+    assert len(P.GRID_CELLS) == 49 and {a for _, a in P.GRID_CELLS} == set(range(2, 9))
+    assert [P.key(c) for c in P.EVAL_CELLS] == ["w8a8", "w4a4", "w2a8", "w2a4", "w8a2", "w4a2",
+                                                 "w2a2", "w3a3"]
+    assert set(P.EVAL_CELLS) <= set(P.GRID_CELLS)
+    assert P.N_ES == 392 and P.N_SELECT == 256 and P.LR == 1e-5 and P.ROUNDS == 8
+    steps = 3 * (15175 // 8)
+    assert steps == 5688 and -(-steps // P.ROUNDS) == 711
+    assert P.parse_cell("w3a3") == (3, 3) and P.parse_cell("w2a2") == (2, 2)
+    m = _net()
+    assert pbn.add_private_bn(m, P.GRID_CELLS) == 2
+    assert P.drift(m).keys() == {P.key(c) for c in P.GRID_CELLS}       # default: this grid
+    P.configure_setup("main")
+    assert len(P.GRID_CELLS) == 35 and P.N_ES == 280 and P.PASSES == 1
+    assert [P.key(c) for c in P.EVAL_CELLS] == ["w8a8", "w4a4", "w2a8", "w2a4"]
+    with pytest.raises(SystemExit):
+        P.parse_cell("w2a2")
+
+
+def test_setup_main3_is_main_for_three_passes():
+    P.configure_setup("main3")
+    try:
+        assert P.SETUP == "main3" and P.PASSES == 3 and P.A_GRID == (4, 8)
+        assert len(P.GRID_CELLS) == 35 and P.N_ES == 280
+        assert [P.key(c) for c in P.EVAL_CELLS] == ["w8a8", "w4a4", "w2a8", "w2a4"]
+        with pytest.raises(SystemExit):
+            P.parse_cell("w2a2")
+    finally:
+        P.configure_setup("main")
+
+
+def _scan_lists(tmp_path, monkeypatch, n_val=800):
+    import pandas as pd
+    import bbc.scans
+    train = [f"t{i:05d}" for i in range(500)]
+    val = [f"v{i:05d}" for i in range(n_val)]
+    test = [f"s{i:05d}" for i in range(600)]
+    calib = sorted(np.random.default_rng(1).choice(val, 64, replace=False).tolist())
+    q = tmp_path / "q.json"
+    json.dump({"val": val, "test": test, "calib": calib}, open(q, "w"))
+    monkeypatch.setattr(P, "_official", lambda: (train, val, test))
+    monkeypatch.setattr(bbc.scans, "admit", lambda names, *a, **k: (
+        ["a"], pd.DataFrame({"condition": ["a"], "n_pos": [1], "n_neg": [1]})))
+    return q
+
+
+def test_make_scans_a2_extends_es_and_keeps_select(tmp_path, monkeypatch):
+    """a2's lists: main's es plus the next 112 of the draw after select; train, val, test,
+    calib and select equal to main's; marked 'setup': 'a2'. Main's file is unchanged by the
+    rewrite (no 'setup' key, es = the first 280)."""
+    q = _scan_lists(tmp_path, monkeypatch)
+    P.make_scans(tmp_path / "m", quant_scans=q)
+    m = json.load(open(tmp_path / "m" / "scans.json"))
+    assert "setup" not in m and len(m["es"]) == 280
+    rest = sorted(set(m["val"]) - set(m["calib"]))
+    perm = np.random.default_rng(P.SEED).permutation(rest).tolist()
+    assert m["es"] == sorted(perm[:280]) and m["select"] == sorted(perm[280:536])
+    P.configure_setup("a2")
+    P.make_scans(tmp_path / "a", quant_scans=q, same_as=tmp_path / "m" / "scans.json")
+    a = json.load(open(tmp_path / "a" / "scans.json"))
+    assert a["setup"] == "a2" and len(a["es"]) == 392
+    assert a["es"] == sorted(perm[:280] + perm[536:648])
+    for k in ("train", "val", "test", "calib", "select"):
+        assert a[k] == m[k], k
+    for x, y in (("es", "select"), ("es", "calib"), ("select", "calib")):
+        assert not set(a[x]) & set(a[y]), (x, y)
+    bad = dict(m, select=m["select"][1:] + [m["es"][0]])               # select must match
+    json.dump(bad, open(tmp_path / "bad.json", "w"))
+    with pytest.raises(SystemExit, match="differ"):
+        P.make_scans(tmp_path / "b", quant_scans=q, same_as=tmp_path / "bad.json")
+    with pytest.raises(SystemExit, match="es scans"):                  # too few val scans
+        P.make_scans(tmp_path / "c", quant_scans=_scan_lists(tmp_path, monkeypatch, 700))
+
+
+def test_setup_a2_1pass_is_a2_for_one_pass(tmp_path, monkeypatch):
+    """a2_1pass: a2's grid, evaluation cells and lists (es 392, select as main's), 1 pass;
+    its lists pass --same-as main's and are a2's exactly except the setup mark."""
+    P.configure_setup("a2")
+    cells, ev = list(P.GRID_CELLS), list(P.EVAL_CELLS)
+    q = _scan_lists(tmp_path, monkeypatch)
+    P.make_scans(tmp_path / "a", quant_scans=q)
+    P.configure_setup("main")
+    P.make_scans(tmp_path / "m", quant_scans=q)
+    P.configure_setup("a2_1pass")
+    assert P.PASSES == 1 and P.GRID_CELLS == cells and P.EVAL_CELLS == ev and P.N_ES == 392
+    P.make_scans(tmp_path / "p", quant_scans=q, same_as=tmp_path / "m" / "scans.json")
+    a = json.load(open(tmp_path / "a" / "scans.json"))
+    p = json.load(open(tmp_path / "p" / "scans.json"))
+    lists = ("train", "val", "test", "calib", "es", "select")
+    assert p["setup"] == "a2_1pass" and all(p[k] == a[k] for k in lists)
+    with pytest.raises(SystemExit, match="--setup a2_1pass"):
+        P.configure_setup("a2")
+        P._lists(argparse.Namespace(out=str(tmp_path / "p"), smoke=False))
+
+
+def test_make_scans_main3_equals_main(tmp_path, monkeypatch):
+    """main3's lists are main's, every one (es too), marked 'setup': 'main3'; --same-as
+    main's file passes, and steps of main refuse them (and main3's steps refuse main's)."""
+    q = _scan_lists(tmp_path, monkeypatch)
+    P.make_scans(tmp_path / "m", quant_scans=q)
+    m = json.load(open(tmp_path / "m" / "scans.json"))
+    P.configure_setup("main3")
+    try:
+        P.make_scans(tmp_path / "t", quant_scans=q, same_as=tmp_path / "m" / "scans.json")
+        t = json.load(open(tmp_path / "t" / "scans.json"))
+        assert t["setup"] == "main3"
+        for k in ("train", "val", "test", "calib", "es", "select"):
+            assert t[k] == m[k], k
+        ns = lambda out: argparse.Namespace(out=str(out), smoke=False)  # noqa: E731
+        with pytest.raises(SystemExit, match="--setup main"):
+            P._lists(ns(tmp_path / "m"))
+    finally:
+        P.configure_setup("main")
+    with pytest.raises(SystemExit, match="--setup main3"):
+        P._lists(argparse.Namespace(out=str(tmp_path / "t"), smoke=False))
+
+
+def test_steps_refuse_lists_of_another_setup(tmp_path, monkeypatch):
+    q = _scan_lists(tmp_path, monkeypatch)
+    P.make_scans(tmp_path / "m", quant_scans=q)
+    P.configure_setup("a2")
+    P.make_scans(tmp_path / "a", quant_scans=q)
+    ns = lambda out: argparse.Namespace(out=str(out), smoke=False)      # noqa: E731
+    assert len(P._lists(ns(tmp_path / "a"))["es"]) == 392
+    with pytest.raises(SystemExit, match="--setup main"):
+        P._lists(ns(tmp_path / "m"))
+    P.configure_setup("main")
+    assert len(P._lists(ns(tmp_path / "m"))["es"]) == 280
+    with pytest.raises(SystemExit, match="--setup a2"):
+        P._lists(ns(tmp_path / "a"))
+    with pytest.raises(SystemExit, match="--setup a2"):
+        P.report(argparse.Namespace(out=str(tmp_path / "a"), smoke=False, eval_dir=None,
+                                    models=None, compare=None))
+    with pytest.raises(SystemExit, match="Merlin's"):
+        P.main(["report", "--out", str(tmp_path / "a"), "--backbone", "pillar0",
+                "--setup", "a2"])
+
+
+@pytest.mark.parametrize("setup,a_lo,n_es,passes", [("a2", 2, 392, 3), ("main3", 4, 280, 3),
+                                                    ("a2_1pass", 2, 392, 1)])
+@pytest.mark.parametrize("smoke", [False, True])
+def test_train_hands_fit_three_passes_over_the_same_scans(tmp_path, monkeypatch, smoke, setup,
+                                                          a_lo, n_es, passes):
+    """train --setup a2 / main3 / a2_1pass: fit gets the a 2-8 / 4-8 / 2-8 grid, 3 / 3 / 1
+    x 1,896 steps over the same 15,168 scans as main (smoke: x 40 over 320), validation
+    every 711 / 711 / 237 steps (smoke 20 per pass) on 392 / 280 / 392 es scans; status.json
+    records the setup and passes."""
+    import types
+    import bbc.extract
+    import bbc.models
+    P.configure_setup(setup)
+    lists = {"train": [f"t{i:05d}" for i in range(15175)], "es": [f"e{i}" for i in range(n_es)]}
+    if smoke:
+        lists["train"] = lists["train"][:P.SMOKE_STEPS * P.BATCH]
+    monkeypatch.setattr(P, "_lists", lambda a: lists)
+    monkeypatch.setattr(P, "_paths", lambda: None)
+    monkeypatch.setattr(P, "build", lambda m: _net())
+    monkeypatch.setattr(bbc.models, "get", lambda name: types.SimpleNamespace(preprocess=None))
+    monkeypatch.setattr(bbc.extract, "_Scans", lambda names, paths, pre: list(names))
+    got = {}
+
+    def fake_fit(model, dataset, **kw):
+        got.update(kw, dataset=dataset)
+        return model
+    monkeypatch.setattr(rf, "fit", fake_fit)
+    P.train(argparse.Namespace(out=str(tmp_path), smoke=smoke, workers=0, prefetch=2,
+                               train_cell=None, no_weight_updates=False))
+    per_pass = 40 if smoke else 1896
+    assert got["w_bits"] == (2, 8) and got["a_bits"] == (a_lo, 8)
+    assert got["max_steps"] == passes * per_pass and got["n_train"] == 8 * per_pass
+    assert got["val_every"] == (20 * passes if smoke else -(-passes * per_pass // 8))
+    assert len(got["val_dataset"]) == n_es
+    assert got["val_window"] > -(-got["max_steps"] // got["val_every"])  # never fills
+    assert got["lr"] == 1e-5 and got["batch_size"] == 8 and got["early_stopping"] is False
+    st = json.load(open(tmp_path / ("smoke" if smoke else "") / "train" / "status.json"))
+    assert st["setup"] == setup and st["passes"] == passes and st["steps"] == passes * per_pass
+    assert st["a_grid"] == [a_lo, 8]
+
+
+def test_through_fit_three_passes_each_a_full_reshuffle(tmp_path, monkeypatch):
+    """rsqr.fit in step mode with max_steps = 3 passes' worth: the training positions come
+    as three consecutive permutations of the n_train scans (each scan 3 times, no step
+    straddling a pass), the first equal to a 1-pass run's, and the logged passes reach 3."""
+    takes = {}
+
+    class Rec(rf._PassOrder):
+        def take(self, k):
+            out = super().take(k)
+            takes.setdefault(self.tag, []).extend(out)
+            return out
+
+    def run(out, steps, tag):
+        monkeypatch.setattr(rf, "_PassOrder", type("R", (Rec,), {"tag": tag}))
+        m = _net()
+        pbn.add_private_bn(m, [(2, 2), (2, 3)])
+        P.patch_fit()
+        rf.fit(m, _Vols(32, 0), w_bits=(2, 2), a_bits=(2, 3), lr=1e-3, batch_size=4,
+               n_train=32, max_steps=steps, val_every=8, val_window=steps,
+               val_dataset=_Vols(8, 1), early_stopping=False, output_dir=str(out),
+               device=torch.device("cpu"), num_workers=0, exempt=("0",))
+        return json.load(open(out / "results.json"))
+
+    res = run(tmp_path / "a", 24, "three")
+    run(tmp_path / "b", 8, "one")
+    t = takes["three"]
+    assert len(t) == 96
+    for p in range(3):
+        assert sorted(t[32 * p:32 * (p + 1)]) == list(range(32)), p
+    assert t[:32] == takes["one"]
+    assert t[32:64] != t[:32]
+    assert res["loss_curve"][-1]["passes"] == 3 and res["loss_curve"][-1]["step"] == 24
+
+
 # ── the real Pillar-0 ──────────────────────────────────────────────────────
 
 def test_pillar0_teacher_and_student_as_released_bn_untouched():
@@ -642,7 +876,7 @@ def test_pillar0_teacher_and_student_as_released_bn_untouched():
         pytest.skip("no Pillar-0 checkpoint")
     P.configure("pillar0")
     t, s = P.build("teacher"), P.build("student")
-    assert not any(isinstance(m, bp.PrivateBN) for m in s.modules())
+    assert not any(isinstance(m, pbn.PrivateBN) for m in s.modules())
     bns = [m for m in s.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)]
     assert len(bns) == 8
     st, ss = t.state_dict(), s.state_dict()
@@ -659,13 +893,13 @@ def test_pillar0_teacher_and_student_as_released_bn_untouched():
 def test_merlin_student_has_35_private_cells_and_starts_as_published():
     pytest.importorskip("monai")
     pub, st = P.build("teacher"), P.build("student")
-    pbns = [m for m in st.modules() if isinstance(m, bp.PrivateBN)]
+    pbns = [m for m in st.modules() if isinstance(m, pbn.PrivateBN)]
     assert len(pbns) == 155 and all(len(m.cells) == 35 for m in pbns)
     x = torch.rand(1, 1, 32, 32, 16)
     with torch.no_grad():
         a = pub(x)
         assert torch.allclose(st(x), a, rtol=1e-4, atol=1e-6)
-        bp.Cell.now = (2, 4)
+        pbn.Cell.now = (2, 4)
         assert torch.allclose(st(x), a, rtol=1e-4, atol=1e-6)
 
 
@@ -674,10 +908,11 @@ def test_merlin_student_has_35_private_cells_and_starts_as_published():
 def test_parse_bn_from():
     assert P.parse_bn_from(None) == {}
     assert P.parse_bn_from(["w2a8=w2a4"]) == {(2, 8): (2, 4)}
-    assert P.parse_bn_from(["w8a8=published", "w2a8=w2a4", "w4a4=estimated"]) == \
-        {(8, 8): "published", (2, 8): (2, 4), (4, 4): "estimated"}
+    assert P.parse_bn_from(["w2a8=w2a4", "w4a4=estimated"]) == \
+        {(2, 8): (2, 4), (4, 4): "estimated"}
     for bad in (["w2a8"], ["w2a8=w2a8"], ["w3a5=w2a4"], ["w2a8=w9a4"],
-                ["w2a8=w2a4", "w2a8=w3a4"], ["w8a8=fp"], ["w8a8=published", "w8a8=w2a4"]):
+                ["w2a8=w2a4", "w2a8=w3a4"], ["w8a8=fp"], ["w8a8=published"],
+                ["w8a8=estimated", "w8a8=w2a4"]):
         with pytest.raises(SystemExit):
             P.parse_bn_from(bad)
 
@@ -745,52 +980,18 @@ def test_select_extract_probe_with_bn_from(tiny, monkeypatch):
     P.bn_from(net, {(2, 8): (2, 4)})
     vols = [x for x, _ in P._loader(P._lists(args)["val"][:4], args, 4)][0]
     with torch.no_grad():
-        bp.Cell.now = (2, 8)
+        pbn.Cell.now = (2, 8)
         with quantized_forward([net], P.qspec((2, 8), sel["cells"]["w2a8"]["clip"]),
                                cal(root, "w2a8"), exempt=P.EXEMPT,
                                exempt_bits=P.EXEMPT_BITS):
             ref = net(vols).numpy()
-        bp.Cell.now = None
+        pbn.Cell.now = None
     assert np.allclose(z["X_w2a8"][:4], ref, atol=1e-5)
 
     P.probe(argparse.Namespace(**{**vars(args), "eval_dir": "eval_bn"}))
     md = (root / "summary.md").read_text()
     assert "w2a8 evaluated with w2a4's statistics" in md.splitlines()[0]
     assert not (base / "probe_results.csv").exists()                  # default folder untouched
-
-
-def test_bn_from_published(tiny, monkeypatch):
-    """--bn-from w8a8=published w4a4=published: those cells normalise with the published
-    statistics (as the FP pass and an untrained private cell do); w2a8/w2a4 are unchanged."""
-    monkeypatch.setattr(P, "N_BN", 2)
-    args, nets = tiny
-    net = copy.deepcopy(nets["student"])
-    before = _bufs(net)
-    P.bn_from(net, P.parse_bn_from(["w8a8=published", "w4a4=published"]))
-    after = _bufs(net)
-    for k, v in after.items():
-        cell = k.rsplit("_", 1)[-1]
-        if cell in ("w8a8", "w4a4"):
-            pub = k.rsplit(".", 1)[0] + (".running_mean" if ".mean_" in k else ".running_var")
-            assert torch.equal(v, before[pub]) and not torch.equal(v, before[k]), k
-        else:
-            assert torch.equal(v, before[k]), k
-
-    mapped = dict(eval_dir="eval_pub", bn_from=["w8a8=published", "w4a4=published"])
-    stu = argparse.Namespace(**{**vars(args), "model": "student", **mapped})
-    P.select(stu)
-    P.extract(stu)
-    root = P._eval_root(stu)
-    assert json.load(open(root / "selection.student.json"))["bn_from"] == \
-        {"w8a8": "published", "w4a4": "published"}
-    prov = json.load(open(root / "features" / "student.json"))
-    assert "w8a8: the published statistics" in prov["bn"]
-    P.select(argparse.Namespace(**{**vars(args), "model": "teacher", "eval_dir": "eval_pub"}))
-    P.extract(argparse.Namespace(**{**vars(args), "model": "teacher", "eval_dir": "eval_pub"}))
-    P.probe(argparse.Namespace(**{**vars(args), "eval_dir": "eval_pub"}))
-    md = (root / "summary.md").read_text().splitlines()
-    assert "w8a8 evaluated with the published statistics" in md[0]
-    assert "w4a4 column uses the published BN statistics" in md[2]
 
 
 # ── bnstats: private statistics estimated after training ───────────────────
@@ -817,7 +1018,7 @@ def _with_observers(tiny, monkeypatch, captured=None):
         with rf._quant_ctx(net, 2, 4, obs, update_observers=True, exempt=P.EXEMPT,
                            exempt_bits=P.EXEMPT_BITS):
             net(xs[0])
-        bp.Cell.now = None
+        pbn.Cell.now = None
     ck = args.out + "/train/checkpoint_best.pt"
     torch.save({"epoch": -1, "student": nets["student"].state_dict(),
                 "observers": rf._observer_state(obs)}, ck)
@@ -826,10 +1027,10 @@ def _with_observers(tiny, monkeypatch, captured=None):
         def load(m, root, dev):
             n = copy.deepcopy(nets[m])
             for name, mod in n.named_modules():
-                if isinstance(mod, bp.PrivateBN):
+                if isinstance(mod, pbn.PrivateBN):
                     mod.register_forward_pre_hook(
                         lambda mod_, inp, name=name: captured.append(
-                            (name, bp.Cell.now, mod_.training, inp[0].detach().clone())))
+                            (name, pbn.Cell.now, mod_.training, inp[0].detach().clone())))
             return n
         monkeypatch.setattr(P, "load", load)
     return args, nets, ck
@@ -876,7 +1077,7 @@ def test_bnstats_is_a_momentum_average_of_the_batches_from_published(tiny, monke
     d = js["distances"]["w4a4"]
     assert set(d) == {"to_trained_same_cell", "to_trained_w2a4", "to_published",
                       "trained_to_published", "wall_s"}
-    assert bp.Cell.now is None
+    assert pbn.Cell.now is None
     with pytest.raises(SystemExit):                                   # no overwrite
         P.bnstats(a)
 
@@ -910,7 +1111,7 @@ def test_eval_with_estimated_statistics(tiny, monkeypatch):
 
 
 def test_extract_with_observer_ranges(tiny, monkeypatch):
-    """--ranges observers (2026-11-25): no select; every cell runs with the checkpoint's
+    """--ranges observers: no select; every cell runs with the checkpoint's
     observer ranges, frozen, and the cell's BN statistics (here with --bn-from
     w8a8=estimated, as the fixed student is run); fp is the model as is. The provenance names
     the range source; the teacher is refused; a calibrated selection in the same folder is
@@ -946,15 +1147,15 @@ def test_extract_with_observer_ranges(tiny, monkeypatch):
     P.bn_from(net, P.parse_bn_from(mp), est)
     obs = P.restore_observers(net, torch.load(ck, weights_only=True)["observers"])
     with torch.no_grad():
-        bp.Cell.now = None
+        pbn.Cell.now = None
         assert np.allclose(z["X_fp"][:4], net(vols).numpy(), atol=1e-5)
         for c in P.EVAL_CELLS:
-            bp.Cell.now = c
+            pbn.Cell.now = c
             spec = QuantSpec(w_bits=c[0], a_bits=c[1], w_policy="mse", a_policy="percentile")
             with quantized_forward([net], spec, None, observers=obs, exempt=P.EXEMPT,
                                    exempt_bits=P.EXEMPT_BITS):
                 ref = net(vols).numpy()
-            bp.Cell.now = None
+            pbn.Cell.now = None
             assert np.allclose(z[f"X_{P.key(c)}"][:4], ref, atol=1e-5), c
     assert not np.allclose(z["X_w2a4"][:4], z["X_fp"][:4], atol=1e-3)
 
@@ -970,190 +1171,6 @@ def test_extract_with_observer_ranges(tiny, monkeypatch):
         P.extract(a("student", ranges="observers", bn_from=mp))
 
 
-# ── teacher_est: the teacher with estimated private statistics (2026-11-24) ─
-
-def test_fit_seed_scans_are_the_scans_fit_seeds_its_observers_on(tmp_path, monkeypatch):
-    """fit_seed_scans repeats rsqr.fit's subset, shuffle and seeding batches: the list is
-    the one a real fit call hands _init_observers, in its order."""
-    seen = []
-    orig = rf._init_observers
-
-    def spy(student, loader, observers, device, use_amp, n_batches, **kw):
-        batches = []
-        for i, b in enumerate(loader):       # one iterator, as the original makes
-            if i >= n_batches:
-                break
-            batches.append(b)
-        sub = loader.dataset.subset_idx
-        seen.extend(sub[int(p)] for _, pos in batches for p in pos)
-        return orig(student, batches, observers, device, use_amp, n_batches, **kw)
-    monkeypatch.setattr(rf, "_init_observers", spy)
-    monkeypatch.setattr(rf, "_OBS_INIT_BATCHES", 3)
-    m = _net()
-    bp.add_private_bn(m, [(2, 4)])
-    P.patch_fit()
-    monkeypatch.setattr(rf, "_OBS_INIT_BATCHES", 3)        # patch_fit sets 256 // 8
-    rf.fit(m, _Vols(40, 0), w_bits=(2, 2), a_bits=(4, 4), lr=1e-2, batch_size=4,
-           n_train=36, max_steps=2, val_every=2, val_window=3, val_dataset=_Vols(4, 1),
-           early_stopping=False, output_dir=str(tmp_path), device=torch.device("cpu"),
-           num_workers=0, exempt=("0",), seed=P.SEED)
-    names = [f"n{i:02d}" for i in range(40)]
-    assert len(seen) == 12
-    assert P.fit_seed_scans(names, 36, seed=P.SEED, batch=4, n_batches=3) == \
-        [names[i] for i in seen]
-    assert P.fit_seed_scans(names, 36, seed=P.SEED + 1, batch=4, n_batches=3) != \
-        [names[i] for i in seen]
-
-
-def _teacher_est(tiny, monkeypatch, captured=None):
-    """The tiny teacher with private BN as teacher_est (load), train scans in the lists,
-    a fake training results.json with a round-0 observer summary, and (if `captured`) a
-    hook on every private BN recording (name, cell, training, input)."""
-    args, nets = tiny
-    monkeypatch.setattr(P, "N_BN", 2)
-    monkeypatch.setattr(P, "OBS_SEED_SCANS", 16)
-    te = copy.deepcopy(nets["teacher"])
-    bp.add_private_bn(te, P.GRID_CELLS)
-    nets[P.TEACHER_EST] = te.eval()
-    lists = P._lists(args)
-    monkeypatch.setattr(P, "_lists", lambda a: {**lists, "train": lists["val"] + lists["test"]})
-
-    def load(m, root, dev):
-        n = copy.deepcopy(nets[m])
-        if captured is not None and m == P.TEACHER_EST:
-            for name, mod in n.named_modules():
-                if isinstance(mod, bp.PrivateBN):
-                    mod.register_forward_pre_hook(
-                        lambda mod_, inp, name=name: captured.append(
-                            (name, bp.Cell.now, mod_.training, inp[0].detach().clone())))
-        return n
-    monkeypatch.setattr(P, "load", load)
-    ref = tmp = P._root(args) / "results_ref.json"
-    json.dump({"observer_curve": [{"epoch": 0, "n_ready": 2, "lo_median": 0.0,
-                                   "hi_median": 1.0, "hi_max": 2.0, "lo_min": 0.0}]},
-              open(tmp, "w"))
-    a = argparse.Namespace(**{**vars(args), "model": P.TEACHER_EST, "obs_ref": str(ref)})
-    return a, nets
-
-
-def test_bnstats_teacher_est_seeds_observers_as_fit_and_averages_from_published(
-        tiny, monkeypatch):
-    from rsqr.ptq import QuantSpec, attach_observers
-    captured = []
-    a, nets = _teacher_est(tiny, monkeypatch, captured)
-    a = argparse.Namespace(**{**vars(a), "cells": ["w8a8", "w2a4"], "updates": 2})
-    with pytest.raises(SystemExit):                                   # needs --obs-ref
-        P.bnstats(argparse.Namespace(**{**vars(a), "obs_ref": None}))
-    P.patch_fit()
-    P.bnstats(a)
-    root = P._root(a)
-    assert not (root / "train" / "bnstats.pt").exists()
-    z = torch.load(root / "bnstats" / "bnstats.pt", weights_only=True)
-    js = json.load(open(root / "bnstats" / "bnstats.json"))
-    assert z["model"] == js["model"] == P.TEACHER_EST and set(z["cells"]) == {"w8a8", "w2a4"}
-    train = P._lists(a)["train"]
-    seed_names = P.fit_seed_scans(train, (len(train) // 8) * 8)
-    assert js["observer_seed_scans"] == seed_names and len(seed_names) == 16
-    assert js["observer_summary_training_round0"]["hi_median"] == 1.0
-    assert js["weights"] == "published" and "checkpoint" not in js
-    assert set(js["distances"]["w8a8"]) == {"to_published", "wall_s"}
-    # the observers are fit's seeding on those scans, at FP, frozen afterwards
-    net = copy.deepcopy(nets[P.TEACHER_EST])
-    obs = attach_observers(net)
-    with torch.no_grad():
-        for x, _ in P._loader(seed_names, a, P.BATCH):
-            with rf._static_quantized_forward([net], QuantSpec(w_bits=None, a_bits=None),
-                                              calibration=None, observers=obs,
-                                              update_observers=True, exempt=P.EXEMPT,
-                                              exempt_bits=P.EXEMPT_BITS):
-                net(x)
-    assert js["observer_summary"] == rf._observer_summary(obs)
-    # estimates: momentum averages from the published statistics, in train mode
-    pub = {n: (m.running_mean, m.running_var) for n, m in P._private_bns(nets[P.TEACHER_EST])}
-    for c in [(8, 8), (2, 4)]:
-        for name, (pm, pv) in pub.items():
-            rows = [(tr, x) for n, cell, tr, x in captured if n == name and cell == c]
-            assert len(rows) == 2 and all(tr for tr, _ in rows)
-            m, v = pm.clone(), pv.clone()
-            for _, x in rows:
-                dims = [0] + list(range(2, x.dim()))
-                m = 0.9 * m + 0.1 * x.mean(dims)
-                v = 0.9 * v + 0.1 * x.var(dims, unbiased=True)
-            em, ev = z["cells"][P.key(c)][name]
-            assert torch.allclose(em, m, atol=1e-5) and torch.allclose(ev, v, atol=1e-5)
-    # the FP seeding passes ran with Cell.now None (published statistics)
-    assert any(cell is None and not tr for _, cell, tr, _ in captured)
-    assert bp.Cell.now is None
-
-
-def test_teacher_est_bn_from_rules(tiny, monkeypatch):
-    a, nets = _teacher_est(tiny, monkeypatch)
-    P.patch_fit()
-    P.bnstats(argparse.Namespace(**{**vars(a), "cells": ["w8a8", "w4a4", "w2a8", "w2a4"],
-                                    "updates": 1}))
-    full = [f"{P.key(c)}=estimated" for c in P.EVAL_CELLS]
-    mp, mp_k, est, info = P._bn_from_args(argparse.Namespace(**{**vars(a), "bn_from": full}),
-                                          P.TEACHER_EST)
-    assert mp_k == {P.key(c): "estimated" for c in P.EVAL_CELLS}
-    assert info["bn_file"].endswith("bnstats/bnstats.pt")
-    for bad in (full[:3], None, ["w8a8=published", *full[1:]]):
-        with pytest.raises(SystemExit):
-            P._bn_from_args(argparse.Namespace(**{**vars(a), "bn_from": bad}), P.TEACHER_EST)
-    with pytest.raises(SystemExit):                                   # never the teacher
-        P._bn_from_args(argparse.Namespace(**{**vars(a), "bn_from": full}), "teacher")
-    # a student's bnstats.pt is refused for teacher_est
-    f = P._root(a) / "bnstats" / "bnstats.pt"
-    z = torch.load(f, weights_only=True)
-    z["model"] = "student"
-    torch.save(z, f)
-    with pytest.raises(SystemExit):
-        P._bn_from_args(argparse.Namespace(**{**vars(a), "bn_from": full}), P.TEACHER_EST)
-
-
-def test_teacher_est_select_extract_probe_report(tiny, monkeypatch):
-    import pandas as pd
-    a, nets = _teacher_est(tiny, monkeypatch)
-    P.patch_fit()
-    P.bnstats(argparse.Namespace(**{**vars(a), "cells": [P.key(c) for c in P.EVAL_CELLS],
-                                    "updates": 2}))
-    full = [f"{P.key(c)}=estimated" for c in P.EVAL_CELLS]
-    for m, bf in (("teacher", None), (P.TEACHER_EST, full)):
-        ns = argparse.Namespace(**{**vars(a), "model": m, "bn_from": bf})
-        P.select(ns)
-        P.extract(ns)
-    eroot = P._eval_root(a)
-    sel = json.load(open(eroot / f"selection.{P.TEACHER_EST}.json"))
-    assert sel["bn_from"] == {P.key(c): "estimated" for c in P.EVAL_CELLS}
-    zt = np.load(eroot / "features" / "teacher.npz")
-    ze = np.load(eroot / "features" / f"{P.TEACHER_EST}.npz")
-    assert np.array_equal(zt["X_fp"], ze["X_fp"])                     # fp: published BN
-    assert not np.allclose(zt["X_w2a4"], ze["X_w2a4"])
-    fj = json.load(open(eroot / "features" / f"{P.TEACHER_EST}.json"))
-    assert "student_checkpoint" not in fj and "estimated" in fj["bn"]
-    # a stand-in for a student run's probe results: this run's teacher rows, plus
-    # teacher_est's rows relabelled as the student
-    pa = argparse.Namespace(**{**vars(a), "models": ["teacher", P.TEACHER_EST], "jobs": 1,
-                               "compare": None})
-    P.probe(pa)
-    r = pd.read_csv(eroot / "probe_results.csv")
-    assert set(r.model) == {"teacher", P.TEACHER_EST}
-    fake = r.copy()
-    fake["model"] = fake.model.replace({P.TEACHER_EST: "student"})
-    fake.loc[fake.model == "student", "auroc"] += 0.01
-    fake.to_csv(P._root(a) / "other.csv", index=False)
-    P.report(argparse.Namespace(**{**vars(pa), "compare": [f"S={P._root(a) / 'other.csv'}"]}))
-    md = (eroot / "summary.md").read_text()
-    assert md.startswith("# Published Merlin vs the same weights")
-    assert "## Estimated statistics" in md and "training run, round 0" in md
-    assert "against the teacher's (published statistics, same weights): largest |difference| 0." in md
-    assert "Teacher_est − teacher at the same cell" in md
-    assert "## Beside the students" in md and "| S |" in md
-    assert "+0.010 / " in md                                          # student − teacher_est
-    assert "S 0." in md                                               # teacher check: 0
-    with pytest.raises(SystemExit):
-        P._models(argparse.Namespace(models=["student", P.TEACHER_EST]))
-
-
 def test_report_names_a_run_without_weight_updates(tiny):
     args, _ = tiny
     st = {"status": "completed", "batch": 8, "steps": 8, "n_train": 64, "lr": 1e-5,
@@ -1167,4 +1184,34 @@ def test_report_names_a_run_without_weight_updates(tiny):
     assert md.startswith("# Published Merlin vs the same weights run through RSQR training "
                          "without weight updates")
     assert "8 steps skipped" in md and "returned / saved: True / True" in md
-    assert "w8a8 5, w4a4 0, w2a8 0, w2a4 3" in md and "lr 1e-05" not in md
+    assert "w8a8 5 (59.0%), w4a4 0 (100.0%), w2a8 0 (100.0%), w2a4 3 (72.9%)" in md
+    assert "lr 1e-05" not in md and "this run's network" in md
+
+
+def test_report_lists_draws_of_a_student_run(tiny):
+    """A normal (sampled) student run reports its draws per evaluation cell too, with the
+    share of the published statistics left, (1 - momentum)^draws."""
+    args, _ = tiny
+    st = {"status": "completed", "batch": 8, "steps": 8, "n_train": 64, "lr": 1e-5,
+          "w_policy": "mse", "workers": 0, "wall_s": 10, "w_grid": [2, 8], "a_grid": [4, 8],
+          "cell_draws": {"w2a4": 2, "w8a8": 6, "w4a4": 0, "w2a8": 0}, "bn_momentum": 0.1}
+    json.dump(st, open(P._root(args) / "train" / "status.json", "w"))
+    P.report(argparse.Namespace(**{**vars(args), "models": list(P.MODELS), "compare": None}))
+    md = (P._eval_root(args) / "summary.md").read_text()
+    assert "w8a8 6 (53.1%), w4a4 0 (100.0%), w2a8 0 (100.0%), w2a4 2 (81.0%)" in md
+    assert "over all 4 cells drawn: 0 to 6" in md and "this run's network" not in md
+
+
+def test_count_draws_counts_optimizer_steps_with_accumulation():
+    """Pillar-0 (ACCUM 8): a draw is held for 8 micro-batches; count_draws counts it once."""
+    import random
+    P.configure("pillar0")
+    P.patch_fit()
+    random.seed(3)
+    with P.count_draws(P.ACCUM) as d:
+        smp = rf.BitWidthSampler((2, 3), (4, 5))
+        got = [smp.sample() for _ in range(8 * 10)]
+    assert rf.BitWidthSampler is not None and sum(d.values()) == 10 and len(d) == 4
+    steps = [got[i] for i in range(0, 80, 8)]
+    assert all(got[i] == got[i - i % 8] for i in range(80))          # held per step
+    assert d == {P.key(c): steps.count(c) for c in smp.configs}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ablation (2026-11-20): the Merlin private-BN student trained at a fixed W2A4 on every
+# The Merlin private-BN student trained at a fixed W2A4 on every
 # step instead of a cell sampled from the 35-cell grid. Everything else is submit.sh's
 # run: same scans, seed, lr, steps, MSE weight clip, private BN, evaluation and probe.
 # Prints the sbatch commands; --submit queues them.
@@ -11,12 +11,11 @@
 # runs/privbn_lowbit/eval_qw/ (selection.teacher.json, calib/teacher.*, features/teacher.*),
 # and training reuses runs/privbn_lowbit/train/teacher_cache.pt: its key covers the
 # teacher, the scans, the seed and the precision, not the bit widths, so fit accepts it.
-# README.md, "Ablation: fixed W2A4", has the one-off copy commands.
+# README.md, "Runs", has the one-off copy commands.
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 CELL_W=2; CELL_A=4
 OUT=${OUT:-$R/runs/privbn_lowbit_fixed_w${CELL_W}a${CELL_A}}
@@ -28,14 +27,14 @@ EVAL=$OUT/eval_qw
 for f in scans.json conditions.json train/teacher_cache.pt train/teacher_cache.pt.key \
          eval_qw/selection.teacher.json eval_qw/features/teacher.npz \
          eval_qw/calib/teacher.w2a4.npz; do
-  [ -f "$OUT/$f" ] || { echo "no $OUT/$f: copy it first (README, 'Ablation: fixed W2A4')"; exit 1; }
+  [ -f "$OUT/$f" ] || { echo "no $OUT/$f: copy it first (README, 'Runs')"; exit 1; }
 done
 for f in train/checkpoint_best.pt eval_qw/features/student.npz; do
   [ -f "$OUT/$f" ] && { echo "$OUT/$f exists; move it first"; exit 1; }
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/privbn_lowbit
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

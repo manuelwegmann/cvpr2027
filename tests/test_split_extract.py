@@ -1,8 +1,7 @@
-"""A replicate's grid extracted in two jobs and merged equals the one-job grid (METHOD A9,
-decided 2026-11-11; PROTOCOL §11).
+"""A grid extracted in two jobs and merged equals the one-job grid.
 
-On the tiny backbone, through the real CLIs and the chain's own sequence (test pass, copy
-of split + selected policies + calibration, `--skip-selection` val pass):
+On the tiny backbone, through the real CLIs and the two-job sequence (test pass, copy of
+split + selected policies + calibration, `--skip-selection` val pass):
 
   * one job: teacher + student + two floor nets;
   * two jobs: teacher + floor nets, then the student alone, each into its own directory,
@@ -75,7 +74,7 @@ def _extract(mp, split, out, ckpts, feature_set, skip):
 
 
 def _job(mp, split, d, ckpts):
-    """One extract job as examples/lib/pillar0_extract.sh runs it: test, copy, val."""
+    """One extract job: test pass, copy of split + policies + calibration, val pass."""
     _extract(mp, split, d / "grid", ckpts, "holdout", skip=False)
     (d / "grid_val").mkdir()
     for f in ("ptq_split.json", "ptq_selected.json"):
@@ -169,7 +168,7 @@ def test_the_merged_files_carry_the_stamps_and_a_checkable_gpu(grids):
         assert merge_features.extract_gpu(str(grids / "merged" / fs / "features.npz")) \
             == merge_features.extract_gpu(str(grids / "single" / fs / "features.npz"))
 
-    # analyze's val/test check runs on the merged pair and reads their GPU
+    # the val/test check (_analysis.load_val_features) runs on the merged pair and reads their GPU
     paths = [str(grids / "merged" / "grid" / "features.npz")]
     test = _analysis.load_features(paths, "teacher")
     vpaths = [str(grids / "merged" / "grid_val" / "features.npz")]
@@ -271,13 +270,13 @@ def _gpu_parts(grids, tmp_path, fs, gpu):
 
 def test_the_merged_provenance_records_the_parts_gpu_not_the_merge_nodes(grids, tmp_path):
     """The merge runs on a CPU node; the merged grid must still say which GPU its cells came
-    from, or analyze's val/test check (and any later merge) cannot see a GPU mismatch."""
+    from, or the val/test check (and any later merge) cannot see a GPU mismatch."""
     for fs in ("grid", "grid_val"):
         parts = _gpu_parts(grids, tmp_path / "in", fs, "NVIDIA H100 80GB HBM3")
         merge_features.merge_grid(parts, str(tmp_path / "out" / fs))
         assert merge_features.extract_gpu(str(tmp_path / "out" / fs / "features.npz")) \
             == "NVIDIA H100 80GB HBM3"
-    # and analyze refuses a merged val grid from another GPU type than the merged test grid
+    # and the val/test check refuses a merged val grid from another GPU type than the test grid
     prov = tmp_path / "out" / "grid_val" / "extract_provenance.json"
     prov.write_text(json.dumps(dict(json.loads(prov.read_text()), gpu="NVIDIA A40")))
     paths = [str(tmp_path / "out" / "grid" / "features.npz")]

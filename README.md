@@ -33,10 +33,11 @@ pip install "rsqr[eval]"       # the evaluation harness rsqr_eval (see below)
 first, then RSQR.
 
 **Reproducing the experiments.** The repository also holds the evaluation harness
-(`rsqr_eval`) and the run chains (`examples/*.sh`). Their environment is pinned:
-`bash scripts/setup_env.sh` builds `.venv` from `requirements.txt` (Python 3.12) and runs
-the fast tests. The input data and its layout are described in `data/README.md`;
-`python -m rsqr_eval.check_data` verifies it. `METHOD.md` records every method choice.
+(`rsqr_eval`) and the experiments (`addons/`; see "Repository layout" below). Their
+environment is pinned: `bash scripts/setup_env.sh` builds `.venv` from `requirements.txt`
+(Python 3.12) and runs the fast tests. The input data and its layout are described in
+`data/README.md`; `python -m rsqr_eval.check_data` verifies it. `METHOD.md` describes the
+method.
 
 ---
 
@@ -163,8 +164,7 @@ partition of input samples used to get a trustworthy stopping signal.
 
 - After capping to `n_train`, RSQR does a **random 90/10 split with a fixed seed** into
   QIT-train / QIT-val. Pass `val_dataset=` instead to validate on an explicit set and
-  train on every sampled item; the Pillar-0 runs do this with a fixed 1,000 scans of
-  Merlin's official val (`train` reads them from the split's `earlystop_names`).
+  train on every sampled item (e.g. a fixed subset of Merlin's official val).
 - Teacher features are cached **once for the whole subset** (train + val), then indexed
   into — val costs no extra teacher forwards.
 - **Train** samples bit-widths randomly each step (noisy, expected).
@@ -180,8 +180,7 @@ partition of input samples used to get a trustworthy stopping signal.
 - **Step mode** (`max_steps=`, `val_every=`): train a fixed number of optimizer steps in
   rounds of `val_every`, validating after each round, with the cosine LR stepped after
   every optimizer step over `max_steps`. Training crosses passes over the data without a
-  break (each pass a seeded shuffle); `val_window` and `patience` then count rounds. The
-  Pillar-0 runs use 36,540 steps in rounds of 3,654 (METHOD A4, C2b, C5).
+  break (each pass a seeded shuffle); `val_window` and `patience` then count rounds.
 - `fit` refuses a model with an active dropout or stochastic-depth layer: the student
   would be matching the teacher through a random function.
 
@@ -195,6 +194,10 @@ training** (eval mode, no grad on scale/bias) so the stats are never corrupted a
 post-hoc recalibration is needed. Models that use LayerNorm (ViT, most transformers,
 the CT encoders) have no BN, so this is a silent no-op for them. You don't configure
 anything.
+
+For low bit widths on a BatchNorm backbone, `addons/privbn_lowbit` replaces each BatchNorm
+with a private one holding a set of statistics per bit-width cell (see its README and
+`METHOD.md`, section 4).
 
 ---
 
@@ -226,3 +229,69 @@ for the split RNG). Drop the `rsqr/` directory into any project, or `pip install
 - **Feature-matching only.** RSQR preserves a representation; it does not do end-to-end
   task-loss QAT. If you want task-supervised quantization, that's a different regime.
 ```
+
+---
+
+## Repository layout
+
+| Path | What |
+|---|---|
+| `rsqr/` | The package: `fit` (training), `ptq` (fake quantization, calibration, observers, coverage guard). |
+| `rsqr_eval/` | Evaluation harness: data layer (`data/`, `splits`, `labels`, `check_data`), the Pillar-0 adapter (`models/`), `extract` (PTQ policy search and the feature grid), `merge_features`, the probe (`probing`), descriptive analysis (`marginals`, `subspace`, `spectrum`, `decomp`), `verify_quant`, `preproc_view`, `_slurm` (cluster profiles). |
+| `addons/privbn_lowbit/` | Private-BN students against the published teacher, Merlin and Pillar-0. The current experiments; its README lists every run. |
+| `addons/backbone_compare/` | Released CT encoders at full precision and random init, and Pillar-0 / Merlin under PTQ. Also provides the model builders `privbn_lowbit` uses. |
+| `scripts/` | `setup_env.sh` (builds `.venv`), `gpu_smoke.py` (quantizer checks on a real backbone on a GPU). |
+| `tests/` | CPU tests of `rsqr` and `rsqr_eval`. |
+
+Tests (CPU; the add-on tests need their `PYTHONPATH`, see their READMEs):
+
+```bash
+.venv/bin/python -m pytest tests/ -q -p no:cacheprovider -rfEs
+```
+
+---
+
+## Tracking the loss decomposition
+
+`rsqr_eval.decomp` splits the training loss along the teacher's principal components
+(mean offset, spectrum mismatch, PC misalignment) at log-spaced steps of a run. Attach it to
+`rsqr.fit` through the `_probe` hook; it writes `<out>/decomp.npz`:
+
+```python
+from rsqr_eval import decomp
+probe = decomp.Probe(f"{out}/decomp.npz", cells=("fp", "w8a8", "w4a4", "w2a4"), n_points=25)
+student = rsqr.fit(model, dataset, ..., output_dir=out, _probe=probe)
+```
+
+Figures and a CSV afterwards: `python -m rsqr_eval.decomp --npz <out>/decomp.npz --out <out>/decomp`.
+The module docstring explains the terms and their caveats.
+
+---
+
+## Measuring energy (carbontracker)
+
+The `carbontracker` CLI in `.venv` wraps a command, measures the GPU through NVML and models
+the CPU, and passes the command's exit code through, so `afterok` job chains are unchanged.
+It watches the process from outside and changes no result.
+
+```bash
+.venv/bin/carbontracker check                       # what would be measured, and what not
+carbontracker --country DK --log-dir logs/carbon/<run>/<job> python -u -m privbn_lowbit train ...
+.venv/bin/carbontracker report logs/carbon/<run>    # sum the runs under a folder (--csv: one row per run)
+```
+
+In an `sbatch --wrap` body, put the prefix in front of the Python command. A toggle that
+keeps it optional in a submit script:
+
+```bash
+CARBON=${CARBON:-1}                      # CARBON=0: run without it
+CARBON_DIR=${CARBON_DIR:-$R/logs/carbon}
+ct() {   # ct <run>/<job>  ->  the command prefix (empty with CARBON=0)
+  [ "$CARBON" = 1 ] && printf 'carbontracker --country DK --log-dir %s/%s ' "$CARBON_DIR" "$1"
+  return 0
+}
+# usage in a job body: "$(ct r1/train)python -u -m privbn_lowbit train --out $OUT ..."
+```
+
+`--country DK` uses Denmark's average grid intensity; `carbontracker --help` lists the
+other location, power and output options.

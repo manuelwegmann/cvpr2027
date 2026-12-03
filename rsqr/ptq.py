@@ -47,8 +47,8 @@ from torch.utils._python_dispatch import TorchDispatchMode
 # Layer types whose weights and input activations are quantized. LayerNorm stays in full
 # precision. Attention is NOT left in FP: `quantized_forward` also patches
 # F.scaled_dot_product_attention, quantizing q/k/v and the post-softmax probabilities on the
-# same affine grid as every other activation. METHOD B1 states the scope; `_GemmGuard`
-# checks it on every quantized forward (B1b).
+# same affine grid as every other activation. `_GemmGuard` checks that scope on every
+# quantized forward.
 QUANTIZABLE = (nn.Linear, nn.Conv2d, nn.Conv3d)
 
 _HIST_BINS = 2048
@@ -178,7 +178,7 @@ def _affine_grid(lo: torch.Tensor, hi: torch.Tensor, n_bits: int):
 
     The range is first widened to contain 0, then the zero-point z is rounded to an
     integer, so the grid is s * (q - z) for integer q in [0, 2**n_bits - 1] and 0 is
-    always exactly one of its values (METHOD B4). That is the grid an integer kernel runs:
+    always exactly one of its values. That is the grid an integer kernel runs:
     a float zero-point would make zero-padding an exact 0 here and z there. Widening
     costs a few levels only on a tensor that never comes near 0; it is the PyTorch /
     TFLite convention, and the alternative (z outside [0, 2**n_bits - 1]) puts 0 back off
@@ -216,7 +216,7 @@ def _fake_quant_symmetric(x: torch.Tensor, absmax: torch.Tensor,
     zero-point exact — which is what makes per-channel weight quantization free at
     inference time. The grid is the restricted [-qmax, qmax], 2**n_bits - 1 levels (2-bit
     is ternary), whatever the clipping policy: with the extra -qmax - 1 level, mse-clipped
-    weights reached it and minmax ones never did (METHOD B2).
+    weights reached it and minmax ones never did.
     """
     qmax = 2 ** (n_bits - 1) - 1
     scale = absmax.clamp(min=1e-12) / qmax
@@ -545,7 +545,7 @@ class EMAPercentileObserver:
     Bit-width independence means one observer per layer serves every sampled bit-width.
 
     `percentile` means what it means in `ActHistogram.percentile` and `QuantSpec`: TWO-sided,
-    so 99.9 clips 0.05% off each end (METHOD C3). The archive's observer took one-sided
+    so 99.9 clips 0.05% off each end. The archive's observer took one-sided
     tails (0.1, 99.9), i.e. the 99.8 clip under the same label.
     """
 
@@ -613,7 +613,7 @@ def _layer_forward(layer: nn.Module, wq: torch.Tensor):
 #
 # So SDPA is patched too: q, k, v and the post-softmax probabilities P are quantized like
 # any other activation entering a matmul -- the affine grid of `_fake_quant_affine`, with a
-# range calibrated (evaluation) or observed (training) per site and part (METHOD B1, B5).
+# range calibrated (evaluation) or observed (training) per site and part.
 # After this, every matmul in the model is quantized; `_GemmGuard` below checks that this is
 # so on every quantized forward (B1b). What stays FP is normalizations, elementwise
 # nonlinearities, the softmax input, pooling and residual adds, which is what every
@@ -805,7 +805,7 @@ def _calibrate_attention(model: nn.Module, calib: Calibration):
 
 
 # ---------------------------------------------------------------------------
-# Coverage guard (METHOD B1b)
+# Coverage guard
 # ---------------------------------------------------------------------------
 #
 # Quantization works by swapping the `forward` of each Linear/Conv module and the one
@@ -847,7 +847,7 @@ class _GemmGuard(TorchDispatchMode):
                 f"{func} {shapes} ran outside every quantized site, i.e. in full precision "
                 f"inside a quantized forward. Something computes a Linear/Conv/attention by "
                 f"a route quantized_forward does not patch: a direct F.linear/F.conv call, "
-                f"a hand-written attention, or another attention kernel (METHOD B1b).")
+                f"a hand-written attention, or another attention kernel.")
         return func(*args, **(kwargs or {}))
 
 
@@ -914,7 +914,7 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
     that never execute are harmless.
 
     With `base_spec.a_bits` set, every matmul-type op inside the modules' forward must come
-    from a quantized site, or the forward raises (`_GemmGuard`, METHOD B1b).
+    from a quantized site, or the forward raises (`_GemmGuard`).
 
     Weights are re-quantized on every forward from their current values, so this is correct
     during training when the weights are still moving.
@@ -1053,11 +1053,10 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
 # Note the LOOSEST-end warnings were benign and no upward extension was wanted: min-max IS
 # the p->100 limit, and it lost wherever 99.999 won.
 #
-# CUT 2026-11-11 (METHOD D2, the user's decision, for wall time): from 15 activation clips
-# to 5 -- mse, p99.99, p99, p95, p90 -- so 2 x 5 = 10 candidates per (model, cell) instead
-# of 30. Removed: minmax, p99.999, p99.9, p99.5, p98, p85, p80, p70, p60, p50. Stated in
-# METHOD D2: no rung between p99.99 and p99 (mse is the only candidate there), min-max is
-# reachable only through mse (alpha = 1), and p90 is the tightest rung. The edge warnings
+# The default ladder, cut for wall time from 15 activation clips to 5 -- mse, p99.99, p99,
+# p95, p90 -- so 2 x 5 = 10 candidates per (model, cell) instead of 30. No rung between
+# p99.99 and p99 (mse is the only candidate there), min-max is reachable only through mse
+# (alpha = 1), and p90 is the tightest rung. The edge warnings
 # in `select_policy` stay, and still say when a winner sits on either end of the ladder.
 DEFAULT_A_POLICIES: Tuple[Tuple[str, float], ...] = (
     ("mse", 0.0),
@@ -1065,15 +1064,6 @@ DEFAULT_A_POLICIES: Tuple[Tuple[str, float], ...] = (
     ("percentile", 90.0),
 )
 DEFAULT_W_POLICIES: Tuple[str, ...] = ("minmax", "mse")
-
-
-@torch.no_grad()
-def reference_features(model, loader, device=None) -> torch.Tensor:
-    outs = []
-    for batch in loader:
-        x = batch[0] if isinstance(batch, (list, tuple)) else batch
-        outs.append(model(x.to(device) if device is not None else x).float().cpu())
-    return torch.cat(outs)
 
 
 def candidate_specs(w_bits: Optional[int], a_bits: Optional[int],
@@ -1155,153 +1145,8 @@ def select_policy(model: nn.Module, loader, calib: Calibration,
         elif best["a_percentile"] == ladder[-1]:
             print(f"[ptq] WARNING w{w_bits}a{a_bits}: winning activation clip is "
                   f"percentile({ladder[-1]}), the LOOSEST on the ladder — the optimum is "
-                  f"probably above it (min-max is not on the grid since 2026-11-11; mse "
-                  f"can reach it, METHOD D2).")
+                  f"probably above it (min-max is not on the grid; mse can reach it).")
     return results[0]["spec"], results
-
-
-# ---------------------------------------------------------------------------
-# BatchNorm statistics (full precision; used by fold_bn to build T*)
-# ---------------------------------------------------------------------------
-
-def bn_modules(model: nn.Module) -> Dict[str, nn.Module]:
-    return {n: m for n, m in model.named_modules()
-            if isinstance(m, nn.modules.batchnorm._BatchNorm)}
-
-
-class _StopForward(BaseException):
-    """Ends a collection forward at the BatchNorm being measured. A BaseException, so a
-    model's own `except Exception` cannot swallow it and run the rest of the network."""
-
-
-def _first_input(batch, device):
-    x = batch[0] if isinstance(batch, (list, tuple)) else batch
-    return x.to(device) if device is not None else x
-
-
-def bn_call_order(model: nn.Module, x) -> List[str]:
-    """The BatchNorms in the order one forward on `x` calls them.
-
-    Sequential recalibration needs execution order, which `named_modules()` (registration
-    order) does not promise. This one forward runs to the end, so that a BatchNorm called
-    more than once (a shared module, which has no single input distribution to estimate)
-    is caught wherever its second call is; one never called cannot be estimated either.
-    Both raise.
-    """
-    bns = bn_modules(model)
-    order: List[str] = []
-    handles = []
-
-    def make(name):
-        def hook(_mod, _inputs):
-            if name in order:
-                raise RuntimeError(f"BatchNorm {name} is called more than once per forward; "
-                                   "sequential recalibration does not support shared BatchNorms")
-            order.append(name)
-        return hook
-
-    for name, mod in bns.items():
-        handles.append(mod.register_forward_pre_hook(make(name)))
-    try:
-        with torch.no_grad():
-            model(x)
-    finally:
-        for h in handles:
-            h.remove()
-    missing = sorted(set(bns) - set(order))
-    if missing:
-        raise RuntimeError(f"BatchNorm(s) never called in a forward: {missing}")
-    return order
-
-
-@torch.no_grad()
-def collect_bn_stats(model: nn.Module, loader, device=None,
-                     n_batches: int = -1) -> Dict[str, Tuple]:
-    """Re-estimate BatchNorm running statistics on `loader`, in full precision, one layer
-    at a time in execution order.
-
-    `fold_bn` uses this to recalibrate a model's BatchNorms on the calibration scans before
-    folding them into the preceding convolutions (the Pillar-0 teacher T*).
-
-    **Sequential.** A BatchNorm's input depends on the statistics of every BatchNorm before
-    it. Collecting all layers in one pass measures layer k on inputs produced with the OLD
-    statistics upstream; once all new statistics are installed, layer k sees a different
-    input than the one it was calibrated on. So: layer 1 is estimated, installed, then
-    layer 2 is estimated with layer 1's new statistics in place, and so on. Each layer costs
-    one pass over `loader`; the pass stops at the layer being measured, so nothing
-    downstream of it runs. The model's buffers are restored at the end: the caller installs
-    the returned statistics (fold_bn does).
-
-    **Estimator.** Per-channel population moments over the whole calibration set, NOT the
-    layers run in train mode. PyTorch's running_var is an average of per-batch variances,
-    so at batch size 1 the between-sample variance of the channel means never enters it.
-    Per-batch mean and variance are merged exactly (Chan et al.) in float64, so the result
-    is the variance of all pooled values and is batch-size independent.
-    """
-    bns = bn_modules(model)
-    if not bns:
-        return {}
-
-    # Eval for every pass: a BatchNorm in train mode would normalise with batch statistics
-    # and overwrite its own running buffers. Modes and buffers are restored at the end.
-    was_training = {n: m.training for n, m in bns.items()}
-    saved = {n: (m.running_mean.detach().clone(), m.running_var.detach().clone())
-             for n, m in bns.items()}
-    for m in bns.values():
-        m.eval()
-
-    out: Dict[str, Tuple] = {}
-    try:
-        first = next(iter(loader), None)
-        if first is None:
-            raise ValueError("collect_bn_stats: empty loader")
-        order = bn_call_order(model, _first_input(first, device))
-
-        for name in order:
-            mod = bns[name]
-            acc = {"n": 0, "mean": None, "m2": None}
-
-            def hook(_mod, inputs, acc=acc):
-                x = inputs[0].detach().float()
-                dims = [0] + list(range(2, x.dim()))        # keep the channel axis
-                nb = x.numel() // x.shape[1]
-                mb = x.mean(dims).double()
-                vb = x.var(dims, unbiased=False).double()
-                if acc["mean"] is None:
-                    acc["n"], acc["mean"], acc["m2"] = nb, mb, vb * nb
-                else:
-                    n, tot = acc["n"], acc["n"] + nb
-                    d = mb - acc["mean"]
-                    acc["mean"] = acc["mean"] + d * (nb / tot)
-                    acc["m2"] = acc["m2"] + vb * nb + d * d * (n * nb / tot)
-                    acc["n"] = tot
-                raise _StopForward
-
-            h = mod.register_forward_pre_hook(hook)
-            try:
-                for i, batch in enumerate(loader):
-                    if n_batches > 0 and i >= n_batches:
-                        break
-                    try:
-                        model(_first_input(batch, device))
-                    except _StopForward:
-                        pass
-            finally:
-                h.remove()
-            if acc["mean"] is None:
-                raise RuntimeError(f"BatchNorm {name} saw no input")
-            mean = acc["mean"].float()
-            var = (acc["m2"] / acc["n"]).clamp(min=0.0).float()
-            out[name] = (mean.cpu(), var.cpu())
-            # Install for the passes that measure the layers after this one.
-            mod.running_mean.copy_(mean.to(mod.running_mean))
-            mod.running_var.copy_(var.to(mod.running_var))
-    finally:
-        for n, m in bns.items():
-            m.running_mean.copy_(saved[n][0])
-            m.running_var.copy_(saved[n][1])
-            m.train(was_training[n])
-    return out
 
 
 def attach_observers(model: nn.Module, momentum: float = 0.99, percentile: float = 99.9
@@ -1392,8 +1237,7 @@ def fold_batchnorm(model: nn.Module, stats=None) -> int:
 
     `stats` optionally supplies `{bn_name: (mean, var)}` to fold *recalibrated* statistics
     instead of the pretrained buffers. `stats=None` folds the checkpoint's own published
-    buffers, which is exact algebra and leaves the model's function untouched -- see
-    `rsqr_eval.fold_bn --bn-stats published` for when that is the right choice.
+    buffers, which is exact algebra and leaves the model's function untouched.
     Returns the number of layers folded.
 
     A `stats` dict that does not cover every BatchNorm raises. It used to fall back to the

@@ -7,14 +7,14 @@
 #   SMOKE=1 bash addons/privbn_lowbit/submit_pillar0.sh [--submit]
 #
 # Before, once (CPU, seconds): Merlin's scan and condition lists, checked to be identical
-# (README.md, "Pillar-0").
+# (`scans --backbone pillar0 --same-as runs/privbn_lowbit/scans.json`).
 #
 # Jobs (all afterok), as submit.sh:
 #   train            student (1 GPU)  ─> select_student ─> extract_student ─┐
 #   select_teacher   (1 GPU)          ─> extract_teacher ──────────────────┴─> probe (CPU)
 # The teacher branch needs nothing from training and runs beside it.
 #
-# Differences from submit.sh (README.md, "Pillar-0"): --backbone pillar0, outputs in
+# Differences from submit.sh: --backbone pillar0, outputs in
 # runs/lowbit_pillar0, logs in logs/lowbit_pillar0; longer time limits (fp32 forward
 # ~1.6 s, histograms ~73 s per scan); loader workers and memory sized for 2.5 GB scans
 # (16 training workers already feed ~0.45 s/scan, below the ~1.4 s GPU step; prefetch 1).
@@ -22,7 +22,6 @@ set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 OUT=${OUT:-$R/runs/lowbit_pillar0}
 DRY=1; [ "${1:-}" = "--submit" ] && DRY=0
@@ -42,7 +41,7 @@ for f in features/teacher.npz features/student.npz; do
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/lowbit_pillar0
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

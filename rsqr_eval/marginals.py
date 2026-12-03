@@ -1,18 +1,17 @@
 """Marginal distributions of individual feature dimensions, teacher against student.
 
 Every other figure in this pipeline reduces a cell to a geometry statistic -- `agreement.csv`
-(cosine/CKA/var_kept), `spectrum.py` (rho per principal component), `probe_rank_grid.py`
+(cosine/CKA/var_kept), `spectrum.py` (rho per principal component), `subspace.py`
 (probes on the top-k teacher-FP components). None of them ever shows the raw quantity:
 what the numbers in one coordinate of the final embedding actually look like, and how
 quantization moves them. That is all this stage does.
 
-It is **descriptive** (METHOD D7: a descriptive arm, reported as mean ± s.d. over
-replicates) -- no endpoint, no label. It answers "what does the damage look like", not "is
+It is **descriptive** -- no endpoint, no label. It answers "what does the damage look like", not "is
 it significant". Floor nets (the `floor_models` stamp) are left out.
 
 `marginals_summary.csv` reduces the panels to two numbers per (model, config), median shift
-and SD ratio against the model's own FP (`summarize_marginals`). That is what
-`seeds_report` averages across replicates; the densities themselves stay per replicate.
+and SD ratio against the model's own FP (`summarize_marginals`), which can be averaged
+across replicates; the densities themselves stay per replicate.
 
 ## Two figures
 
@@ -22,6 +21,19 @@ and SD ratio against the model's own FP (`summarize_marginals`). That is what
 
 **`marginals_density_consistency_<model>.png`** -- one model across FP and several configs,
 which is the within-model question the four-curve figure cannot isolate. See below.
+
+## Any set of models against any reference cell
+
+The four-curve figure is the default of a general one: `--reference MODEL:CONFIG` (default
+`<teacher>:fp`) ranks the dimensions, is drawn solid grey in every panel, and is the unit
+of the shift columns; `--models` lists the models drawn at each config (default teacher and
+student); `--no-fp` drops each model's own FP curve; `--name MODEL=LABEL` renames a model in
+the legend and CSVs. `marginals_summary_reference.csv` gives median shift / SD ratio against
+that reference for every (model, config) -- the reading to use when a model's own FP is not
+its baseline (next section). E.g. Merlin, two students at every quantized config against
+teacher FP (features from `addons/privbn_lowbit/export_features.py`):
+
+    --reference teacher:fp --models sampled noupdate --no-fp --configs all
 
 ## Read within a model, not across models
 
@@ -108,9 +120,8 @@ from rsqr_eval._analysis import open_features                 # noqa: E402
 QUANT_DASH = (0, (5, 3))
 GRID_POINTS = 512
 # Preferred configs for the consistency figure, in degradation order: an 8-bit cell that
-# should be near-lossless, the 4-bit cell the rest of the analysis turns on, and the
-# pre-registered secondary cell just below the training range (METHOD D3, D3b). Any absent
-# from the file are skipped.
+# should be near-lossless, a 4-bit cell, and a cell just below a [4, 8] training range.
+# Any absent from the file are skipped.
 CONSISTENCY_PREF = ["w8a8", "w4a4", "w3a4"]
 # Inches of header reserved above the panels for the title and the legend. Absolute rather
 # than fractional so the spacing does not change with the number of rows.
@@ -284,7 +295,7 @@ def draw_bands(bands: List[Band], dims, titles, *, path: str, title: str, ncol: 
 
     The grid spans the full extent of every replicate of every series (no percentile clip,
     as in `draw`). Averaging densities is only meaningful because the dimensions are the
-    same coordinates in every replicate -- `seeds_report` checks that before calling this.
+    same coordinates in every replicate; the caller checks that before calling this.
     """
     fig, axes, height = panel_grid(len(dims), ncol)
     for j, ax in enumerate(axes):
@@ -375,17 +386,93 @@ def summarize_marginals(z, cells: List[Cell], models, dims, scheme=None):
     return pd.DataFrame(rows)
 
 
-def resolve_configs(cells, teacher, student, asked, default):
-    """Configs to draw the four-curve figure at. `all` = every quantized config both models
-    hold, in plot order; nothing asked = the single `--config`."""
+def summarize_vs_reference(z, cells: List[Cell], models, dims, R: np.ndarray, ref_label: str,
+                           scheme=None):
+    """`summarize_marginals`, but in the units of ONE reference cell for every model.
+
+    The own-FP reading is the right one when each model's FP is its natural baseline
+    (Pillar-0). It is the wrong one when a model's FP is not what it is deployed as -- an
+    RSQR student is trained to reproduce the teacher's FP features *under quantization*,
+    and its own FP can sit further from the teacher than its quantized cells do (Merlin,
+    2026-11-26: 0.60 vs 0.06 teacher-FP SD at w4a4). So this table measures every
+    (model, config) against the reference the figure is drawn around: median over the
+    drawn dimensions of |mean - mean_ref| / sd_ref and of sd / sd_ref.
+    """
+    import pandas as pd
+    mu0, sd0 = R.mean(0), np.maximum(R.std(0), 1e-30)
+    order = {c: i for i, c in enumerate(figures.CONFIG_ORDER)}
+    rows = []
+    for m in models:
+        cfgs = list(dict.fromkeys(c.config for c in cells if c.model == m))
+        cfgs.sort(key=lambda c: order.get(c, len(order)))
+        for cfg in cfgs:
+            X = z[pick_cell(cells, m, cfg, None if cfg == "fp" else scheme).key]
+            X = X.astype(np.float64)[:, dims]
+            rows.append({"model": m, "config": cfg, "reference": ref_label,
+                         "median_abs_shift_ref_sd":
+                             float(np.median(np.abs(X.mean(0) - mu0) / sd0)),
+                         "median_sd_ratio_ref": float(np.median(X.std(0) / sd0)),
+                         "n_dims": len(dims)})
+    return pd.DataFrame(rows)
+
+
+def parse_reference(spec, teacher):
+    """`MODEL:CONFIG` -> (model, config); None -> the teacher's FP cell, the old default."""
+    if spec is None:
+        return teacher, "fp"
+    model, sep, config = str(spec).rpartition(":")
+    if not sep or not model or not config:
+        sys.exit(f"[marginals] --reference {spec!r}: expected MODEL:CONFIG, e.g. teacher:fp")
+    return model, config
+
+
+def parse_names(pairs):
+    """`MODEL=LABEL` pairs -> dict. Labels only rename; cells are still found by model key."""
+    out = {}
+    for s in pairs or ():
+        model, sep, label = str(s).partition("=")
+        if not sep or not model or not label:
+            sys.exit(f"[marginals] --name {s!r}: expected MODEL=LABEL")
+        out[model] = label
+    return out
+
+
+def model_colors(ref_model, models):
+    """The reference's model is the muted grey it has always been; every other model takes
+    a palette slot in the order it was asked for, so legend order and colour agree. With
+    the default (teacher, student) that is exactly the old mapping."""
+    out = {ref_model: figures.TEACHER_COLOR}
+    rest = [m for m in models if m != ref_model]
+    for i, m in enumerate(rest):
+        out[m] = figures.PALETTE[i % len(figures.PALETTE)]
+    return out
+
+
+def comparison_cells(cells, ref_cell: Cell, models, config, scheme, with_fp=True):
+    """The cells one figure draws, in legend order: the reference first, then per model its
+    own FP cell (unless `with_fp` is off) and its `config` cell. A cell equal to the
+    reference is not drawn twice. With the defaults (reference teacher:fp, models teacher
+    and student) this is the original four: teacher fp, teacher <config>, student fp,
+    student <config>."""
+    out = [ref_cell]
+    for m in models:
+        want = ([pick_cell(cells, m, "fp", None)] if with_fp else []) + \
+               [pick_cell(cells, m, config, None if config == "fp" else scheme)]
+        out += [c for c in want if c not in out]
+    return out
+
+
+def resolve_configs(cells, models, asked, default):
+    """Configs to draw the comparison figure at. `all` = every quantized config every drawn
+    model holds, in plot order; nothing asked = the single `--config`."""
     if not asked:
         return [default]
     if list(asked) != ["all"]:
         return list(asked)
-    both = ({c.config for c in cells if c.model == teacher}
-            & {c.config for c in cells if c.model == student}) - {"fp"}
-    return ([c for c in figures.CONFIG_ORDER if c in both]
-            + sorted(c for c in both if c not in figures.CONFIG_ORDER))
+    common = set.intersection(*({c.config for c in cells if c.model == m} for m in models))
+    common -= {"fp"}
+    return ([c for c in figures.CONFIG_ORDER if c in common]
+            + sorted(c for c in common if c not in figures.CONFIG_ORDER))
 
 
 def resolve_consistency_configs(cells, model, asked):
@@ -411,10 +498,20 @@ def main(argv=None):
                    help="model whose FP cell ranks the dimensions and anchors the figure")
     p.add_argument("--student", default=None,
                    help="default: the first non-teacher model in the file")
+    p.add_argument("--reference", default=None, metavar="MODEL:CONFIG",
+                   help="the cell that ranks the dimensions, anchors every panel (solid, "
+                        "grey) and is the unit of the shift columns (default: <teacher>:fp)")
+    p.add_argument("--models", nargs="+", default=None,
+                   help="models drawn at each config, in legend order (default: --teacher "
+                        "and --student)")
+    p.add_argument("--no-fp", action="store_true",
+                   help="draw only each model's quantized cell, not its own FP cell too")
+    p.add_argument("--name", nargs="*", default=[], metavar="MODEL=LABEL",
+                   help="legend/CSV label for a model (default: the model's key)")
     p.add_argument("--config", default="w4a4", help="the quantized config to compare at")
     p.add_argument("--configs", nargs="*", default=None,
-                   help="several configs, one four-curve figure each; 'all' = every "
-                        "quantized config both models hold. Overrides --config.")
+                   help="several configs, one figure each; 'all' = every quantized config "
+                        "all drawn models hold. Overrides --config.")
     p.add_argument("--scheme", default=None,
                    help="PTQ scheme, when the file holds more than one (default ptq_best)")
     p.add_argument("--n-dims", type=int, default=10)
@@ -435,43 +532,53 @@ def main(argv=None):
         return
 
     z = open_features(args.features)
-    # Floor nets (METHOD D6) are untrained controls, not models whose marginals are in
+    # Floor nets are untrained controls, not models whose marginals are in
     # question: left out of everything here.
     floors = {str(f) for f in z["floor_models"]} if "floor_models" in z.files else set()
     cells = [c for c in load_cells(z) if c.model not in floors]
     present = list(dict.fromkeys(c.model for c in cells))
-    student = args.student
-    if student is None:
-        rest = [m for m in present if m != args.teacher]
-        if not rest:
-            sys.exit(f"[marginals] no student model in the file; have {present}")
-        student = rest[0]
-        print(f"[marginals] --student not given, using {student!r} of {rest}")
-    for m in (args.teacher, student):
+    ref_model, ref_config = parse_reference(args.reference, args.teacher)
+    if args.models:
+        models = list(dict.fromkeys(args.models))
+        student = args.student or next((m for m in models if m != ref_model), None)
+    else:
+        student = args.student
+        if student is None:
+            rest = [m for m in present if m != args.teacher]
+            if not rest:
+                sys.exit(f"[marginals] no student model in the file; have {present}")
+            student = rest[0]
+            print(f"[marginals] --student not given, using {student!r} of {rest}")
+        models = [args.teacher, student]
+    for m in [ref_model, *models]:
         if m not in present:
             sys.exit(f"[marginals] model {m!r} absent; have {present}")
+    names = parse_names(args.name)
 
-    X_ref = z[pick_cell(cells, args.teacher, "fp", None).key].astype(np.float64)
+    ref_cell = pick_cell(cells, ref_model, ref_config,
+                         None if ref_config == "fp" else args.scheme)
+    X_ref = z[ref_cell.key].astype(np.float64)
     n_dims = min(args.n_dims, X_ref.shape[1])
     dims, share = top_dims(X_ref, n_dims)
     ref_sd = X_ref[:, dims].std(0)
     n, D = X_ref.shape
+    ref_label = f"{names.get(ref_model, ref_model)} {ref_config}"
 
     print(f"[marginals] {n} scans, D={D} | dimensions {list(map(int, dims))}")
-    print(f"[marginals] top-{n_dims} carry {share:.1%} of {args.teacher}-FP variance "
+    print(f"[marginals] top-{n_dims} carry {share:.1%} of {ref_label} variance "
           f"(a flat spectrum would give {n_dims / D:.1%})")
 
     os.makedirs(args.out, exist_ok=True)
     titles = [f"dim {int(d)}  ·  var rank {j + 1}" for j, d in enumerate(dims)]
     head = f"{args.label + ' ' if args.label else ''}final-embedding marginals"
-    colors = {args.teacher: figures.TEACHER_COLOR, student: figures.PALETTE[0]}
+    colors = model_colors(ref_model, models)
 
-    for config in resolve_configs(cells, args.teacher, student, args.configs, args.config):
-        chosen = [pick_cell(cells, m, c, s) for m, c, s in
-                  [(args.teacher, "fp", None), (args.teacher, config, args.scheme),
-                   (student, "fp", None), (student, config, args.scheme)]]
-        series = [Series(f"{c.model} {c.config}", z[c.key].astype(np.float64)[:, dims],
-                         colors[c.model], is_dashed(c.config)) for c in chosen]
+    for config in resolve_configs(cells, models, args.configs, args.config):
+        chosen = comparison_cells(cells, ref_cell, models, config, args.scheme,
+                                  with_fp=not args.no_fp)
+        series = [Series(f"{names.get(c.model, c.model)} {c.config}",
+                         z[c.key].astype(np.float64)[:, dims], colors[c.model],
+                         c != ref_cell and is_dashed(c.config)) for c in chosen]
         check_commensurable(series)
 
         csv_path = os.path.join(args.out, f"marginals_{config}.csv")
@@ -486,6 +593,14 @@ def main(argv=None):
     summ.to_csv(csv_path, index=False)
     print(f"[marginals] median over the top-{n_dims} dims, vs each model's OWN FP:")
     print(summ.round(3).to_string(index=False))
+    print(f"[marginals] wrote {csv_path}")
+
+    rsumm = summarize_vs_reference(z, cells, list(dict.fromkeys([ref_model, *models])),
+                                   dims, X_ref[:, dims], ref_label, args.scheme)
+    csv_path = os.path.join(args.out, "marginals_summary_reference.csv")
+    rsumm.to_csv(csv_path, index=False)
+    print(f"[marginals] median over the top-{n_dims} dims, vs the reference {ref_label}:")
+    print(rsumm.round(3).to_string(index=False))
     print(f"[marginals] wrote {csv_path}")
 
     if args.no_consistency:

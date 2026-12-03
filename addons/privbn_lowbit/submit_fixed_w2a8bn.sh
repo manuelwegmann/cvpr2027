@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# Follow-up to the fixed-W2A4 ablation (2026-11-20): evaluate that student at W2A8 with its
-# W2A4 private BN statistics instead of the published ones. In the fixed run only W2A4's
-# statistics were trained, so its W2A8 column was "W2A4 weights + published BN". The
-# weights at W2A8 and W2A4 are the same (2 bit), only the activation bits differ.
+# The fixed-W2A4 student evaluated at W2A8 with its W2A4 private BN statistics instead of
+# the published ones (only W2A4's statistics are trained in that run). The weights at W2A8
+# and W2A4 are the same (2 bit); only the activation bits differ.
 #
 #   bash addons/privbn_lowbit/submit_fixed_w2a8bn.sh [--submit]
 #
 # Student only, no training: select -> extract -> probe, with --bn-from w2a8=w2a4, into
 # runs/privbn_lowbit_fixed_w2a4/eval_qw_w2a8_from_w2a4/. All four cells are rerun; only
-# w2a8 changes, so fp/w8a8/w4a4/w2a4 should reproduce eval_qw/. The teacher's files are
-# copies of eval_qw/'s (README, "Follow-up: W2A8 with W2A4's statistics").
+# w2a8 changes, so fp/w8a8/w4a4/w2a4 reproduce eval_qw/. The teacher's files are
+# copies of eval_qw/'s (README, "Runs").
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 OUT=$R/runs/privbn_lowbit_fixed_w2a4
 EDIR=eval_qw_w2a8_from_w2a4
@@ -24,14 +22,14 @@ ST=02:00:00; ET=10:00:00; PT=04:00:00
 EVAL_CPUS=28; EVAL_WORKERS=24; PROBE_CPUS=64
 for f in train/checkpoint_best.pt conditions.json scans.json $EDIR/selection.teacher.json \
          $EDIR/features/teacher.npz $EDIR/calib/teacher.w2a4.npz; do
-  [ -f "$OUT/$f" ] || { echo "no $OUT/$f (README, 'Follow-up: W2A8 with W2A4's statistics')"; exit 1; }
+  [ -f "$OUT/$f" ] || { echo "no $OUT/$f (README, 'Runs')"; exit 1; }
 done
 for f in $EDIR/selection.student.json $EDIR/features/student.npz; do
   [ -f "$OUT/$f" ] && { echo "$OUT/$f exists; move it first"; exit 1; }
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/privbn_lowbit
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

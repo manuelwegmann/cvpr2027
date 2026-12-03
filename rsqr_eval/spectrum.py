@@ -32,10 +32,8 @@ Two baselines are reported because they answer different questions:
 
 They coincide for the teacher's own cells.
 
-**rho_teacher_at_10 at W4A4, student minus teacher, is the pre-registered geometry
-endpoint** (METHOD D7; the verdict over replicates is computed by `seeds_report`). Every
-other quantity here is descriptive. Floor nets (the `floor_models` stamp, METHOD D6) are
-untrained controls, not models whose geometry is in question, and are left out.
+Every quantity here is descriptive. Floor nets (the `floor_models` stamp) are untrained
+controls, not models whose geometry is in question, and are left out.
 
 **The figure shows only rho against the reference FP** -- one panel per config, model as
 colour. lambda_k, r_k and the own-FP baseline are all still written to spectrum.csv, and
@@ -214,8 +212,8 @@ def compute(features, reference, models, configs):
     cells = load_cells(z)
     odd = sorted({c.scheme for c in cells} - {"fp", "ptq_best"})
     if odd:
-        sys.exit(f"[spectrum] schemes {odd} in {features}: only ptq_best is extracted "
-                 f"(METHOD D1), and mixing schemes would blend cells")
+        sys.exit(f"[spectrum] schemes {odd} in {features}: only ptq_best is extracted, "
+                 f"and mixing schemes would blend cells")
     floors = {str(f) for f in z["floor_models"]} if "floor_models" in z.files else set()
     if models:
         cells = [c for c in cells if c.model in models]

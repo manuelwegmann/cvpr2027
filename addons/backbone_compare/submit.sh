@@ -16,7 +16,7 @@
 #   PROBE_CPUS=64
 #
 # Raw sbatch --wrap with resources from the project's cluster profile (RSQR_CLUSTER,
-# default gefion here), as in examples/*.sh.
+# default gefion here).
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)

@@ -4,7 +4,7 @@ The scans and their labels are the same whichever model reads them, so this live
 the per-model files. Lifted unchanged from the extract stage.
 
 Label semantics, established against the report text rather than taken from the dataset
-README (`rsqr_eval/audit_labels.py`): `1` positive, `0` negative, `-1` **not** simply
+README: `1` positive, `0` negative, `-1` **not** simply
 missing. `-1` contains affirmative findings in 49.1% of atelectasis scans and 1.5-7.9%
 elsewhere, so it is masked at probe time and never folded into the negative class. Labels
 are silver-standard — machine-extracted from report findings by prompt matching, not
@@ -26,8 +26,8 @@ def load(names: Sequence[str], labels_csv: str = None
     """Return `([N, C] float32, C condition names)` aligned to `names`.
 
     A scan absent from the CSV is all -1, so it drops out of every condition rather than
-    being silently treated as negative. A blank or non-numeric cell is -1 too (METHOD A6:
-    a missing label is masked); left as NaN it would pass the `!= -1` mask every probe
+    being silently treated as negative. A blank or non-numeric cell is -1 too (a missing
+    label is masked); left as NaN it would pass the `!= -1` mask every probe
     applies. Any other value outside {-1, 0, 1} is refused: it is not a label this
     project knows how to read.
     """
@@ -71,7 +71,7 @@ def counts(labels: np.ndarray, condition_names: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# ── the condition list (METHOD A5) ────────────────────────────────────────
+# ── the condition list ────────────────────────────────────────────────────
 #
 # Inclusion is by label count only, decided once by `python -m rsqr_eval.splits`, which
 # writes the admitted list to `conditions.json`. Every analysis stage reads that one file;

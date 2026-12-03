@@ -1,8 +1,11 @@
 """Stage 2 — standardized features across the quantization grid, for any backbone.
 
     python -m rsqr_eval.extract --model pillar0 --split runs/<rN>/ptq_split.json \
-        --ckpt teacher=runs/<rN>/T_star.pt --ckpt s_rand=runs/<rN>/<student>/checkpoint_best.pt \
-        --ckpt rand_s0=random@runs/<rN>/T_star.pt#0 --out runs/<rN>/grid
+        --ckpt teacher --ckpt s1=runs/<rN>/<student>/checkpoint_best.pt \
+        --ckpt rand_s0=random#0 --out runs/<rN>/grid
+
+`--ckpt teacher` is the published backbone; a student checkpoint must have the split it
+trained on stamped beside it (`splits.write_training_split`).
 
 Three stages in one GPU job, because they share the expensive thing — reading CT volumes:
 
@@ -13,7 +16,7 @@ Three stages in one GPU job, because they share the expensive thing — reading 
                   teacher gets the best PTQ an honest search finds, not a coded default.
   E3  extract     [N, D] features for every (model, config, scheme) over the test scans
 
-Floor nets (`name=random[@ref.pt][#seed]`, METHOD D6) skip E1 and E2 and get the fp cell
+Floor nets (`name=random[@ref.pt][#seed]`) skip E1 and E2 and get the fp cell
 only. Otherwise every stage runs all models and all configs against each batch while it
 is resident.
 Measured on this workload: caching (forward-only) and training (forward+backward) both ran
@@ -25,9 +28,9 @@ Nothing a model gets here depends on which other models share the job: its calib
 (own hooks and SDPA patch per model), its policy search (own loader pass and weight-range
 cache) and its features (the shared weight-range cache is keyed by layer object) are
 computed per model. The one exception is agreement.csv's teacher-FP columns, which need the
-teacher's FP cell in the same payload. So a replicate's grid may be extracted in two jobs on
-one GPU type, teacher + floor nets and then the student (METHOD A9, 2026-11-11), and joined
-by `merge_features`, which recomputes agreement.csv on the merged grid.
+teacher's FP cell in the same payload. So a grid may be extracted in two jobs on one GPU
+type, teacher + floor nets and then the student, and joined by `merge_features`, which
+recomputes agreement.csv on the merged grid.
 
 Test scans come from split.json by NAME, never by re-deriving a permutation — the dataset
 drops scans without a labels row, so an index-based selection would shift silently if the
@@ -55,13 +58,13 @@ from rsqr_eval import _slurm, labels as labels_mod, models   # noqa: E402
 from rsqr_eval.splits import (assert_checkpoint_split,  # noqa: E402
                               resolve_and_persist, split_fingerprint)
 
-# METHOD D3: w3a4 and w3a3 sit just below the training range [4, 8].
+# w3a4 and w3a3 sit just below a training range of [4, 8].
 DEFAULT_CONFIGS = "fp,w8a8,w6a6,w4a4,w3a4,w3a3"
 DEFAULT_SCHEMES = "ptq_best"
 
 # `--ckpt name=random[@ref.pt][#seed]` builds the backbone's architecture with untrained
 # weights instead of loading a checkpoint. See parse_random() for what `@ref.pt` is for.
-# Such a net is a FLOOR (METHOD D6): it is extracted at fp only, in the same job and file
+# Such a net is a FLOOR: it is extracted at fp only, in the same job and file
 # as the grid, gets no calibration or policy search, and is listed in the payload's
 # `floor_models` so the analysis never treats it as a student.
 RANDOM_INIT = "random"
@@ -75,8 +78,8 @@ def parse_random(path):
     "the architecture" is not fixed by the backbone alone: a BatchNorm-folded checkpoint
     has no BatchNorm and its convolutions carry a bias, so `build_model(None)` against a
     folded teacher produces a *structurally different* network — different module list,
-    different quantization scope — while looking perfectly healthy. Pillar-0's `T_star.pt`
-    is folded, so this is the normal case here, not a corner case.
+    different quantization scope — while looking perfectly healthy. Whenever the teacher
+    is a folded checkpoint, name it as the reference.
 
     Naming a reference checkpoint routes the build through `build_model(ref)`, which
     already detects folding from the state dict, and the weights are then thrown away by
@@ -201,9 +204,8 @@ def _spread(X):
 
     The only column in this table that a *full-precision* row can fail. Every other
     statistic here is relative to an FP reference, so the FP row reads 1.0 by construction
-    and a broken teacher looks perfect -- which is exactly how a Merlin T* that emitted the
-    same vector for every scan (spread 1.1e-3, against 0.21 for the same encoder in
-    `../qit`) got all the way to a finished features.npz. Scale-free, label-free, and
+    and a broken teacher looks perfect: a BN-folded Merlin teacher that emitted the same
+    vector for every scan read spread 1.1e-3, against 0.21 for the published encoder. Scale-free, label-free, and
     meaningful for an l2-normed backbone too, where it reduces to the mean distance to the
     centroid divided by the centroid's norm -- Pillar-0's teacher FP reads 0.662. There is
     no universal threshold; compare a cell against the FP row of the same backbone.
@@ -215,13 +217,13 @@ def _spread(X):
 def plan_cells(models, floors, configs, schemes, teacher="teacher"):
     """Which cells each model gets: (model_configs, cells).
 
-    A floor net (METHOD D6) gets the fp cell only; every other model the whole grid, with
+    A floor net gets the fp cell only; every other model the whole grid, with
     one cell per scheme for each quantized config. `configs` is [(tag, w_bits, a_bits)];
     `cells` is [(model, config, scheme, key)], FP cells keyed without a scheme.
     """
     if teacher in floors:
         raise ValueError(f"the teacher {teacher!r} cannot be a random-init floor net: it "
-                         f"would get the fp cell only, and analyze refuses it")
+                         f"would get the fp cell only")
     if floors and "fp" not in {t for t, _, _ in configs}:
         raise ValueError("floor nets are extracted at fp, and the analysis compares them with "
                          "the teacher's fp cell: include 'fp' in --configs")
@@ -280,7 +282,7 @@ def agreement_table(payload, cells):
         if teacher_fp is not None:
             t = teacher_fp.astype(np.float64)
             # No raw (uncentred) cosine: it saturates near 1 whenever the features share
-            # a mean direction (METHOD D8, question 13). The policy search keeps it.
+            # a mean direction. The policy search keeps it.
             row.update(cos_centred_teacher_fp=mean_cosine(_centred(X), _centred(t)),
                        cka_teacher_fp=linear_cka(X, t),
                        var_kept_teacher_fp=variance_kept(X, t))
@@ -296,8 +298,8 @@ def agreement_table(payload, cells):
 
 def feature_names(ptq_split, feature_set):
     """The scans a `--feature-set` extracts; `fit` is train + calib + dev. `val` is Merlin's
-    official val, where the Pillar-0 probes are fit (METHOD D4); only a split drawn from
-    the official column has it."""
+    official val, where the Pillar-0 probes are fit; only a split drawn from the official
+    column has it."""
     if feature_set == "val":
         if "val_names" not in ptq_split:
             sys.exit("[extract] --feature-set val needs a split drawn from Merlin's official "
@@ -322,8 +324,8 @@ def require_p_ranges(calib, path):
     """
     hk = calib.hists
     if any(k.endswith("::q") for k in hk) and not any(k.endswith("::p") for k in hk):
-        sys.exit(f"{path} has no attention-probability (P) ranges: it predates linear P "
-                 f"(METHOD B5). Use a fresh --out.")
+        sys.exit(f"{path} has no attention-probability (P) ranges: it predates linear P. "
+                 f"Use a fresh --out.")
 
 
 def main():
@@ -350,7 +352,7 @@ def main():
     ap.add_argument("--split-seed", type=int, default=None,
                     help="seed for carving calib/dev out of a BASE split's fit pool; must "
                          "match the one the models were built under, and is required with "
-                         "a base split (no default, METHOD C8). Ignored when --split is "
+                         "a base split (no default). Ignored when --split is "
                          "already a derived ptq_split.json, which is the safe form.")
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--max-scans", type=int, default=-1, help="cap test scans (smoke runs)")
@@ -361,7 +363,7 @@ def main():
                     help="which partition to extract features over. Default 'holdout' is "
                          "the test set every probe result is measured on (Pillar-0: "
                          "Merlin's official test). 'val' is official val, where the "
-                         "Pillar-0 probes are fit (METHOD D4). "
+                         "Pillar-0 probes are fit. "
                          "'fit' = train + calib + dev (everything but holdout and val), "
                          "and exists so a probe can be FIT on one partition and SCORED on "
                          "the holdout instead of cross-validated inside it. Calibration "
@@ -402,7 +404,7 @@ def main():
     # a seed that does not match the student's puts the PTQ policy on scans it trained on.
     # A calibration or a selected policy already in --out is reused below. It can be
     # trusted only if the split it was made under is there too, and resolve_and_persist
-    # then checks that split against --split (METHOD H).
+    # then checks that split against --split.
     had_split = os.path.exists(os.path.join(args.out, "ptq_split.json"))
     ptq_split = resolve_and_persist(args.split, args.out, args.n_calib, args.n_dev,
                                     args.split_seed, tag="extract")
@@ -411,7 +413,7 @@ def main():
     if reusable and not had_split:
         sys.exit(f"[extract] {args.out} holds {[os.path.basename(p) for p in reusable]} "
                  f"but no ptq_split.json: the split they were selected under cannot be "
-                 f"verified against --split (METHOD H). Copy the ptq_split.json with them.")
+                 f"verified against --split. Copy the ptq_split.json with them.")
     split_id = split_fingerprint(ptq_split)
     print(f"[extract] split: test={len(ptq_split['holdout_names'])} "
           f"calib={len(ptq_split['calib_names'])} dev={len(ptq_split['dev_names'])} "
@@ -464,7 +466,7 @@ def main():
     quantized_nets = [n for n in nets if n not in floors]
 
     # Informational. A backbone computing a matmul outside rsqr.ptq.QUANTIZABLE modules and
-    # SDPA no longer runs it silently in FP: the coverage guard (METHOD B1b) refuses it at
+    # SDPA no longer runs it silently in FP: the coverage guard refuses it at
     # the first quantized forward. This print says how much of the model the patched
     # modules own.
     from rsqr.ptq import QUANTIZABLE
@@ -550,9 +552,8 @@ def main():
     #
     # Default is the holdout, which is what every probe result in the project is measured
     # on. `--feature-set fit` extracts the complement instead, so a probe can be fit on the
-    # train pool and scored once on the holdout rather than cross-validated inside it --
-    # the estimator a downstream finetune has to be compared against, since the finetune
-    # also trains on the train pool. E1/E2 are untouched: calibration histograms and the
+    # train pool and scored once on the holdout rather than cross-validated inside it.
+    # E1/E2 are untouched: calibration histograms and the
     # PTQ policy still come from calib/dev, so a `fit` extraction reuses the *same*
     # per-model quantization policy the holdout extraction used.
     test_loader, test_idx = make_loader(feature_names(ptq_split, args.feature_set),
@@ -643,11 +644,11 @@ def main():
 
 
 def write_agreement(payload, cells, floors, out_dir, tag="extract"):
-    """Write `out_dir/agreement.csv` (METHOD D8) for `cells` of `payload`, and print it.
+    """Write `out_dir/agreement.csv` for `cells` of `payload`, and print it.
 
     Shared with `merge_features`, which recomputes the table on a grid merged from separate
-    extract jobs (METHOD A9, 2026-11-11): a job without the teacher cannot fill the
-    teacher-FP columns, so the table has to be rebuilt once every cell is in one payload.
+    extract jobs: a job without the teacher cannot fill the teacher-FP columns, so the table
+    has to be rebuilt once every cell is in one payload.
     """
     df = agreement_table(payload, cells)
     agree_csv = os.path.join(out_dir, "agreement.csv")

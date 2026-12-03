@@ -2,17 +2,15 @@
 
     python -m bbc.scans --out runs/backbone_compare
 
-Scans: the project's Merlin scan index (rsqr_eval.data.merlin_index; METHOD A2's
-25,275) restricted to Merlin's OFFICIAL test split (`Split == "test"` in
+Scans: the project's Merlin scan index (rsqr_eval.data.merlin_index; 25,275 scans) restricted to Merlin's OFFICIAL test split (`Split == "test"` in
 reports_final.xlsx). Merlin's image encoder was trained on the train split and selected
 on the validation split, so only test scans are out-of-sample for all four backbones.
-Pillar-0 never saw Merlin (PROTOCOL 5.1), and nnFoundation's pretraining corpus lists no
+Pillar-0 was pretrained on UCSF data only, and nnFoundation's pretraining corpus lists no
 Merlin source and was hash-deduplicated against its downstream sets (arXiv 2609.26924,
 Sec. 4.1 and Table 8).
 
 Conditions: those with at least MIN_POS positives and MIN_NEG negatives among the test
-scans after masking -1 (METHOD A6). The same threshold as METHOD A5 (50/50), applied to
-this scan set. Decided from label counts alone, before any feature exists.
+scans after masking -1. The project's threshold (50/50), applied to this scan set. Decided from label counts alone, before any feature exists.
 
 Writes scans.json (names, sorted) and conditions.json ({"admitted": [...], "counts": ...},
 the format rsqr_eval.labels.resolve_conditions reads).

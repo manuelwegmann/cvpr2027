@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Follow-up (agreed 2026-11-23): the fixed-W2A4 student with private BN statistics for its
-# untrained evaluation cells, estimated after training the way training set them
+# The fixed-W2A4 student with private BN statistics for its untrained evaluation cells,
+# estimated after training the way training sets them
 # (`bnstats`: per cell, from the published statistics, 54 momentum-0.1 updates of 8
 # training scans in training mode, training quantizer, observers frozen at the
 # checkpoint's, bf16 autocast, no optimizer step).
@@ -9,20 +9,19 @@
 #
 # Jobs:
 #   bnstats_sampled  the main run's student, all four eval cells: estimates compared with
-#                    its trained statistics (check (a); logs and train/bnstats.json only,
-#                    not evaluated)
+#                    its trained statistics (logs and train/bnstats.json only, not
+#                    evaluated)
 #   bnstats_fixed    the fixed student, all four eval cells: W2A4 compared with its trained
-#                    statistics (check (b)); W8A8/W4A4/W2A8 are the ones evaluated
+#                    statistics; W8A8/W4A4/W2A8 are the ones evaluated
 #   select -> extract -> probe   the fixed student with --bn-from w8a8=estimated
 #                    w4a4=estimated w2a8=estimated (W2A4 keeps its trained statistics),
 #                    into runs/privbn_lowbit_fixed_w2a4/eval_qw_estimated_bn/
 # The evaluation waits for bnstats_fixed only. Teacher files: copies of eval_qw/'s
-# (README, "Follow-up: estimated private statistics").
+# (README, "Runs").
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 SAMPLED=$R/runs/privbn_lowbit
 OUT=$R/runs/privbn_lowbit_fixed_w2a4
@@ -35,7 +34,7 @@ EVAL_CPUS=28; EVAL_WORKERS=24; PROBE_CPUS=64
 for f in $SAMPLED/train/checkpoint_best.pt $OUT/train/checkpoint_best.pt $OUT/conditions.json \
          $OUT/scans.json $OUT/$EDIR/selection.teacher.json $OUT/$EDIR/features/teacher.npz \
          $OUT/$EDIR/calib/teacher.w2a4.npz; do
-  [ -f "$f" ] || { echo "no $f (README, 'Follow-up: estimated private statistics')"; exit 1; }
+  [ -f "$f" ] || { echo "no $f (README, 'Runs')"; exit 1; }
 done
 for f in $SAMPLED/train/bnstats.pt $OUT/train/bnstats.pt $OUT/$EDIR/selection.student.json \
          $OUT/$EDIR/features/student.npz; do
@@ -43,7 +42,7 @@ for f in $SAMPLED/train/bnstats.pt $OUT/train/bnstats.pt $OUT/$EDIR/selection.st
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/privbn_lowbit
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

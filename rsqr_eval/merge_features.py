@@ -24,7 +24,7 @@ silently pair each row with the wrong scan.
 Downstream stages read cells out of the npz by key, so a merged file needs no special
 handling anywhere else.
 
-The runs must also have used the same GPU type (METHOD A9): low-bit features differ slightly
+The runs must also have used the same GPU type: low-bit features differ slightly
 across GPU architectures, and the cells of one grid are compared with each other. Each
 input's GPU is read from the `extract_provenance.json` that `extract` writes beside its
 features.npz; two different recorded GPUs are refused.
@@ -38,9 +38,9 @@ import numpy as np
 
 SHARED = ("names", "labels", "label_names")
 
-# Partition stamps: required on every input (read through `_analysis.open_features`, METHOD
-# H), checked for agreement, and CARRIED INTO THE MERGE. The archive rebuilt the payload from
-# SHARED alone, so every merged file silently lost `feature_set`.
+# Partition stamps: required on every input (read through `_analysis.open_features`),
+# checked for agreement, and CARRIED INTO THE MERGE: rebuilding the payload from SHARED
+# alone would silently drop `feature_set`.
 STAMPS = ("feature_set", "split_id")
 
 
@@ -62,7 +62,7 @@ def _check_same_gpu(paths):
             "[merge] these grids were extracted on different GPU types: "
             + "; ".join(f"{p}: {g}" for p, g in gpus.items())
             + ". Low-bit features differ slightly across GPU architectures, so cells from "
-              "them are not compared within one grid (METHOD A9). Re-extract the added "
+              "them are not compared within one grid. Re-extract the added "
               "models on the base grid's GPU type.")
     unknown = [p for p, g in gpus.items() if g is None]
     if recorded and unknown:
@@ -112,7 +112,7 @@ def merge(paths, allow_overwrite=False, floors_last=False):
     # a model or config listed twice. 'fp' is a config and also the scheme label the FP
     # cells carry; extract keeps it out of `schemes`, so this does too.
     cells = list(dict.fromkeys(cells))
-    # Floor nets (METHOD D6) stay floor nets in the merge: the union, in order, of every
+    # Floor nets stay floor nets in the merge: the union, in order, of every
     # input's list, restricted to models that are still present.
     floors = [str(f) for _, z in files if "floor_models" in z.files for f in z["floor_models"]]
     floors = list(dict.fromkeys(floors))
@@ -129,17 +129,16 @@ def merge(paths, allow_overwrite=False, floors_last=False):
     return payload
 
 
-# ── whole extract directories (METHOD A9, 2026-11-11) ─────────────────────
+# ── whole extract directories ─────────────────────────────────────────────
 #
-# A Pillar-0 replicate's grid is extracted in two jobs under one ptq_split.json: teacher +
-# floor nets right after the fold, the student after training. Each job leaves a complete
-# extract directory. `merge_grid` joins them into the directory ONE job would have left, so
-# every downstream reader (analyze, probe_rank_grid, spectrum, marginals, seeds_report, the
-# finetune chain's Stage 0, verify_quant) runs on it unchanged:
+# A grid can be extracted in two jobs under one ptq_split.json: teacher + floor nets first,
+# the student after training. Each job leaves a complete extract directory. `merge_grid`
+# joins them into the directory ONE job would have left, so every downstream reader
+# (spectrum, marginals, subspace, verify_quant) runs on it unchanged:
 #
 #   features.npz           the cells of every part, floor nets last, stamps carried
 #   agreement.csv          RECOMPUTED on the merged cells: the student's job had no teacher,
-#                          so it could not fill the teacher-FP columns (METHOD D8)
+#                          so it could not fill the teacher-FP columns
 #   ptq_selected.json      the union of the parts' selected policies (`selected`); a key in
 #                          two parts with different policies is refused
 #   calibration/<m>.npz    every part's calibration files, byte copies
@@ -196,7 +195,7 @@ def merge_grid(dirs, out):
             raise SystemExit(
                 f"[merge] {d} has no {missing}: it is not a finished extract directory. "
                 f"Every part must record its GPU (extract_provenance.json) and its split "
-                f"(ptq_split.json), which are what make two jobs one grid (METHOD A9).")
+                f"(ptq_split.json), which are what make two jobs one grid.")
 
     # One split: the ptq_split.json files, and below the features' split_id stamps.
     sids = {d: split_fingerprint(load_ptq_split(os.path.join(d, "ptq_split.json")))

@@ -1,4 +1,4 @@
-"""The Merlin scan index: which volumes exist, under which names (METHOD A2).
+"""The Merlin scan index: which volumes exist, under which names.
 
 Reproduces the rule the archive inherited from CT-CLIP's `CTReportDatasetinfer.
 prepare_samples`, so the same files on disk give the same scans under the same names:
@@ -91,7 +91,7 @@ OFFICIAL_SPLITS = ("train", "val", "test")
 
 
 def official_split(names: Sequence[str], reports: Path = None) -> dict:
-    """`{scan name: "train" | "val" | "test"}` from Merlin's own split column (METHOD A2/A3).
+    """`{scan name: "train" | "val" | "test"}` from Merlin's own split column.
 
     Read from `reports_final.xlsx` with the same id normalisation the index uses. Refused:
     a scan in `names` with no split value, an id carrying two different values (it would

@@ -11,7 +11,7 @@ features, in one pass over the scans, into features/<model>.w3a3+w2a4.npz; the F
 come from the default run's <model>.npz. Every setting uses the same clipping policies and
 the same calibration histograms (<model>.calib.npz): a histogram does not depend on the
 bit-width, and the 99th-percentile activation clip read from it does not either. Only the
-weight MSE clip is searched per bit-width. 2-bit weights are ternary (METHOD B2).
+weight MSE clip is searched per bit-width. 2-bit weights are ternary.
 
 The weights are used exactly as published. Nothing is fine-tuned, BatchNorm is not folded
 and its statistics are not re-estimated: Merlin's BN layers run in full precision with the
@@ -31,7 +31,7 @@ Scans: Merlin's official val split (5,018 indexed) and test split (5,082, the sc
 the backbone comparison). Calibration uses N_CALIB val scans drawn once with CALIB_SEED;
 calibration only records activation histograms, so no label is read.
 
-Probe (rsqr_eval.probing.val_fit_auc, METHOD D4), per (model, precision, condition):
+Probe (rsqr_eval.probing.val_fit_auc), per (model, precision, condition):
 C by stratified 5-fold CV on val (5 repeats; mean per-fold AUROC), refit on all of val with
 that C, scored once on test. Each precision's features of a model get their own probe;
 the folds are seeded per condition and shared by every cell. Conditions: the comparison's

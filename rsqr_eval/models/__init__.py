@@ -16,9 +16,8 @@ rather than of the plumbing:
 2. **Single input.** `fit()` feeds `dataset[i][0]` and nothing else, so a model needing
    image + text ids + mask does not fit without changing the training loop.
 3. **Any health check belongs inside it.** Pillar-0's attention must take its SDPA path
-   (`pillar0.assert_sdpa_path`) and timm's ViT its fused attention
-   (`_vision.assert_fused_attention`); those asserts live in the adapters, not in a generic
-   hook that would have to know such things exist.
+   (`pillar0.assert_sdpa_path`); that assert lives in the adapter, not in a generic hook
+   that would have to know such things exist.
 
 Sample names must agree across backbones — the split file and the label table are shared and
 matched by name, so a model that names scans differently would silently misalign. Asserted
@@ -34,7 +33,7 @@ from typing import List
 
 
 def load(name: str):
-    """Import a backbone module by short name (`pillar0`, `stl10_resnet18`) or dotted path."""
+    """Import a backbone module by short name (`pillar0`) or dotted path."""
     path = name if "." in name else f"{__name__}.{name}"
     try:
         module = importlib.import_module(path)

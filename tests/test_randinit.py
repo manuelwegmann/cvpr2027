@@ -166,7 +166,7 @@ def _provenance(directory, gpu):
 
 
 def test_merge_refuses_grids_extracted_on_different_gpus(tmp_path):
-    """METHOD A9: the cells of one grid are compared with each other, and low-bit features
+    """The cells of one grid are compared with each other, and low-bit features
     differ across GPU architectures, so a merged grid must come from one GPU type."""
     names = [f"scan{i}" for i in range(6)]
     _provenance(tmp_path / "grid", "NVIDIA A40")

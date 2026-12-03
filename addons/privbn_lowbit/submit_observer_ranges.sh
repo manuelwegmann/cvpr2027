@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Follow-up (agreed 2026-11-25): both students evaluated with the activation ranges they
-# trained with, i.e. their checkpoint's EMA observers, frozen, the same for every cell
+# Both students evaluated with the activation ranges they trained with, i.e. their checkpoint's EMA observers, frozen, the same for every cell
 # (`extract --ranges observers`). No histograms and no clip selection, so no `select` job.
 # Weights (MSE clip per bit width, stem at 8 bit), BN statistics and probe as before. The
 # teacher stays calibrated as in eval_qw/ (its files are copies; only its probe rows are
@@ -15,12 +14,11 @@
 #                    w4a4=estimated w2a8=estimated (W2A4 its trained statistics), as
 #                    eval_qw_estimated_bn/, into
 #                    runs/privbn_lowbit_fixed_w2a4/eval_qw_obs_ranges_estimated_bn/
-# README, "Follow-up: activation ranges from training".
+# README, "Runs".
 set -euo pipefail
 A=$(cd "$(dirname "$0")" && pwd)
 R=$(cd "$A/../.." && pwd)
 B=$R/addons/backbone_compare
-P=$R/addons/bn_pilot
 export RSQR_CLUSTER=${RSQR_CLUSTER:-gefion}
 SAMPLED=$R/runs/privbn_lowbit
 FIXED=$R/runs/privbn_lowbit_fixed_w2a4
@@ -34,7 +32,7 @@ for f in $SAMPLED/train/checkpoint_best.pt $FIXED/train/checkpoint_best.pt $FIXE
          $SAMPLED/conditions.json $SAMPLED/scans.json $FIXED/conditions.json $FIXED/scans.json \
          $SAMPLED/$ED_S/features/teacher.npz $SAMPLED/$ED_S/selection.teacher.json \
          $FIXED/$ED_F/features/teacher.npz $FIXED/$ED_F/selection.teacher.json; do
-  [ -f "$f" ] || { echo "no $f (README, 'Follow-up: activation ranges from training')"; exit 1; }
+  [ -f "$f" ] || { echo "no $f (README, 'Runs')"; exit 1; }
 done
 for f in $SAMPLED/$ED_S/features/student.npz $SAMPLED/$ED_S/selection.student.json \
          $FIXED/$ED_F/features/student.npz $FIXED/$ED_F/selection.student.json; do
@@ -42,7 +40,7 @@ for f in $SAMPLED/$ED_S/features/student.npz $SAMPLED/$ED_S/selection.student.js
 done
 
 THREADS="OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 TORCH_DISABLE_NATIVE_JIT=1 ITK_GLOBAL_DEFAULT_NUMBER_OF_THREADS=1"
-ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$P:$B:$B/.pylib:$R $THREADS &&"
+ACT=". $R/.venv/bin/activate && cd $A && export PYTHONPATH=$A:$B:$B/.pylib:$R $THREADS &&"
 LOGS=$R/logs/privbn_lowbit
 mkdir -p "$LOGS"
 FLAGS="env PYTHONPATH=$R $R/.venv/bin/python -m rsqr_eval._slurm flags"

@@ -1,4 +1,4 @@
-"""Ask the published Pillar-0 weights whether they expect the input we feed them (METHOD A7).
+"""Ask the published Pillar-0 weights whether they expect the input we feed them.
 
     python -m rsqr_eval.preproc_view --split runs/pillar0_seeds/r1/ptq_split.json \
         --n 2 --out runs/preproc_view

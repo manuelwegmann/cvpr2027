@@ -1,4 +1,4 @@
-"""Merlin's official split (METHOD A2/A3/A5/C5/D4, 2026-11-11).
+"""Merlin's official split.
 
 What the unit promises, each checked here:
 
@@ -10,7 +10,7 @@ What the unit promises, each checked here:
     from official train only, and its split_id covers val; a 4-key split keeps its old id;
   * disjointness: val against every other set, early stop inside val;
   * admission on val AND test;
-  * train validates on exactly the early-stopping scans and trains on every train scan;
+  * fit validates on exactly the given val scans and trains on every train scan;
   * extract's `val` feature set.
 """
 
@@ -27,9 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from rsqr_eval import splits                                           # noqa: E402
 from rsqr_eval.data import merlin_index                                # noqa: E402
-from test_finetune import tb                                           # noqa: E402,F401
 
-TB = "_fixtures.tiny_backbone"
+
 NAMES = [f"AC{i:04d}" for i in range(300)]
 OFFICIAL = {n: ("test" if i % 5 == 0 else "val" if i % 5 == 1 else "train")
             for i, n in enumerate(NAMES)}
@@ -63,7 +62,7 @@ def test_official_split_refuses_a_gap_a_double_entry_and_a_bad_value(tmp_path, i
 
 
 def test_a_repeated_id_under_the_same_split_is_accepted(tmp_path):
-    """3 report ids appear twice in the real table, same split (METHOD A2)."""
+    """3 report ids appear twice in the real table, same split."""
     p = _reports(tmp_path, ["AC1", "AC1", "AC2"], ["val", "val", "test"])
     assert merlin_index.official_split(["AC1", "AC2"], p) == {"AC1": "val", "AC2": "test"}
 
@@ -234,86 +233,7 @@ def test_the_cli_needs_a_mode(tmp_path, monkeypatch):
         splits.main()
 
 
-# ── train: early stopping on exactly the early-stopping scans ────────────────
-
-HO, CAL, DEV, VAL = 150, 190, 230, 330          # tiny backbone: 480 scans
-
-
-def _official_tiny_split(tmp_path, tb, n_stop=40):
-    names = [f"T{i:05d}" for i in range(tb.N_SCANS)]
-    val = names[DEV:VAL]
-    stop = list(np.random.default_rng(0).permutation(val)[:n_stop])
-    split = {"source_split": "synthetic", "seed": 0, "n_dataset": tb.N_SCANS,
-             "holdout_names": names[:HO], "calib_names": names[HO:CAL],
-             "dev_names": names[CAL:DEV], "train_names": names[VAL:],
-             "val_names": val, "earlystop_names": stop}
-    p = tmp_path / "ptq_split.json"
-    splits.write_ptq_split(split, str(p))
-    return p, split
-
-
-def _train_argv(split, out, *extra):
-    return ["train", "--model", TB, "--split", str(split), "--seed", "0",
-            "--out", str(out), "--w-bits", "4", "5", "--a-bits", "4", "5",
-            "--epochs", "2", "--batch-size", "8", "--lr", "1e-3", *extra]
-
-
-def test_train_hands_fit_the_early_stopping_scans_as_its_val_set(tmp_path, monkeypatch, tb):
-    import rsqr
-    from rsqr_eval import train
-    seen = {}
-    monkeypatch.setattr(rsqr, "fit", lambda model, ds, **kw: seen.update(kw, ds=ds))
-    p, s = _official_tiny_split(tmp_path, tb)
-    monkeypatch.setattr(sys, "argv", _train_argv(p, tmp_path / "s"))
-    train.main()
-    ds, val = seen["ds"], seen["val_dataset"]
-    assert [tb.sample_name(ds.dataset, i) for i in ds.indices] == s["train_names"]
-    assert [tb.sample_name(val.dataset, i) for i in val.indices] == s["earlystop_names"]
-
-
-def test_train_without_early_stopping_scans_keeps_the_90_10_cut(tmp_path, monkeypatch, tb):
-    import rsqr
-    from rsqr_eval import train
-    from test_finetune import _tiny_split
-    seen = {}
-    monkeypatch.setattr(rsqr, "fit", lambda model, ds, **kw: seen.update(kw))
-    p, _ = _tiny_split(tmp_path, tb)
-    monkeypatch.setattr(sys, "argv", _train_argv(p, tmp_path / "s"))
-    train.main()
-    assert seen["val_dataset"] is None
-
-
-def test_train_refuses_early_stopping_scans_missing_from_the_dataset(tmp_path, monkeypatch,
-                                                                    tb):
-    from rsqr_eval import train
-    p, s = _official_tiny_split(tmp_path, tb)
-    # A scan the dataset does not have, planted in val and in the early-stopping set.
-    s = dict(s, val_names=s["val_names"] + ["T99999"],
-             earlystop_names=s["earlystop_names"] + ["T99999"])
-    splits.write_ptq_split(s, str(p))
-    monkeypatch.setattr(sys, "argv", _train_argv(p, tmp_path / "s"))
-    with pytest.raises(SystemExit, match="early-stopping scans are not in the dataset"):
-        train.main()
-
-
-def test_fit_trains_on_every_train_scan_and_validates_on_the_given_set(tmp_path,
-                                                                       monkeypatch, tb):
-    """The real rsqr.fit through train: n_train = all train scans (no 90/10 cut), n_val =
-    the early-stopping scans, and the cache holds both, keyed apart from a 90/10 run."""
-    from rsqr_eval import train
-    p, s = _official_tiny_split(tmp_path, tb)
-    out = tmp_path / "student"
-    monkeypatch.setattr(sys, "argv", _train_argv(p, out, "--teacher-cache",
-                                                 str(out / "teacher_cache.pt")))
-    train.main()
-    res = json.loads((out / "results.json").read_text())
-    assert (res["n_train"], res["n_val"]) == (len(s["train_names"]),
-                                              len(s["earlystop_names"]))
-    assert res["val_set"] == "explicit"
-    assert res["provenance"]["config"]["n_val_explicit"] == len(s["earlystop_names"])
-    cache = torch.load(out / "teacher_cache.pt", weights_only=True)
-    assert cache.shape[0] == len(s["train_names"]) + len(s["earlystop_names"])
-
+# ── fit: validation on a given set ────────────────────────────────────────────
 
 def test_fit_val_rows_are_the_teacher_features_of_the_val_set(tb):
     """Position alignment through the concatenated view: the cache rows fit validates
@@ -357,38 +277,7 @@ def test_extract_val_feature_set_is_official_val_and_needs_one(tmp_path):
         extract.feature_names(four, "val")
 
 
-# ── review additions (each caught a surviving planted bug) ──────────────────
-
-def test_train_refuses_an_official_split_without_early_stopping_scans(tmp_path,
-                                                                     monkeypatch, tb):
-    from rsqr_eval import train
-    p, s = _official_tiny_split(tmp_path, tb)
-    s = {k: v for k, v in s.items() if k != "earlystop_names"}
-    splits.write_ptq_split(s, str(p))
-    monkeypatch.setattr(sys, "argv", _train_argv(p, tmp_path / "s"))
-    with pytest.raises(SystemExit, match="without early-stopping scans"):
-        train.main()
-
-
-def _train_key(tmp_path, monkeypatch, split_path, sub):
-    import rsqr
-    from rsqr_eval import train
-    seen = {}
-    monkeypatch.setattr(rsqr, "fit", lambda model, ds, **kw: seen.update(kw))
-    monkeypatch.setattr(sys, "argv", _train_argv(split_path, tmp_path / sub))
-    train.main()
-    return seen["teacher_cache_key"]
-
-
-def test_train_cache_key_names_the_early_stopping_scans(tmp_path, monkeypatch, tb):
-    """fit sees only the val COUNT; train's key must carry which scans they are."""
-    p, s = _official_tiny_split(tmp_path, tb)
-    k1 = _train_key(tmp_path, monkeypatch, p, "a")
-    other = [n for n in s["val_names"]
-             if n not in s["earlystop_names"]][:len(s["earlystop_names"])]
-    splits.write_ptq_split(dict(s, earlystop_names=other), str(p))
-    assert _train_key(tmp_path, monkeypatch, p, "b") != k1
-
+# ── more split and fit checks ─────────────────────────────────────────────────
 
 def test_universe_of_an_official_split_names_val(tmp_path):
     b = splits.make_official_base_split(NAMES, OFFICIAL, 1, 20)

@@ -61,7 +61,7 @@ def test_fp_weight_is_passthrough():
     assert torch.equal(quantize_weight(w, QuantSpec(w_bits=None)), w)
 
 
-# ── the integer grids (METHOD B2, B4) ─────────────────────────────────────
+# ── the integer grids ─────────────────────────────────────
 
 @pytest.mark.parametrize("w_policy", ["minmax", "mse"])
 @pytest.mark.parametrize("bits", [2, 3, 4])
@@ -302,7 +302,7 @@ def test_policy_search_clips_away_rare_outliers():
     loader = _outlier_loader(16)
     calib = calibrate(m, loader, n_batches=16)
 
-    # Min-max left the default grid on 2026-11-11 (METHOD D2); it is offered here explicitly,
+    # Min-max left the default grid on 2026-11-11; it is offered here explicitly,
     # beside the default activation clips, because the point is that the search prefers a
     # clip to plain min-max when there is an outlier.
     best, grid = select_policy(m, loader, calib, w_bits=8, a_bits=4,
@@ -646,10 +646,9 @@ def test_weight_scales_are_per_output_channel(w_policy):
     assert torch.equal(quantize_weight(a * w, spec), a * quantize_weight(w, spec))
 
 
-def test_the_policy_search_offers_exactly_the_method_d2_candidates():
-    """METHOD D2 (2026-11-11): 10 candidates per quantized cell -- weight clips minmax and
-    mse x activation clips mse, p99.99, p99, p95, p90. Any other list is a different PTQ
-    baseline from the registered one."""
+def test_the_policy_search_offers_exactly_the_default_candidates():
+    """10 candidates per quantized cell -- weight clips minmax and mse x activation clips
+    mse, p99.99, p99, p95, p90. Any other list is a different PTQ baseline."""
     from rsqr.ptq import candidate_specs
     assert DEFAULT_W_POLICIES == ("minmax", "mse")
     assert DEFAULT_A_POLICIES == (("mse", 0.0), ("percentile", 99.99), ("percentile", 99.0),
@@ -661,3 +660,41 @@ def test_the_policy_search_offers_exactly_the_method_d2_candidates():
             for a, p in (("mse", 0), ("percentile", 99.99), ("percentile", 99.0),
                          ("percentile", 95.0), ("percentile", 90.0))}
     assert got == want and len(candidate_specs(4, 4)) == 10
+
+
+def test_observer_subsamples_before_upcasting():
+    """The observer subsamples before the float32 upcast (a full copy used to OOM on
+    full-size activations); the result is the same as upcasting first."""
+    from rsqr.ptq import _QUANTILE_CAP
+    x = torch.randn(_QUANTILE_CAP + 123457, dtype=torch.float32).to(torch.bfloat16)
+    obs = EMAPercentileObserver(percentile=99.9)
+    obs.observe(x)
+    ref = x.detach().float().flatten()
+    ref = ref[:: (ref.numel() // _QUANTILE_CAP) + 1]
+    q = torch.quantile(ref, torch.tensor([0.0005, 0.9995]))
+    assert (obs.lo, obs.hi) == (float(q[0]), float(q[1]))
+
+
+def test_weight_range_cache_is_exact_inside_one_optimizer_step():
+    """Caching the (MSE) weight range across the micro-batches of one step gives the
+    identical forward and gradient to deriving it fresh each time."""
+    torch.manual_seed(0)
+    model = nn.Linear(8, 6)
+    spec = QuantSpec(w_bits=2, a_bits=None, w_policy="mse")
+    x = torch.randn(5, 8)
+
+    def run(cache):
+        model.zero_grad()
+        with quantized_forward([model], spec, freeze_weights=cache is not None,
+                               weight_range_cache=cache):
+            out = model(x)
+        out.square().sum().backward()
+        return out.detach().clone(), model.weight.grad.clone()
+
+    cache = {}
+    out_c1, g_c1 = run(cache)
+    assert len(cache) == 1, "the range must have been cached"
+    out_c2, g_c2 = run(cache)                 # second micro-batch: served from cache
+    out_f, g_f = run(None)
+    assert torch.equal(out_c1, out_f) and torch.equal(out_c2, out_f)
+    assert torch.equal(g_c1, g_f) and torch.equal(g_c2, g_f)

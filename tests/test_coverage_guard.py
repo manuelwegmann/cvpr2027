@@ -1,4 +1,4 @@
-"""The coverage guard (METHOD B1b): no matmul runs in FP inside a quantized forward.
+"""The coverage guard: no matmul runs in FP inside a quantized forward.
 
 Quantization swaps the forward of each Linear/Conv module and the one function
 `F.scaled_dot_product_attention`. Code that does the same math another way -- a direct
@@ -130,16 +130,6 @@ def test_guard_is_removed_on_exit_and_on_error():
     m(_data()[0])                                            # plain FP works again
 
 
-def test_vision_adapter_refuses_unfused_timm_attention():
-    timm = pytest.importorskip("timm")
-    from rsqr_eval.models import _vision
-    m = timm.create_model("vit_tiny_patch16_224", pretrained=False, num_classes=0)
-    assert _vision.assert_fused_attention(m) is m
-    m.blocks[3].attn.fused_attn = False
-    with pytest.raises(RuntimeError, match="without fused attention"):
-        _vision.assert_fused_attention(m)
-
-
 def test_pillar0_adapter_refuses_when_every_sdp_backend_is_off(monkeypatch):
     from rsqr_eval.models import pillar0
     pillar0.assert_sdpa_path()
@@ -183,20 +173,11 @@ def test_every_listed_module_is_guarded():
             hand(_data()[0])
 
 
-def test_the_adapters_run_their_asserts_at_build_time(monkeypatch):
-    timm = pytest.importorskip("timm")
-    from rsqr_eval.models import _vision, pillar0
+def test_the_adapter_runs_its_assert_at_build_time(monkeypatch):
+    from rsqr_eval.models import pillar0
 
     def sentinel():
         raise LookupError("assert ran")
     monkeypatch.setattr(pillar0, "assert_sdpa_path", sentinel)
     with pytest.raises(LookupError, match="assert ran"):
         pillar0.build_model()
-
-    def unfused():
-        m = timm.create_model("vit_tiny_patch16_224", pretrained=False, num_classes=0)
-        m.blocks[0].attn.fused_attn = False
-        return m
-    monkeypatch.setattr(_vision, "_timm_vit_with_torchvision_weights", unfused)
-    with pytest.raises(RuntimeError, match="without fused attention"):
-        _vision.build_backbone("vit_b16")

@@ -77,7 +77,7 @@ def test_summarize_keeps_the_sign_of_rho():
     assert flipped["rho_teacher_at_10"] == pytest.approx(-1.0, abs=1e-9)
 
 
-# ── compute(): which cells the geometry arm reads (METHOD D1, D3, D6) ─────────
+# ── compute(): which cells the geometry arm reads ─────────
 
 def _spectrum_features(path, schemes=("ptq_best",), floor=True):
     rng = np.random.default_rng(0)

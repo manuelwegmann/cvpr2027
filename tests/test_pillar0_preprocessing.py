@@ -1,4 +1,4 @@
-"""Pillar-0's input is the OFFICIAL preprocessing (METHOD A7), step by step.
+"""Pillar-0's input is the OFFICIAL preprocessing, step by step.
 
 Ported from the archive's tests/test_pillar0_rave.py (where the official pipeline lived beside
 a reconstruction). rave and SimpleITK are pinned requirements here, so these tests are not

@@ -8,7 +8,7 @@ Each backbone gets its OWN published preprocessing; nothing is harmonized, becau
 question is how well each released model does when used as its authors intended.
 
 The randomly initialized counterpart of every backbone is made the same way for all four:
-`rsqr_eval.extract.randomize(spec.build(), seed)` (METHOD D6's floor-net rule: every
+`rsqr_eval.extract.randomize(spec.build(), seed)` (the project's floor-net rule: every
 module's own `reset_parameters()`, BatchNorm running statistics included, and bare
 parameters such as positional embeddings re-drawn from a scale-matched normal). One rule
 for all four, so the four "random" rows differ by architecture only.

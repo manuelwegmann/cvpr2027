@@ -256,7 +256,7 @@ def test_all_configs_draws_one_figure_each_and_writes_the_summary(tmp_path):
 
 
 def test_floor_nets_are_never_the_student_and_never_summarised(tmp_path, capsys):
-    """A stamped floor net (METHOD D6) sits before the student in the file, so the
+    """A stamped floor net sits before the student in the file, so the
     default-student choice would pick it; it is an untrained control, not a model whose
     marginals are in question."""
     import pandas as pd
@@ -266,3 +266,79 @@ def test_floor_nets_are_never_the_student_and_never_summarised(tmp_path, capsys)
     assert "using 'student'" in capsys.readouterr().out
     summ = pd.read_csv(out / "marginals_summary.csv")
     assert "rand_s0" not in set(summ.model)
+
+
+# ── any set of models against any reference cell ────────────────────────────
+
+def _three(path, n=300, d=8, seed=0):
+    """teacher {fp, w4a4, w2a4}, sa {fp, w4a4, w2a4}, sb {fp, w4a4}: variance planted in
+    `HOT` in the teacher's FP only; sb lacks w2a4, so `all` must stop at w4a4."""
+    rng = np.random.default_rng(seed)
+    payload, cells = {}, []
+    for model, cfgs in (("teacher", ("fp", "w4a4", "w2a4")), ("sa", ("fp", "w4a4", "w2a4")),
+                        ("sb", ("fp", "w4a4"))):
+        for cfg in cfgs:
+            sch = "fp" if cfg == "fp" else "obs"
+            key = f"feat_{model}__{cfg}" + ("" if cfg == "fp" else f"__{sch}")
+            X = rng.standard_normal((n, d))
+            if (model, cfg) == ("teacher", "fp"):
+                for r, c in enumerate(HOT[:2]):
+                    X[:, c] *= 5.0 - r
+            payload[key] = X.astype(np.float32)
+            cells.append(f"{model}|{cfg}|{sch}|{key}")
+    payload.update(names=np.array([f"s{i}" for i in range(n)]), cells=np.array(cells),
+                   feature_set=np.array("holdout"), split_id=np.array("x"))
+    np.savez(path, **payload)
+    return str(path)
+
+
+def test_default_comparison_is_the_original_four_curves():
+    cells = [marginals.Cell(m, c, "fp" if c == "fp" else "p", f"{m}{c}")
+             for m in ("teacher", "student") for c in ("fp", "w4a4")]
+    ref = marginals.pick_cell(cells, "teacher", "fp")
+    got = marginals.comparison_cells(cells, ref, ["teacher", "student"], "w4a4", None)
+    assert [(c.model, c.config) for c in got] == [
+        ("teacher", "fp"), ("teacher", "w4a4"), ("student", "fp"), ("student", "w4a4")]
+    assert marginals.model_colors("teacher", ["teacher", "student"]) == {
+        "teacher": marginals.figures.TEACHER_COLOR, "student": marginals.figures.PALETTE[0]}
+
+
+def test_models_against_a_reference_without_their_fp(tmp_path):
+    import pandas as pd
+    out = tmp_path / "r"
+    marginals.main(["--features", _three(tmp_path / "f.npz"), "--out", str(out),
+                    "--reference", "teacher:fp", "--models", "sa", "sb", "--no-fp",
+                    "--name", "sa=A", "sb=B", "--configs", "all", "--n-dims", "2",
+                    "--ncol", "2", "--no-consistency"])
+    # `all` = configs EVERY drawn model holds: sb has no w2a4.
+    assert (out / "marginals_density_w4a4.png").exists()
+    assert not (out / "marginals_density_w2a4.png").exists()
+    df = pd.read_csv(out / "marginals_w4a4.csv")
+    series = sorted({c.split(":")[0] for c in df.columns if ":" in c})
+    assert series == ["A w4a4", "B w4a4", "teacher fp"]   # no student FP, reference once
+    assert list(df.dim) == HOT[:2]
+    assert (df["teacher fp:shift_sd"] == 0).all()
+    r = pd.read_csv(out / "marginals_summary_reference.csv")
+    assert set(r.model) == {"teacher", "sa", "sb"}
+    row = r[(r.model == "teacher") & (r.config == "fp")].iloc[0]
+    assert row.median_abs_shift_ref_sd == pytest.approx(0.0)
+    assert row.median_sd_ratio_ref == pytest.approx(1.0)
+
+
+def test_summary_vs_reference_recovers_a_planted_shift():
+    rng = np.random.default_rng(4)
+    R = rng.standard_normal((5000, 4)) * 2.0
+    q = (R - R.mean(0)) * 0.5 + R.mean(0) + 1.0 * R.std(0)
+    z = {"r": R, "q": q}
+    cells = [marginals.Cell("t", "fp", "fp", "r"), marginals.Cell("s", "w4a4", "p", "q")]
+    s = marginals.summarize_vs_reference(z, cells, ["s"], np.arange(4), R, "t fp")
+    assert s.iloc[0].median_abs_shift_ref_sd == pytest.approx(1.0)
+    assert s.iloc[0].median_sd_ratio_ref == pytest.approx(0.5)
+
+
+def test_bad_reference_and_name_are_refused():
+    with pytest.raises(SystemExit):
+        marginals.parse_reference("teacher", "teacher")
+    with pytest.raises(SystemExit):
+        marginals.parse_names(["sa"])
+    assert marginals.parse_reference("m:w4a4", "teacher") == ("m", "w4a4")

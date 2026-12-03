@@ -1,32 +1,25 @@
-"""Published backbone against an RSQR student, down to W2A4 (add-on). Merlin (private
-BatchNorm) and Pillar-0 (BatchNorm frozen at the published statistics).
+"""Published backbone against an RSQR student with private BatchNorm, down to W2A4.
+Backbones: Merlin (private BN, one set of running statistics per bit-width cell) and Pillar-0
+(its BatchNorms stay frozen at the published statistics).
 
-Not part of METHOD.md or PROTOCOL.md; nothing in rsqr/ or rsqr_eval/ changes. Follows
-addons/bn_pilot (private BN) and addons/backbone_compare/bbc/quant.py (PTQ + probe).
-The design was agreed with the user on 2026-11-18 (Merlin) and 2026-11-19 (Pillar-0);
-README.md states it in full.
-
-Two models per backbone, identical calibration and probing:
+Models, with identical calibration and probing:
     teacher   the backbone as released.
-    student   a copy of it, fine-tuned with rsqr.fit over w 2-8 x a 4-8 (35 cells).
-              Merlin: each of its 155 BatchNorms holds one set of running statistics per
-              cell. Pillar-0: its 8 BatchNorms (all in the stem) stay frozen at the
-              published statistics, as in the teacher.
-    teacher_est  (Merlin, follow-up of 2026-11-24) the teacher's weights with private BN,
-              each evaluation cell's statistics estimated by `bnstats --model teacher_est`
-              (observers seeded as rsqr.fit seeds them before training, then frozen).
-              Evaluated beside the teacher in its own --out (probe/report --models
-              teacher teacher_est; README, "Follow-up: the teacher with estimated private
-              statistics").
-    the teacher without weight updates  (Merlin, follow-up of 2026-11-25) `train
-              --no-weight-updates` in its own --out: the student's training run exactly, with
-              the optimizer's step removed (no_weight_updates). Its private statistics and
-              activation ranges form as the student's did; its weights stay the teacher's
-              (checked bitwise). Evaluated as that --out's 'student' (README, "Follow-up: the
-              teacher run through training without weight updates").
+    student   a copy fine-tuned with rsqr.fit over the bit-width grid (--setup main: w 2-8 x
+              a 4-8, 35 cells, 1 pass; --setup main3: the same for 3 passes; --setup a2:
+              w 2-8 x a 2-8, 49 cells, 3 passes, four more evaluation cells; --setup
+              a2_1pass: a2 for 1 pass). Merlin: each of its 155 BatchNorms holds one set of running
+              statistics per cell. Pillar-0: its 8 BatchNorms (all in the stem) stay at the
+              published statistics.
 
-Steps, run from addons/privbn_lowbit with the PYTHONPATH of submit.sh; --backbone
-(default merlin) on every step:
+Training variants (each in its own --out; the result is evaluated as that --out's student):
+    train --train-cell W A       every step at one cell instead of sampling the grid.
+    train --no-weight-updates    the student's training run with the optimizer's step
+                                 removed (no_weight_updates): private statistics and
+                                 activation ranges form as in training, the weights stay the
+                                 teacher's (checked bitwise). Merlin only.
+
+Steps, run from addons/privbn_lowbit with the PYTHONPATH of submit.sh. --backbone (default
+merlin) and --setup (default main) must be the same on every step of a run:
 
     python -m privbn_lowbit scans   --out <out>                    # CPU, once
     python -m privbn_lowbit train   --out <out>                    # 1 GPU
@@ -35,36 +28,37 @@ Steps, run from addons/privbn_lowbit with the PYTHONPATH of submit.sh; --backbon
     python -m privbn_lowbit select  --out <out> --model student    # after train
     python -m privbn_lowbit extract --out <out> --model student
     python -m privbn_lowbit probe   --out <out>                    # CPU; writes summary.md
+    python -m privbn_lowbit report  --out <out>                    # summary.md only
 
---smoke on any step: a few steps and scans, into <out>/smoke/ (plumbing only).
+--smoke on any step but scans: a few steps and scans, into <out>/smoke/ (plumbing only).
 
-extract --ranges observers (follow-up of 2026-11-25, the student only): activation ranges
-from the student's training observers (its checkpoint), frozen, for every cell; select is
-not run (README, "Follow-up: activation ranges from training").
-
-Evaluation outputs (calib/, selection.*.json, features/, probe_results.csv, summary.md) go
-to <out>/eval_qw/ (--eval-dir on select/extract/probe/report changes that); the student is
-read from <out>/train/. --bn-from DST=SRC on select/extract evaluates the student's cell DST
-with cell SRC's private statistics (copied in memory after loading; the checkpoint is not
-changed); SRC may also be 'published', or 'estimated' (the cell's statistics from
-`bnstats`, which estimates a cell's private statistics after training the way training set
-them; README, "Follow-up: estimated private statistics"). The first full Merlin run
-(2026-11-18) recorded its histograms with FP weights and wrote to <out>/ directly; those
-files are kept as a record and are not read (README.md, "History").
+Evaluation outputs (calib/, selection.*.json, features/, probe_results.csv, summary.md) go to
+<out>/eval_qw/ unless --eval-dir names another folder; the student is read from
+<out>/train/. Options:
+    extract --ranges calibrated   (default) each cell's activation ranges from `select`:
+                                  the cell's histograms and the chosen clip.
+    extract --ranges observers    the student's training observers from its checkpoint,
+                                  frozen, the same for every cell; `select` is not run.
+    --bn-from DST=SRC             (select/extract, student) evaluate cell DST with cell
+                                  SRC's private statistics, or with SRC 'estimated': DST's
+                                  own statistics estimated after training by `bnstats`.
+                                  Copied in memory after loading; the checkpoint is not
+                                  changed.
+    bnstats                       estimate the student's private statistics per cell after
+                                  training, the way training sets them.
 
 Add-on patches, in this module's processes only:
     - rsqr.fit._quant_ctx is replaced by one that clips weights by MSE (searched on every
       step) instead of minmax, and tells the private BNs which cell is running. Everything
       else about it (activation observers, exemptions) is rsqr.fit's.
-    - Merlin's in-block gradient checkpointing is off (bn_pilot.no_block_checkpoint): its
-      recompute ran outside the quantized context, giving full-precision gradients.
+    - Merlin's in-block gradient checkpointing is off (private_bn.no_block_checkpoint): its
+      recompute runs outside the quantized context, giving full-precision gradients.
     - Pillar-0 only (ACCUM > 1): batch 1 with 8 micro-batches accumulated per optimizer
       step. rsqr.fit.BitWidthSampler holds one cell for all micro-batches of a step (as one
       batch of 8 has one cell); the observers are seeded on 256 scans (Merlin's 32 x 8);
       the MSE weight range is cached while a layer's weight tensor is unchanged, so it is
       searched once per optimizer step instead of once per micro-batch (same numbers).
 """
-
 import argparse
 import importlib
 import json
@@ -78,7 +72,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-import bn_pilot as bp
+import private_bn as pbn
 
 SEED = 20261118
 EFFECTIVE_BATCH = 8             # scans per optimizer step, every backbone
@@ -86,18 +80,38 @@ W_GRID, A_GRID = (2, 8), (4, 8)
 GRID_CELLS = [(w, a) for w in range(W_GRID[0], W_GRID[1] + 1)
               for a in range(A_GRID[0], A_GRID[1] + 1)]                 # 35 cells
 EVAL_CELLS = [(8, 8), (4, 4), (2, 8), (2, 4)]                           # plus fp
+PASSES = 1                      # passes over official train
 LR = 1e-5
 ROUNDS = 8                      # validation rounds over the run (logging only)
 N_ES = len(GRID_CELLS) * EFFECTIVE_BATCH  # 280 scans: fit validates scan i at cell i % 35
+N_ES_BASE = 280                 # the main run's es scans: the first 280 of the seeded draw
+
+# Per setup. configure_setup() binds GRID_CELLS, EVAL_CELLS, PASSES and N_ES from these;
+# every function reads them at call time. 'main' is the module defaults. 'a2': activations
+# sampled from 2 bits up (w 2-8 x a 2-8, 49 cells, one private BN set each), 3 passes over
+# official train, four more evaluation cells; all else as 'main', including the activation
+# range rule (one EMA percentile range per layer, shared by all cells). fit needs one
+# validation batch per cell, so es grows to 49 x 8 = 392: main's 280 plus the next 112 of
+# the same draw after the select scans, which leaves calib and select (the teacher's
+# calibration and clip selection) as in main.
+SETUPS = {
+    "main": dict(A_GRID=(4, 8), EXTRA_EVAL=(), PASSES=1),
+    "a2": dict(A_GRID=(2, 8), EXTRA_EVAL=((8, 2), (4, 2), (2, 2), (3, 3)), PASSES=3),
+    # 'main3': main's grid, cells, scans and es, for 3 passes (5,688 steps), the same budget
+    # as a2, so main3 and a2 differ in the activation grid only.
+    "main3": dict(A_GRID=(4, 8), EXTRA_EVAL=(), PASSES=3),
+    # 'a2_1pass': a2 for one pass (1,896 steps), the budget of main, so a2_1pass and main
+    # differ in the activation grid only. Lists as a2's.
+    "a2_1pass": dict(A_GRID=(2, 8), EXTRA_EVAL=((8, 2), (4, 2), (2, 2), (3, 3)), PASSES=1),
+}
+SETUP = "main"
 OBS_SEED_SCANS = 32 * EFFECTIVE_BATCH     # observers seeded on 256 FP scans (fit: 32 batches)
 N_SELECT = 256                  # clip-selection scans
 CLIPS = (99.0, 99.9, 99.99)     # activation clip candidates (two-sided percentiles)
 W_POLICY = "mse"
 MIN_POS = MIN_NEG = 50
 PROBE_FOLDS, PROBE_REPEATS = 5, 5
-MODELS = ("teacher", "student")            # probe/report's default pair
-TEACHER_EST = "teacher_est"                 # the teacher with estimated private BN
-ALL_MODELS = (*MODELS, TEACHER_EST)
+MODELS = ("teacher", "student")            # the pair probe/report compare
 EVAL_DIR = "eval_qw"            # histograms recorded with the cell's quantized weights
 QUANT_SCANS = Path(__file__).resolve().parents[2] / "runs/backbone_compare/quant/scans.json"
 
@@ -112,7 +126,7 @@ def _pillar0_exempt():
 
 
 # Per backbone. configure() binds these to the module names below; every function reads
-# the names at call time. Merlin's values are the module defaults (the 2026-11-18 run).
+# the names at call time. Merlin's values are the module defaults.
 BACKBONES = {
     "merlin": dict(
         BACKBONE="merlin", BATCH=8, ACCUM=1, PRIVATE_BN=True, N_BN=155, WCACHE=False,
@@ -121,9 +135,7 @@ BACKBONES = {
         HIST_PASS=("the cell's weights quantized (symmetric per channel, MSE clip; stem at "
                    "8 bit), activations FP, the cell's BN statistics"),
         BN_EVAL={"teacher": "published running statistics",
-                 "student": "fp: published statistics; cell: that cell's private statistics",
-                 TEACHER_EST: "fp: published statistics; cell: that cell's private "
-                              "statistics"}),
+                 "student": "fp: published statistics; cell: that cell's private statistics"}),
     "pillar0": dict(
         BACKBONE="pillar0", BATCH=1, ACCUM=8, PRIVATE_BN=False, N_BN=8, WCACHE=True,
         EXEMPT=_pillar0_exempt, EXEMPT_BITS=8, EVAL_BATCH=1,
@@ -145,15 +157,43 @@ def configure(backbone="merlin"):
 
 configure("merlin")
 
+BASE_EVAL_CELLS = tuple(EVAL_CELLS)
+
+
+def configure_setup(setup="main"):
+    """Bind the names of `setup` (SETUPS): the activation grid and so GRID_CELLS and N_ES,
+    the evaluation cells (main's four, then the setup's extra ones) and PASSES."""
+    s = SETUPS[setup]
+    g = globals()
+    g["SETUP"], g["A_GRID"], g["PASSES"] = setup, tuple(s["A_GRID"]), s["PASSES"]
+    g["GRID_CELLS"] = [(w, a) for w in range(W_GRID[0], W_GRID[1] + 1)
+                       for a in range(A_GRID[0], A_GRID[1] + 1)]
+    g["EVAL_CELLS"] = [*BASE_EVAL_CELLS, *s["EXTRA_EVAL"]]
+    g["N_ES"] = len(GRID_CELLS) * EFFECTIVE_BATCH
+    assert set(EVAL_CELLS) <= set(GRID_CELLS), (EVAL_CELLS, GRID_CELLS)
+
+
+configure_setup("main")
+
+
+def _check_setup(lists, where):
+    """The run's lists were made for the active setup: scans.json records a setup other
+    than main ('setup'; main's files have none), and es must hold N_ES scans. Catches a
+    step run without the --setup its run was made with."""
+    got = lists.get("setup", "main")
+    if got != SETUP or len(lists.get("es", ())) != N_ES:
+        raise SystemExit(f"[privbn_lowbit] {where} was made for setup {got!r} "
+                         f"({len(lists.get('es', ()))} es scans); this step runs setup "
+                         f"{SETUP!r} ({N_ES}). Pass --setup {got} on every step.")
+
 
 def key(cell):
     return "fp" if cell is None else f"w{cell[0]}a{cell[1]}"
 
 
 def train_ranges(train_cell=None):
-    """(w_bits, a_bits) ranges handed to rsqr.fit: the grid, or one fixed cell (ablation,
-    2026-11-20: the student trained at W2A4 on every step). The student's network is the
-    same either way (Merlin: one private BN set per grid cell); a fixed-cell run updates
+    """(w_bits, a_bits) ranges handed to rsqr.fit: the grid, or one fixed cell (--train-cell,
+    the same cell on every step). The student's network is the same either way (Merlin: one private BN set per grid cell); a fixed-cell run updates
     that cell's statistics only, and the other cells' sets stay at the published ones."""
     if train_cell is None:
         return W_GRID, A_GRID
@@ -171,12 +211,12 @@ def _fit():
 
 @contextmanager
 def _in_cell(cell, inner):
-    prev, bp.Cell.now = bp.Cell.now, cell
+    prev, pbn.Cell.now = pbn.Cell.now, cell
     try:
         with inner:
             yield
     finally:
-        bp.Cell.now = prev
+        pbn.Cell.now = prev
 
 
 class VersionedRanges(dict):
@@ -311,31 +351,25 @@ def patch_fit():
 
 def build(model: str):
     """'teacher': the backbone as released. 'student' (untrained): the same, with private
-    BN for Merlin; for Pillar-0 the same network (its BNs are frozen by rsqr.fit).
-    'teacher_est': the untrained student, i.e. the teacher's weights with private BN, every
-    cell's statistics at the published ones until `bn_from` loads the estimates."""
+    BN for Merlin; for Pillar-0 the same network (its BNs are frozen by rsqr.fit)."""
     from bbc import models
-    if model not in ALL_MODELS:
+    if model not in MODELS:
         raise SystemExit(f"[privbn_lowbit] unknown model {model!r}")
     if BACKBONE == "merlin":
-        bp.no_block_checkpoint()
+        pbn.no_block_checkpoint()
     net = models.get(BACKBONE).build()
     n_bn = sum(isinstance(m, torch.nn.modules.batchnorm._BatchNorm) for m in net.modules())
     if n_bn != N_BN:
         raise RuntimeError(f"[privbn_lowbit] {BACKBONE} has {n_bn} BatchNorms, expected {N_BN}")
-    if model == TEACHER_EST and not PRIVATE_BN:
-        raise SystemExit(f"[privbn_lowbit] {TEACHER_EST} needs private BN ({BACKBONE} has none)")
-    if model in ("student", TEACHER_EST) and PRIVATE_BN:
-        n = bp.add_private_bn(net, GRID_CELLS)
+    if model == "student" and PRIVATE_BN:
+        n = pbn.add_private_bn(net, GRID_CELLS)
         if n != N_BN:
             raise RuntimeError(f"[privbn_lowbit] replaced {n} BatchNorms, expected {N_BN}")
     return net
 
 
 def load(model: str, root: Path, dev):
-    """The model as evaluated: the teacher, the final student of `train`, or teacher_est
-    (the teacher's weights, no checkpoint; private statistics set later by bn_from).
-    fp32, eval."""
+    """The model as evaluated: the teacher, or the final student of `train`. fp32, eval."""
     net = build(model)
     if model == "student":
         path = root / "train" / "checkpoint_best.pt"
@@ -371,37 +405,37 @@ def record_histograms(net, cell, xs, dev, wcache=None, n=None):
     (Cell.now = cell).
 
     Not FP weights: a private-BN student's cell statistics belong to its quantized weights
-    only. FP weights with W2 statistics are a network the student never ran, and in the
-    first full run its activations grew to ~1e13 by layer4, so every clip range was
-    astronomic and the quantized features came out constant. The teacher is recorded the
-    same way so that calibration stays identical for both models."""
+    only. FP weights with W2 statistics are a network the student never ran; on Merlin its
+    activations grow to ~1e13 by layer4, so every clip range is astronomic and the
+    quantized features come out constant. The teacher is recorded the same way so that
+    calibration stays identical for both models."""
     from rsqr.ptq import calibrate, quantized_forward
     n = len(xs) if n is None else n
-    prev, bp.Cell.now = bp.Cell.now, cell
+    prev, pbn.Cell.now = pbn.Cell.now, cell
     try:
         with quantized_forward([net], wspec(cell), None, weight_range_cache=wcache,
                                exempt=EXEMPT, exempt_bits=EXEMPT_BITS):
             cal = calibrate(net, ((x,) for x in xs), n_batches=-1, device=dev)
     finally:
-        bp.Cell.now = prev
+        pbn.Cell.now = prev
     if cal.n_batches != n:
         raise SystemExit(f"[privbn_lowbit] calibrated on {cal.n_batches} of {n} scans")
     return cal
 
 
-def drift(model, cells=GRID_CELLS):
-    """bn_pilot.private_drift over this grid: per cell and stage, the median over BNs of
-    the median over channels of |log(var_cell / var_pub)| and |mean shift| / sigma_pub."""
+def drift(model, cells=None):
+    """How far each cell's private statistics moved from the published ones: per cell and
+    stage, the median over BNs of the median over channels of |log(var_cell / var_pub)| and |mean shift| / sigma_pub."""
     out = {}
-    for c in cells:
-        rows = {s: ([], []) for s in bp.STAGES}
+    for c in (GRID_CELLS if cells is None else cells):
+        rows = {s: ([], []) for s in pbn.STAGES}
         for name, m in model.named_modules():
-            if isinstance(m, bp.PrivateBN):
+            if isinstance(m, pbn.PrivateBN):
                 mean, var = m.stats(c)
                 sd = (m.running_var + m.eps).sqrt()
-                rows[bp.stage_of(name)][0].append(
+                rows[pbn.stage_of(name)][0].append(
                     float(((var + m.eps) / (m.running_var + m.eps)).log().abs().median()))
-                rows[bp.stage_of(name)][1].append(
+                rows[pbn.stage_of(name)][1].append(
                     float(((mean - m.running_mean).abs() / sd).median()))
         out[key(c)] = {s: [float(np.median(v)), float(np.median(mu))]
                        for s, (v, mu) in rows.items() if v}
@@ -437,24 +471,39 @@ def make_scans(out, quant_scans=QUANT_SCANS, labels_csv=None, same_as=None):
         raise SystemExit("[privbn_lowbit] calibration scans outside official val")
     rest = sorted(set(val) - set(calib))
     perm = np.random.default_rng(SEED).permutation(rest).tolist()
-    es, sel = sorted(perm[:N_ES]), sorted(perm[N_ES:N_ES + N_SELECT])
+    # es: the first N_ES_BASE of the draw, then (setup a2) the ones after select, so that
+    # select is the same 256 scans in every setup. Main: es = perm[:280], as always.
+    after = N_ES_BASE + N_SELECT
+    es = sorted(perm[:N_ES_BASE] + perm[after:after + N_ES - N_ES_BASE])
+    sel = sorted(perm[N_ES_BASE:after])
+    if len(es) != N_ES:
+        raise SystemExit(f"[privbn_lowbit] {len(es)} es scans, need {N_ES}")
     adm_v, cnt_v = admit(val, labels_csv, MIN_POS, MIN_NEG)
     adm_t, cnt_t = admit(test, labels_csv, MIN_POS, MIN_NEG)
     admitted = [c for c in adm_v if c in set(adm_t)]
     out.mkdir(parents=True, exist_ok=True)
-    if same_as is not None:          # another backbone's lists: must be these, exactly
+    if same_as is not None:          # another run's lists: must be these, exactly
         ref = json.load(open(same_as))
         mine = {"train": train, "val": val, "test": test, "calib": calib, "es": es,
                 "select": sel}
-        bad = [k for k in mine if ref.get(k) != mine[k]]
+        # A run of another setup: its es may be a subset of this one's (main's 280 in a2's
+        # 392); every other list must be equal.
+        sub_es = (ref.get("setup", "main") != SETUP and isinstance(ref.get("es"), list) and
+                  set(ref["es"]) <= set(es) and len(ref["es"]) == N_ES_BASE)
+        bad = [k for k in mine if ref.get(k) != mine[k] and not (k == "es" and sub_es)]
         if bad:
             raise SystemExit(f"[privbn_lowbit] {same_as}: lists differ ({bad})")
+    es_rule = (f"es ({N_ES}) and select ({N_SELECT}) = the first and next of "
+               f"numpy default_rng({SEED}).permutation(sorted(val - calib))"
+               if N_ES == N_ES_BASE else
+               f"select ({N_SELECT}) = positions {N_ES_BASE}-{after - 1} and es ({N_ES}) = "
+               f"positions 0-{N_ES_BASE - 1} and {after}-{after + N_ES - N_ES_BASE - 1} of "
+               f"numpy default_rng({SEED}).permutation(sorted(val - calib)) (setup {SETUP}: "
+               f"main's es and select, plus the next {N_ES - N_ES_BASE} for es)")
     json.dump({"train": train, "val": val, "test": test, "calib": calib, "es": es,
-               "select": sel,
+               "select": sel, **({"setup": SETUP} if SETUP != "main" else {}),
                "rule": (f"official split of the project's index; calib = bbc.quant's "
-                        f"{len(calib)} val scans ({q.get('calib_rule')}); es ({N_ES}) and "
-                        f"select ({N_SELECT}) = the first and next of "
-                        f"numpy default_rng({SEED}).permutation(sorted(val - calib))")},
+                        f"{len(calib)} val scans ({q.get('calib_rule')}); {es_rule}")},
               open(out / "scans.json", "w"), indent=1)
     json.dump({"rule": f"n_pos >= {MIN_POS} and n_neg >= {MIN_NEG} on official val AND on "
                        f"official test, -1 masked",
@@ -478,37 +527,35 @@ def _eval_root(args) -> Path:
     return _root(args) / (getattr(args, "eval_dir", None) or EVAL_DIR)
 
 
-PUBLISHED = "published"
 ESTIMATED = "estimated"
 BNSTATS = "bnstats"                 # <out>/train/bnstats.pt, .json: written by `bnstats`
 
 
-def _bn_dir(root, model):
-    """Where `bnstats` writes, and --bn-from ...=estimated reads, a model's estimates: the
-    student's beside its checkpoint (train/), teacher_est's in bnstats/ (no training)."""
-    return root / ("train" if model == "student" else BNSTATS)
+def _bn_dir(root):
+    """Where `bnstats` writes, and --bn-from ...=estimated reads, the student's estimates:
+    beside its checkpoint."""
+    return root / "train"
 
 
 def parse_bn_from(items):
-    """['w2a8=w2a4', 'w8a8=published', 'w4a4=estimated'] -> {(2, 8): (2, 4),
-    (8, 8): 'published', (4, 4): 'estimated'}: evaluate cell DST with cell SRC's private
-    statistics; with the published running statistics the FP pass uses; or with DST's own
-    statistics estimated after training by `bnstats` (train/bnstats.pt). DST an evaluation
-    cell, SRC a grid cell, 'published' or 'estimated', DST != SRC."""
+    """['w2a8=w2a4', 'w4a4=estimated'] -> {(2, 8): (2, 4), (4, 4): 'estimated'}: evaluate
+    cell DST with cell SRC's private statistics, or with DST's own statistics estimated after
+    training by `bnstats` (train/bnstats.pt). DST an evaluation cell, SRC a grid cell or
+    'estimated', DST != SRC."""
     import re
     out = {}
     for it in items or ():
-        m = re.fullmatch(rf"w(\d)a(\d)=(?:w(\d)a(\d)|({PUBLISHED}|{ESTIMATED}))", it)
+        m = re.fullmatch(rf"w(\d)a(\d)=(?:w(\d)a(\d)|({ESTIMATED}))", it)
         if not m:
-            raise SystemExit(f"[privbn_lowbit] --bn-from {it!r}: expected e.g. w2a8=w2a4, "
-                             f"w8a8={PUBLISHED} or w4a4={ESTIMATED}")
+            raise SystemExit(f"[privbn_lowbit] --bn-from {it!r}: expected e.g. w2a8=w2a4 "
+                             f"or w4a4={ESTIMATED}")
         dst = (int(m[1]), int(m[2]))
         src = m[5] if m[5] else (int(m[3]), int(m[4]))
         if dst not in EVAL_CELLS or (isinstance(src, tuple) and src not in GRID_CELLS) or \
                 dst == src or dst in out:
             raise SystemExit(f"[privbn_lowbit] --bn-from {it!r}: DST must be one of "
-                             f"{[key(c) for c in EVAL_CELLS]} (once), SRC a grid cell, "
-                             f"{PUBLISHED} or {ESTIMATED}, DST != SRC")
+                             f"{[key(c) for c in EVAL_CELLS]} (once), SRC a grid cell or "
+                             f"{ESTIMATED}, DST != SRC")
         out[dst] = src
     return out
 
@@ -518,25 +565,23 @@ def _src_key(src):
 
 
 def _src_txt(s, private=True):
-    """'w2a4' -> "w2a4's private" ("w2a4's"), 'published' -> 'the published',
-    'estimated' -> 'its own, estimated after training,'."""
-    if s == PUBLISHED:
-        return "the published"
+    """'w2a4' -> "w2a4's private" ("w2a4's"), 'estimated' -> 'its own, estimated after
+    training,'."""
     if s == ESTIMATED:
         return "its own, estimated after training,"
     return f"{s}'s" + (" private" if private else "")
 
 
 def _private_bns(net):
-    return [(n, m) for n, m in net.named_modules() if isinstance(m, bp.PrivateBN)]
+    return [(n, m) for n, m in net.named_modules() if isinstance(m, pbn.PrivateBN)]
 
 
 def bn_from(net, mapping, est=None):
     """Copy into cell DST's private running statistics, for every private BN of `net` (in
-    place, in memory): cell SRC's, the published ones, or (SRC 'estimated') DST's entry in
-    `est` ({cell key: {BN name: (mean, var)}}, from train/bnstats.pt). Returns the number of
-    BNs changed. gamma/beta are shared by all cells, so after this DST normalises exactly
-    as SRC (or the FP pass, or the estimate) does."""
+    place, in memory): cell SRC's, or (SRC 'estimated') DST's entry in `est` ({cell key:
+    {BN name: (mean, var)}}, from train/bnstats.pt). Returns the number of BNs changed.
+    gamma/beta are shared by all cells, so after this DST normalises exactly as SRC (or the
+    estimate) does."""
     if not mapping:
         return 0
     if not PRIVATE_BN:
@@ -545,9 +590,7 @@ def bn_from(net, mapping, est=None):
     with torch.no_grad():
         for name, m in _private_bns(net):
             for dst, src in mapping.items():
-                if src == PUBLISHED:
-                    sb = (m.running_mean, m.running_var)
-                elif src == ESTIMATED:
+                if src == ESTIMATED:
                     sb = est[key(dst)][name]
                 else:
                     sb = m.stats(src)
@@ -569,14 +612,10 @@ def _bn_from_args(args, m):
     from bbc.extract import sha256
     mp = parse_bn_from(getattr(args, "bn_from", None))
     if mp and m == "teacher":
-        raise SystemExit("[privbn_lowbit] --bn-from applies to the student and teacher_est")
-    if m == TEACHER_EST and mp != {c: ESTIMATED for c in EVAL_CELLS}:
-        raise SystemExit(f"[privbn_lowbit] {TEACHER_EST} is evaluated with estimated "
-                         f"statistics at every cell: --bn-from " +
-                         " ".join(f"{key(c)}={ESTIMATED}" for c in EVAL_CELLS))
+        raise SystemExit("[privbn_lowbit] --bn-from applies to the student")
     est, info = None, {}
     if ESTIMATED in mp.values():
-        f = _bn_dir(_root(args), m) / f"{BNSTATS}.pt"
+        f = _bn_dir(_root(args)) / f"{BNSTATS}.pt"
         if not f.exists():
             raise SystemExit(f"[privbn_lowbit] no {f}; run bnstats first")
         z = torch.load(f, map_location="cpu", weights_only=True)
@@ -592,6 +631,7 @@ def _bn_from_args(args, m):
 
 def _lists(args):
     lists = json.load(open(Path(args.out) / "scans.json"))
+    _check_setup(lists, Path(args.out) / "scans.json")
     if args.smoke:
         lists = {**lists, "train": lists["train"][:SMOKE_STEPS * BATCH * ACCUM],
                  "calib": lists["calib"][:SMOKE_CALIB],
@@ -601,7 +641,7 @@ def _lists(args):
 
 
 def _paths():
-    return bp._paths()
+    return pbn.merlin_paths()
 
 
 def _device(args):
@@ -629,46 +669,66 @@ def _loader(names, args, batch_size=1):
 
 @contextmanager
 def no_weight_updates():
-    """train --no-weight-updates (agreed 2026-11-25): the teacher run through the student's
-    training with no weight updates, so that everything else training does reaches it too.
+    """train --no-weight-updates: the teacher run through the student's training with no
+    weight updates, so that everything else training does reaches it too.
 
     For the duration of rsqr.fit, torch.optim.Adam is a subclass whose step() counts the
-    call and writes nothing, and rsqr.fit.BitWidthSampler counts its draws per cell. All
+    call and writes nothing (the draws per cell are counted by count_draws, as in every
+    run). All
     else is rsqr.fit's training, unchanged: the same scans in the same order (seeded), one
-    sampled cell per step (Python's unseeded `random`, METHOD C8, so not the student's
-    draws but the same distribution), the quantized forward in training mode (each private
+    sampled cell per step (rsqr.fit draws with Python's unseeded `random`, so not the
+    student's draws but the same distribution), the quantized forward in training mode (each private
     BN normalises with the batch's statistics and updates the sampled cell's running
     statistics, momentum 0.1), the observer updates (momentum 0.99), the loss and its
     gradients (computed, then cleared by zero_grad), the LR schedule (it acts on nothing),
     validation and the saved final checkpoint with its observers. Yields the record:
-    optimizer steps skipped, draws per cell."""
-    rf = _fit()
-    rec = {"optimizer_steps": 0, "cells": {}}
-    adam, sampler = torch.optim.Adam, rf.BitWidthSampler
+    optimizer steps skipped."""
+    rec = {"optimizer_steps": 0}
+    adam = torch.optim.Adam
 
     class NoStepAdam(adam):
         def step(self, closure=None):
             rec["optimizer_steps"] += 1                 # the weights are never written
             return None
 
+    torch.optim.Adam = NoStepAdam
+    try:
+        yield rec
+    finally:
+        torch.optim.Adam = adam
+
+
+@contextmanager
+def count_draws(accum=1):
+    """Every training run: count rsqr.fit's cell draws, one per optimizer step. With
+    accum > 1 a draw is held for `accum` micro-batches (StepSampler), so the first call of
+    each step is counted. Each draw is one update of that cell's private statistics. Yields
+    {cell key: draws}, every cell of the run's grid included (0 if never drawn)."""
+    rf = _fit()
+    counts, sampler = {}, rf.BitWidthSampler
+
     class CountingSampler:
         def __init__(self, w_bits, a_bits):
-            self.base = sampler(w_bits, a_bits)
+            self.base, self.n = sampler(w_bits, a_bits), 0
+            for c in self.base.configs:
+                counts.setdefault(key(c), 0)
 
         def sample(self):
             c = self.base.sample()
-            rec["cells"][key(c)] = rec["cells"].get(key(c), 0) + 1
+            if self.n % accum == 0:
+                counts[key(c)] += 1
+            self.n += 1
             return c
 
         @property
         def configs(self):
             return self.base.configs
 
-    torch.optim.Adam, rf.BitWidthSampler = NoStepAdam, CountingSampler
+    rf.BitWidthSampler = CountingSampler
     try:
-        yield rec
+        yield counts
     finally:
-        torch.optim.Adam, rf.BitWidthSampler = adam, sampler
+        rf.BitWidthSampler = sampler
 
 
 def _weights_unchanged(net, ref, ck_path):
@@ -694,12 +754,13 @@ def train(args):
     odir.mkdir(parents=True, exist_ok=True)
     per_step = BATCH * ACCUM                            # = EFFECTIVE_BATCH
     assert per_step == EFFECTIVE_BATCH, (BATCH, ACCUM)
-    if args.smoke:
-        steps, val_every = SMOKE_STEPS, SMOKE_VAL_EVERY
-    else:
-        steps = len(lists["train"]) // per_step         # one pass over official train
-        val_every = -(-steps // ROUNDS)
-    n_train = steps * per_step
+    # A pass is every train scan once (smoke: SMOKE_STEPS steps' worth); PASSES of them,
+    # each a fresh seeded shuffle of the same n_train scans (rsqr.fit's _PassOrder). n_train
+    # divides by the step, so no step straddles two passes.
+    steps_per_pass = len(lists["train"]) // per_step
+    steps = PASSES * steps_per_pass
+    val_every = SMOKE_VAL_EVERY * PASSES if args.smoke else -(-steps // ROUNDS)
+    n_train = steps_per_pass * per_step
     w_rng, a_rng = train_ranges(getattr(args, "train_cell", None))
     n_cells = (w_rng[1] - w_rng[0] + 1) * (a_rng[1] - a_rng[0] + 1)
 
@@ -713,15 +774,17 @@ def train(args):
         torch.cuda.reset_peak_memory_stats()
     print(f"[privbn_lowbit] {BACKBONE} student: batch {BATCH} x {ACCUM} accumulated, "
           f"{steps} optimizer steps ({n_train} of {len(lists['train'])} train scans, each "
-          f"once), lr {LR:g}, grid w {w_rng} x a {a_rng} ({n_cells} cell"
+          f"{'once' if PASSES == 1 else f'{PASSES} times'}), lr {LR:g}, grid w {w_rng} x a "
+          f"{a_rng} ({n_cells} cell"
           f"{'s, one per step' if n_cells > 1 else ', every step'}), weight clip {W_POLICY}{' (cached per weight version)' if WCACHE else ''}, "
           f"observers seeded on {OBS_SEED_SCANS} scans, validate every {val_every} on "
           f"{len(lists['es'])} scans, {args.workers} loader workers, prefetch "
           f"{args.prefetch}" + ("; NO WEIGHT UPDATES (the optimizer's step is removed; "
                                 "everything else as training)" if no_upd else ""), flush=True)
-    rec, unchanged = {}, None
+    rec, unchanged, draws = {}, None, {}
     try:
-        with (no_weight_updates() if no_upd else nullcontext({})) as rec:
+        with (no_weight_updates() if no_upd else nullcontext({})) as rec, \
+                count_draws(ACCUM) as draws:
             student = _fit().fit(
                 model, _Scans(lists["train"], paths, spec.preprocess),
                 w_bits=w_rng, a_bits=a_rng, lr=LR, batch_size=BATCH, accum_steps=ACCUM,
@@ -737,8 +800,12 @@ def train(args):
             unchanged = _weights_unchanged(student, ref, odir / "checkpoint_best.pt")
             print(f"[privbn_lowbit] no weight updates: {rec['optimizer_steps']} optimizer "
                   f"steps skipped; weights bitwise the teacher's (returned / saved): "
-                  f"{unchanged['returned']} / {unchanged['saved']}; draws per evaluation cell: "
-                  + ", ".join(f"{key(c)} {rec['cells'].get(key(c), 0)}" for c in EVAL_CELLS),
+                  f"{unchanged['returned']} / {unchanged['saved']}", flush=True)
+        if draws:
+            print(f"[privbn_lowbit] draws per evaluation cell: " +
+                  ", ".join(f"{key(c)} {draws.get(key(c), 0)}" for c in EVAL_CELLS) +
+                  f"; over all {len(draws)} cells {min(draws.values())} to "
+                  f"{max(draws.values())}, total {sum(draws.values())} of {steps} steps",
                   flush=True)
         if PRIVATE_BN:
             json.dump(drift(student.cpu()), open(odir / "private_drift.json", "w"), indent=1)
@@ -748,6 +815,7 @@ def train(args):
         status = f"aborted: {e}"
     peak = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else None
     json.dump({"status": status, "backbone": BACKBONE, "batch": BATCH, "accum": ACCUM,
+               **({"setup": SETUP, "passes": PASSES} if SETUP != "main" else {}),
                "steps": steps, "val_every": val_every,
                "n_train": n_train, "lr": LR, "w_grid": w_rng, "a_grid": a_rng,
                "w_policy": W_POLICY, "seed": SEED, "workers": args.workers,
@@ -756,8 +824,12 @@ def train(args):
                **({"weight_range_cache": {"hits": WRANGE.hits, "misses": WRANGE.misses}}
                   if WCACHE else {}),
                **({"weight_updates": "none", "optimizer_steps_skipped":
-                   rec.get("optimizer_steps"), "cell_draws": rec.get("cells"),
+                   rec.get("optimizer_steps"),
                    "weights_unchanged": unchanged} if no_upd else {}),
+               "cell_draws": draws, "draws_total": sum(draws.values()),
+               **({"bn_momentum": mom} if (mom := next(
+                   (m.momentum for m in model.modules() if isinstance(m, pbn.PrivateBN)),
+                   None)) is not None else {}),
                "peak_gib": peak, "wall_s": round(time.time() - t0),
                "slurm_job": os.environ.get("SLURM_JOB_ID")},
               open(odir / "status.json", "w"), indent=1)
@@ -772,7 +844,7 @@ def train(args):
                              f" ({odir / 'status.json'})")
 
 
-# ── bnstats: private statistics estimated after training (2026-11-23) ─────
+# ── bnstats: private statistics estimated after training ─────────────────
 
 BN_STATS_SEED = SEED + 23           # draws the scans of the statistics pass
 
@@ -790,56 +862,22 @@ def restore_observers(net, state):
     return obs
 
 
-def fit_seed_scans(train, n_train, seed=SEED, batch=BATCH, n_batches=None):
-    """The training scans rsqr.fit seeds its observers on, in its order: fit takes the
-    subset numpy default_rng(seed).permutation(len(train))[:n_train], shuffles it with a
-    DataLoader whose generator is torch.Generator().manual_seed(seed), and seeds on the
-    first _OBS_INIT_BATCHES (OBS_SEED_SCANS // BATCH) batches. The DataLoader's draws (its
-    iterator's base seed, then the sampler's randperm) are repeated here on a dataset of
-    positions, so the list is the one the student's training run seeded on."""
-    from torch.utils.data import DataLoader
-    n_batches = OBS_SEED_SCANS // batch if n_batches is None else n_batches
-    subset = np.random.default_rng(seed).permutation(len(train))[:n_train].tolist()
-    pos = DataLoader(range(len(subset)), batch_size=batch, shuffle=True,
-                     generator=torch.Generator().manual_seed(seed))
-    out = []
-    for i, b in enumerate(pos):
-        if i >= n_batches:
-            break
-        out.extend(train[subset[int(p)]] for p in b)
-    return out
-
-
-def seed_observers(net, names, args, dev, use_amp):
-    """Activation observers for `net` as rsqr.fit makes them before training: one per
-    quantizable layer (rsqr.ptq.attach_observers' defaults), seeded by rsqr.fit's
-    _init_observers on `names` at full precision (eval mode, bf16 autocast on GPU), in
-    batches of BATCH. Returns the observers and their summary (rsqr.fit's)."""
-    from rsqr.ptq import attach_observers
-    rf = _fit()
-    obs = attach_observers(net)
-    n_batches = len(names) // BATCH
-    rf._init_observers(net, _loader(names, args, BATCH), obs, dev, use_amp, n_batches,
-                       exempt=EXEMPT, exempt_bits=EXEMPT_BITS)
-    return obs, rf._observer_summary(obs)
-
-
 def _stat_distance(a, b, pub):
     """Per stage: median over BNs of the median over channels of |log(var_a / var_b)| and of
-    |mean_a - mean_b| in published sigma (bn_pilot.private_drift's measure). a, b, pub:
+    |mean_a - mean_b| in published sigma (the measure of `drift`). a, b, pub:
     {BN name: (mean, var, eps)}."""
-    rows = {st: ([], []) for st in bp.STAGES}
+    rows = {st: ([], []) for st in pbn.STAGES}
     for name, (ma, va, eps) in a.items():
         mb, vb, _ = b[name]
         _, vp, _ = pub[name]
-        rows[bp.stage_of(name)][0].append(float(((va + eps) / (vb + eps)).log().abs().median()))
-        rows[bp.stage_of(name)][1].append(float(((ma - mb).abs() / (vp + eps).sqrt()).median()))
+        rows[pbn.stage_of(name)][0].append(float(((va + eps) / (vb + eps)).log().abs().median()))
+        rows[pbn.stage_of(name)][1].append(float(((ma - mb).abs() / (vp + eps).sqrt()).median()))
     return {st: [float(np.median(v)), float(np.median(mu))] for st, (v, mu) in rows.items() if v}
 
 
 def bnstats(args):
     """Private BN statistics for the student's cells, estimated after training the way
-    training set them (agreed 2026-11-23, the fixed-W2A4 student's untrained cells):
+    training sets them (used for cells a run did not train, e.g. a fixed-cell student's):
     per cell, start from the published statistics, then UPDATES forward passes of
     EFFECTIVE_BATCH training scans in rsqr.fit's training mode (student.train(), torch BNs
     frozen; the private BNs normalise with the batch's statistics and update the cell's
@@ -852,14 +890,7 @@ def bnstats(args):
     estimates) and train/bnstats.json (provenance; per cell and stage, the distance of the
     estimate to the cell's trained statistics, to W2A4's trained ones and to the published
     ones). The checkpoint is not changed; `select`/`extract --bn-from w4a4=estimated` use
-    the estimates.
-
-    --model teacher_est (follow-up of 2026-11-24): the same procedure on the teacher's
-    weights with private BN. It has no trained observers, so they are made as rsqr.fit
-    makes them before training (fit_seed_scans, seed_observers: the 256 training scans
-    the students' runs seeded on, at full precision), then frozen; their summary is
-    compared with the one the training run logged at round 0 (--obs-ref, results.json).
-    Writes bnstats/bnstats.pt and .json; distances to the published statistics only."""
+    the estimates."""
     import random
     from bbc.extract import sha256
     if not PRIVATE_BN:
@@ -868,19 +899,14 @@ def bnstats(args):
     patch_fit()
     root = _root(args)
     lists = _lists(args)
-    model = getattr(args, "model", None) or "student"
-    if model not in ("student", TEACHER_EST):
-        raise SystemExit(f"[privbn_lowbit] bnstats --model student or {TEACHER_EST}")
-    odir = _bn_dir(root, model)
+    model = "student"
+    odir = _bn_dir(root)
     out_pt, out_js = odir / f"{BNSTATS}.pt", odir / f"{BNSTATS}.json"
     if out_pt.exists():
         raise SystemExit(f"[privbn_lowbit] {out_pt} exists; move it first")
-    obs_ref = getattr(args, "obs_ref", None)
-    if model == TEACHER_EST and not obs_ref:
-        raise SystemExit("[privbn_lowbit] bnstats --model teacher_est needs --obs-ref (the "
-                         "training run's results.json)")
-    cells = [parse_cell(c) for c in args.cells]
-    steps = len(lists["train"]) // EFFECTIVE_BATCH
+    cells = [parse_cell(c) for c in (args.cells or [key(c) for c in EVAL_CELLS])]
+    steps_per_pass = len(lists["train"]) // EFFECTIVE_BATCH
+    steps = PASSES * steps_per_pass
     updates = args.updates or max(1, round(steps / len(GRID_CELLS)))
     names = random.Random(BN_STATS_SEED).sample(lists["train"], updates * EFFECTIVE_BATCH)
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -888,31 +914,11 @@ def bnstats(args):
         raise SystemExit("[privbn_lowbit] no GPU (pass --allow-cpu for a CPU test)")
     use_amp = dev.type == "cuda"                          # as rsqr.fit
 
-    seed_info = {}
-    if model == "student":
-        ck_path = root / "train" / "checkpoint_best.pt"
-        ck = torch.load(ck_path, map_location="cpu", weights_only=True)
-        net = load("student", root, dev)
-        observers = restore_observers(net, ck["observers"])
-        obs_txt = "frozen at the checkpoint's"
-    else:
-        net = load(TEACHER_EST, root, dev)
-        seed_names = fit_seed_scans(lists["train"], steps * EFFECTIVE_BATCH)
-        ts = time.time()
-        observers, summ = seed_observers(net, seed_names, args, dev, use_amp)
-        ref = json.load(open(obs_ref))["observer_curve"][0]
-        if ref.get("epoch") != 0:
-            raise SystemExit(f"[privbn_lowbit] {obs_ref}: no round-0 observer summary")
-        ref = {k: v for k, v in ref.items() if k != "epoch"}
-        seed_info = {"observer_seed_scans": seed_names, "observer_summary": summ,
-                     "observer_summary_training_round0": ref, "obs_ref": str(obs_ref),
-                     "obs_ref_sha256": sha256(obs_ref)}
-        print(f"[privbn_lowbit] {TEACHER_EST}: observers seeded on {len(seed_names)} train "
-              f"scans (rsqr.fit's seeding scans) in {time.time() - ts:.0f} s: " +
-              ", ".join(f"{k} {summ[k]:.6g} (training round 0: {ref.get(k, float('nan')):.6g})"
-                        for k in ("n_ready", "lo_median", "hi_median", "hi_max", "lo_min")),
-              flush=True)
-        obs_txt = "seeded as rsqr.fit seeds them before training, then frozen"
+    ck_path = root / "train" / "checkpoint_best.pt"
+    ck = torch.load(ck_path, map_location="cpu", weights_only=True)
+    net = load("student", root, dev)
+    observers = restore_observers(net, ck["observers"])
+    obs_txt = "frozen at the checkpoint's"
     obs0 = {k: (o.lo, o.hi) for k, o in observers.items()}
     params0 = {k: v.detach().clone() for k, v in net.named_parameters()}
     bns = _private_bns(net)
@@ -920,7 +926,7 @@ def bnstats(args):
                       for n, m in bns}
     pub = {n: (m.running_mean.detach().cpu().clone(), m.running_var.detach().cpu().clone(),
                m.eps) for n, m in bns}
-    trained = {c: snap(c) for c in set(cells) | {(2, 4)}} if model == "student" else {}
+    trained = {c: snap(c) for c in set(cells) | {(2, 4)}}
     print(f"[privbn_lowbit] {BACKBONE} {model} bnstats: cells {[key(c) for c in cells]}, "
           f"{updates} updates of {EFFECTIVE_BATCH} train scans each (same scans for every "
           f"cell), start: published statistics, momentum {bns[0][1].momentum}, observers "
@@ -954,30 +960,23 @@ def bnstats(args):
                     n += 1
         finally:
             net.eval()
-            bp.Cell.now = None
+            pbn.Cell.now = None
         if n != updates:
             raise RuntimeError(f"[privbn_lowbit] {n} updates, expected {updates}")
         e = snap(c)
         est[key(c)] = {k: (v[0], v[1]) for k, v in e.items()}
         med = lambda d: float(np.median([v[0] for v in d.values()]))
-        if model == "student":
-            report_[key(c)] = {"to_trained_same_cell": _stat_distance(e, trained[c], pub),
-                               "to_trained_w2a4": _stat_distance(e, trained[(2, 4)], pub),
-                               "to_published": _stat_distance(e, pub, pub),
-                               "trained_to_published": _stat_distance(trained[c], pub, pub),
-                               "wall_s": round(time.time() - tc)}
-            r = report_[key(c)]
-            print(f"[privbn_lowbit] {key(c)}: {n} updates in {time.time() - tc:.0f} s; median "
-                  f"|log var ratio| over stages: estimate vs trained {med(r['to_trained_same_cell']):.3f}, "
-                  f"vs trained w2a4 {med(r['to_trained_w2a4']):.3f}, vs published "
-                  f"{med(r['to_published']):.3f} (trained vs published "
-                  f"{med(r['trained_to_published']):.3f})", flush=True)
-        else:
-            report_[key(c)] = {"to_published": _stat_distance(e, pub, pub),
-                               "wall_s": round(time.time() - tc)}
-            print(f"[privbn_lowbit] {key(c)}: {n} updates in {time.time() - tc:.0f} s; median "
-                  f"|log var ratio| over stages vs published "
-                  f"{med(report_[key(c)]['to_published']):.3f}", flush=True)
+        report_[key(c)] = {"to_trained_same_cell": _stat_distance(e, trained[c], pub),
+                           "to_trained_w2a4": _stat_distance(e, trained[(2, 4)], pub),
+                           "to_published": _stat_distance(e, pub, pub),
+                           "trained_to_published": _stat_distance(trained[c], pub, pub),
+                           "wall_s": round(time.time() - tc)}
+        r = report_[key(c)]
+        print(f"[privbn_lowbit] {key(c)}: {n} updates in {time.time() - tc:.0f} s; median "
+              f"|log var ratio| over stages: estimate vs trained {med(r['to_trained_same_cell']):.3f}, "
+              f"vs trained w2a4 {med(r['to_trained_w2a4']):.3f}, vs published "
+              f"{med(r['to_published']):.3f} (trained vs published "
+              f"{med(r['trained_to_published']):.3f})", flush=True)
 
     if any(not torch.equal(v, params0[k]) for k, v in net.named_parameters()):
         raise RuntimeError("[privbn_lowbit] the weights changed during bnstats")
@@ -993,12 +992,11 @@ def bnstats(args):
                "mode": "rsqr.fit training mode, no optimizer step; training quantizer (MSE "
                        f"weight clip, observers {obs_txt}); " +
                        ("bf16 autocast" if use_amp else "fp32"),
-               "scan_seed": BN_STATS_SEED, "scans": names, **seed_info,
+               "scan_seed": BN_STATS_SEED, "scans": names,
                "measure": "per stage: median over BNs of the median over channels of "
                           "|log(var_a / var_b)| / |mean_a - mean_b| in published sigma",
                "distances": report_,
-               **({"checkpoint": str(ck_path), "checkpoint_sha256": sha256(ck_path)}
-                  if model == "student" else {"weights": "published"}),
+               "checkpoint": str(ck_path), "checkpoint_sha256": sha256(ck_path),
                "bnstats_sha256": sha256(out_pt),
                "wall_s": round(time.time() - t0), "host": platform.node(),
                "slurm_job": os.environ.get("SLURM_JOB_ID"), "torch": torch.__version__},
@@ -1078,9 +1076,9 @@ def select(args):
             for x in _stream(lists["select"], args):
                 x = x.to(dev)
                 if target is None:
-                    bp.Cell.now = None
+                    pbn.Cell.now = None
                     tgt.append(teacher(x).cpu())
-                bp.Cell.now = c
+                pbn.Cell.now = c
                 try:
                     for p in CLIPS:
                         with quantized_forward([net], qspec(c, p), cal,
@@ -1088,7 +1086,7 @@ def select(args):
                                                exempt_bits=EXEMPT_BITS):
                             feats[p].append(net(x).cpu())
                 finally:
-                    bp.Cell.now = None
+                    pbn.Cell.now = None
             if target is None:
                 target = torch.cat(tgt)
             cos = {p: float(_cosines(torch.cat(feats[p]), target).mean()) for p in CLIPS}
@@ -1110,7 +1108,7 @@ def select(args):
 
 # ── extract ────────────────────────────────────────────────────────────────
 
-RANGES = ("calibrated", "observers")      # extract --ranges (observers: 2026-11-25)
+RANGES = ("calibrated", "observers")      # extract --ranges
 
 
 def _observer_ranges(net, ck_path):
@@ -1132,8 +1130,7 @@ def extract(args):
     """Features of `args.model` on val then test: fp, then every evaluation cell.
 
     --ranges calibrated (default): each cell's activation ranges come from `select` (the
-    cell's histograms and the chosen clip). --ranges observers (follow-up of 2026-11-25,
-    the student only): from the student's training observers in its checkpoint, frozen, for
+    cell's histograms and the chosen clip). --ranges observers (the student only): from the student's training observers in its checkpoint, frozen, for
     every cell; no histograms and no clip selection, so `select` is not run. The weight
     quantizer (MSE clip per bit width, stem at 8 bit) and the BN statistics (including
     --bn-from) are the same in both."""
@@ -1203,17 +1200,17 @@ def extract(args):
     with torch.no_grad():
         for x, ns in _loader(todo, args, batch):
             x = x.to(dev, non_blocking=True)
-            bp.Cell.now = None
+            pbn.Cell.now = None
             out = {"fp": net(x).float().cpu()}
             for c in EVAL_CELLS:
-                bp.Cell.now = c
+                pbn.Cell.now = c
                 try:
                     with quantized_forward([net], specs[c], cals[c], observers=obs,
                                            weight_range_cache=wcache,
                                            exempt=EXEMPT, exempt_bits=EXEMPT_BITS):
                         out[key(c)] = net(x).float().cpu()
                 finally:
-                    bp.Cell.now = None
+                    pbn.Cell.now = None
             for p, f in out.items():
                 if not torch.isfinite(f).all():
                     n_bad += 1
@@ -1282,7 +1279,7 @@ def _probe_one(Xv, yv, Xt, yt, fold_sets):
 
 
 def probe(args):
-    """METHOD D4's probe, as bbc.quant: C by stratified CV on val (5 folds x 5 repeats),
+    """The linear probe, as bbc.quant: C by stratified CV on val (5 folds x 5 repeats),
     refit on all of val, scored once on test; folds seeded per condition, shared by every
     (model, cell)."""
     import pandas as pd
@@ -1342,11 +1339,8 @@ def probe(args):
 # ── report ─────────────────────────────────────────────────────────────────
 
 def _models(args):
-    """The two models probe/report compare: (reference, other); default teacher, student."""
-    ms = tuple(getattr(args, "models", None) or MODELS)
-    if len(ms) != 2 or ms[0] != "teacher" or ms[1] not in ALL_MODELS[1:]:
-        raise SystemExit(f"[privbn_lowbit] --models teacher student|{TEACHER_EST}")
-    return ms
+    """The two models probe/report compare: (reference, other)."""
+    return MODELS
 
 
 def _compare(args):
@@ -1365,15 +1359,19 @@ def _f(v, fmt=".3f"):
 
 
 def report(args):
-    """summary.md: the numbers, no verdicts."""
+    """summary.md: the numbers."""
     import pandas as pd
     root, eroot = _root(args), _eval_root(args)
     cols = ["fp", *(key(c) for c in EVAL_CELLS)]
     models = _models(args)
     other = models[1]
-    L = [f"# {TITLE}" if other == "student" else
-         f"# Published {BACKBONE.capitalize()} vs the same weights with private BN statistics "
-         f"estimated per cell ({TEACHER_EST})", ""]
+    L = [f"# {TITLE}", ""]
+    sj = Path(args.out) / "scans.json"
+    if sj.exists():
+        _check_setup(json.load(open(sj)), sj)
+    setup_txt = (f"; setup {SETUP}: grid w {W_GRID[0]}-{W_GRID[1]} x a {A_GRID[0]}-{A_GRID[1]}, "
+                 f"{PASSES} pass{'es' if PASSES > 1 else ''}") if SETUP != "main" else ""
+    L[0] += setup_txt
 
     st_f, res_f = root / "train" / "status.json", root / "train" / "results.json"
     if st_f.exists():
@@ -1385,7 +1383,7 @@ def report(args):
         noupd = st.get("weight_updates") == "none"
         if noupd:
             L[0] = (f"# Published {BACKBONE.capitalize()} vs the same weights run through "
-                    f"RSQR training without weight updates")
+                    f"RSQR training without weight updates" + setup_txt)
         if fixed:
             L[0] += f", trained at fixed W{wg[0]}A{ag[0]}"
         wu = st.get("weights_unchanged") or {}
@@ -1396,7 +1394,8 @@ def report(args):
               f"Status: {st['status'].splitlines()[0]}. {st['steps']} steps of "
               f"{st['batch'] * acc}" + (f" ({acc} accumulated batches of {st['batch']}, one "
                                          f"cell per step)" if acc > 1 else "") +
-              f" ({st['n_train']} scans), " +
+              f" ({st['n_train']} scans" +
+              (f", each seen {st['passes']} times" if st.get("passes", 1) > 1 else "") + "), " +
               (f"no weight updates (the optimizer's step removed: loss and gradients "
                f"computed as in training, never applied; "
                f"{st.get('optimizer_steps_skipped')} steps skipped; weights bitwise the "
@@ -1405,14 +1404,22 @@ def report(args):
               f", weight clip {st['w_policy']}, "
               f"BN {st.get('bn', 'private per cell')}, {st['workers']} workers; wall "
               f"{st['wall_s'] / 3600:.2f} h, peak {_f(st.get('peak_gib'), '.1f')} GiB.", ""]
+        private = str(st.get("bn", "private per cell")).startswith("private")
+        if draws:
+            mom = st.get("bn_momentum", 0.1)
+            left = (lambda n: f" ({100 * (1 - mom) ** n:.1f}%)") if private else (lambda n: "")
+            L += ["Draws per evaluation cell (one optimizer step each" +
+                  (f"; each draw is one momentum-{mom:g} update of that cell's private "
+                   f"statistics, which started at the published ones; in brackets the share "
+                   f"of the published statistics still in them, (1 − {mom:g})^draws" if private
+                   else "") + "): " +
+                  ", ".join(f"{key(c)} {draws.get(key(c), 0)}{left(draws.get(key(c), 0))}"
+                            for c in EVAL_CELLS) +
+                  f"; over all {len(draws)} cells drawn: {min(draws.values())} to "
+                  f"{max(draws.values())}.", ""]
         if noupd:
-            L += ["Draws per evaluation cell (each draw is one update of that cell's private "
-                  "statistics): " + ", ".join(f"{key(c)} {draws.get(key(c), 0)}"
-                                             for c in EVAL_CELLS) +
-                  (f"; over all {len(draws)} cells drawn: {min(draws.values())} to "
-                   f"{max(draws.values())}" if draws else "") + ". Below, 'student' is this "
-                  "run's network: the teacher's weights with the private statistics and "
-                  "activation ranges this run formed.", ""]
+            L += ["Below, 'student' is this run's network: the teacher's weights with the "
+                  "private statistics and activation ranges this run formed.", ""]
         L += [
               f"Per validation round on the {N_ES} es scans (" +
               (f"all at W{wg[0]}A{ag[0]}" if fixed else
@@ -1437,43 +1444,12 @@ def report(args):
         L += ["## Private statistics against the published ones", "",
               "Per stage: median over BNs of the median over channels of "
               "|log(var_cell / var_published)| / |mean shift| in published σ.", "",
-              "| cell | " + " | ".join(bp.STAGES) + " |", "|---|" + "---|" * len(bp.STAGES)]
+              "| cell | " + " | ".join(pbn.STAGES) + " |", "|---|" + "---|" * len(pbn.STAGES)]
         for c in cols[1:]:
             L.append(f"| {c} | " + " | ".join(
                 f"{d[c][s][0]:.3f} / {d[c][s][1]:.3f}" if s in d.get(c, {}) else "–"
-                for s in bp.STAGES) + " |")
+                for s in pbn.STAGES) + " |")
         L.append("")
-    bj = _bn_dir(root, TEACHER_EST) / f"{BNSTATS}.json"
-    if other == TEACHER_EST and bj.exists():
-        b = json.load(open(bj))
-        L += ["## Estimated statistics", "",
-              f"`bnstats --model {TEACHER_EST}`: per cell, from the published statistics, "
-              f"{b['updates']} momentum-{b['momentum']:g} updates of {b['batch']} training "
-              f"scans ({b['mode']}). Observers seeded on "
-              f"{len(b.get('observer_seed_scans', []))} training scans.", "",
-              "| observers | " + " | ".join(("n_ready", "lo_median", "hi_median", "hi_max",
-                                              "lo_min")) + " |", "|---|---|---|---|---|---|"]
-        for lab, d in (("seeded here", b.get("observer_summary", {})),
-                       ("training run, round 0", b.get("observer_summary_training_round0", {}))):
-            L.append(f"| {lab} | " + " | ".join(_f(d.get(k), ".6g") for k in
-                     ("n_ready", "lo_median", "hi_median", "hi_max", "lo_min")) + " |")
-        L += ["", "Estimate against the published statistics, per stage: median over BNs of "
-              "the median over channels of |log(var_cell / var_published)| / |mean shift| in "
-              "published σ.", "",
-              "| cell | " + " | ".join(bp.STAGES) + " |", "|---|" + "---|" * len(bp.STAGES)]
-        for c, r in b["distances"].items():
-            d = r["to_published"]
-            L.append(f"| {c} | " + " | ".join(
-                f"{d[s][0]:.3f} / {d[s][1]:.3f}" if s in d else "–" for s in bp.STAGES) + " |")
-        L.append("")
-    fz = [eroot / "features" / f"{m}.npz" for m in models]
-    if other == TEACHER_EST and all(f.exists() for f in fz):
-        za, zb = (np.load(f) for f in fz)
-        same = list(za["names"]) == list(zb["names"])
-        dmax = float(np.abs(za["X_fp"].astype(np.float64) - zb["X_fp"]).max()) if same else None
-        L += [f"FP features of {TEACHER_EST} against the teacher's (published statistics, "
-              f"same weights): largest |difference| " +
-              (f"{dmax:.3g}" if same else "– (scan order differs)") + ".", ""]
     sels =[json.load(open(eroot / f"selection.{m}.json")) for m in models
             if (eroot / f"selection.{m}.json").exists()]
     fjs = {m: json.load(open(eroot / "features" / f"{m}.json")) for m in models
@@ -1525,8 +1501,7 @@ def report(args):
         for m in models:
             L.append(f"| {m} | " + " | ".join(
                 _f(wide[(m, c)].mean()) if (m, c) in wide.columns else "–" for c in cols) + " |")
-        head, lab = ("Student", "the student") if other == "student" else \
-            (other[0].upper() + other[1:], other)
+        head, lab = "Student", "the student"
         L += ["", f"{head} − teacher at the same cell: mean over conditions, and in how many "
               f"conditions {lab} is higher.", "",
               f"| cell | mean difference | {other} higher |", "|---|---|---|"]
@@ -1609,13 +1584,17 @@ def _compare_section(args, r, wide, cols, other):
 # ── cli ────────────────────────────────────────────────────────────────────
 
 def main(argv=None):
-    bp.quiet()
+    pbn.quiet()
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="step", required=True)
     for name in ("scans", "train", "bnstats", "select", "extract", "probe", "report"):
         s = sub.add_parser(name)
         s.add_argument("--out", required=True)
         s.add_argument("--backbone", choices=tuple(BACKBONES), default="merlin")
+        s.add_argument("--setup", choices=tuple(SETUPS), default="main",
+                       help="main (w 2-8 x a 4-8, 1 pass), main3 (main for 3 passes), "
+                            "a2 (a 2-8, 3 passes, extra evaluation cells) or a2_1pass (a2 "
+                            "for 1 pass); the same on every step of a run")
         s.add_argument("--smoke", action="store_true")
         if name in ("train", "bnstats", "select", "extract"):
             s.add_argument("--workers", type=int, default=24)
@@ -1628,34 +1607,26 @@ def main(argv=None):
             s.add_argument("--no-weight-updates", action="store_true",
                            help="the training run with the optimizer's step removed: the "
                                 "teacher's weights, private statistics and activation "
-                                "ranges formed as in training (Merlin; 2026-11-25)")
+                                "ranges formed as in training (Merlin)")
         if name == "bnstats":
             s.add_argument("--allow-cpu", action="store_true")
-            s.add_argument("--cells", nargs="+", default=[key(c) for c in EVAL_CELLS],
+            s.add_argument("--cells", nargs="+", default=None,
                            help="cells to estimate (default: the evaluation cells)")
             s.add_argument("--updates", type=int, default=None,
                            help="momentum updates per cell (default: training steps / grid "
                                 "cells, 54)")
-            s.add_argument("--model", choices=("student", TEACHER_EST), default="student")
-            s.add_argument("--obs-ref", default=None,
-                           help=f"{TEACHER_EST}: the training run's results.json, whose "
-                                f"round-0 observer summary the seeded observers are set beside")
         if name in ("select", "extract"):
             s.add_argument("--allow-cpu", action="store_true")
             s.add_argument("--bn-from", nargs="+", default=None, metavar="DST=SRC",
                            help="student: evaluate cell DST with cell SRC's private BN "
-                                "statistics, or the published ones: e.g. w2a8=w2a4 "
-                                "w8a8=published")
+                                "statistics, or DST's own estimated by bnstats: e.g. "
+                                "w2a8=w2a4 w4a4=estimated")
         if name in ("select", "extract", "probe", "report"):
             s.add_argument("--eval-dir", default=None,
                            help=f"evaluation folder under --out (default {EVAL_DIR})")
         if name in ("select", "extract"):
-            s.add_argument("--model", required=True, choices=ALL_MODELS)
+            s.add_argument("--model", required=True, choices=MODELS)
         if name in ("probe", "report"):
-            s.add_argument("--models", nargs=2, default=list(MODELS),
-                           metavar=("teacher", "OTHER"),
-                           help=f"the pair to probe and compare (default teacher student; "
-                                f"or teacher {TEACHER_EST})")
             s.add_argument("--compare", nargs="+", default=None, metavar="LABEL=CSV",
                            help="report: other runs' probe_results.csv, their student set "
                                 "beside this run's models")
@@ -1674,6 +1645,9 @@ def main(argv=None):
                 os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1)))
     a = ap.parse_args(argv)
     configure(a.backbone)
+    if a.setup != "main" and a.backbone != "merlin":
+        raise SystemExit(f"[privbn_lowbit] --setup {a.setup} is Merlin's")
+    configure_setup(a.setup)
     if a.step == "scans":
         if a.smoke:
             raise SystemExit("[privbn_lowbit] scans has no smoke mode; the lists are shared")

@@ -202,7 +202,7 @@ def test_holdout_probe_targets_are_the_teachers_own_features(tmp_path):
 
 
 def test_a_file_without_probe_set_is_refused(tmp_path):
-    """METHOD H: no legacy default; every file Probe writes records its probe set."""
+    """No legacy default; every file Probe writes records its probe set."""
     probe = decomp.Probe(tmp_path / "decomp.npz", ["fp"], 4)
     _run(tmp_path, probe)
     z = dict(np.load(tmp_path / "decomp.npz"))
@@ -226,8 +226,8 @@ def test_holdout_probe_refuses_a_student_that_is_not_the_teacher(tmp_path):
         probe.setup(ctx)
 
 
-def test_default_cells_are_the_d3_grid():
-    """METHOD D3: fp, w8a8, w6a6, w4a4, w3a4, w3a3 -- the extract grid's configs, in the
+def test_default_cells_are_the_extract_grid():
+    """fp, w8a8, w6a6, w4a4, w3a4, w3a3 -- the extract grid's configs, in the
     shared order, each one a cell the probe can parse."""
     from rsqr_eval import decomp, figures
     assert decomp.DEFAULT_CELLS == ("fp", "w8a8", "w6a6", "w4a4", "w3a4", "w3a3")

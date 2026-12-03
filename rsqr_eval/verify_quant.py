@@ -13,7 +13,7 @@ real batch through `quantized_forward`, and measures two things per layer:
   weights      `quantize_weight` is wrapped to record every call -- which layer, what
                bit-width, and how many distinct values came back. Symmetric per-output-
                channel weights at b bits admit at most 2**b - 1 levels per channel (the
-               restricted grid [-qmax, qmax], METHOD B2), so a layer claiming 4 bits whose
+               restricted grid [-qmax, qmax]), so a layer claiming 4 bits whose
                weights hold 300 distinct values per channel did not get quantized.
 
   activations  a forward pre-hook counts distinct values in each layer's *input*. Affine
@@ -23,8 +23,8 @@ real batch through `quantized_forward`, and measures two things per layer:
 Both are falsifiable from the numbers alone, which is the point: they cannot be satisfied
 by a patch that registered but did not fire.
 
-    python -m rsqr_eval.verify_quant --model stl10_resnet18 \\
-        --run runs/stl10/resnet18_stock/grid --cell teacher --config w4a4
+    python -m rsqr_eval.verify_quant --model pillar0 \\
+        --run runs/<rN>/grid --cell teacher --config w4a4
 """
 
 import argparse

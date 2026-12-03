@@ -2,7 +2,7 @@
 
     python -m bbc.probe --out runs/backbone_compare [--jobs 32]
 
-The probe is the project's own (rsqr_eval.probing, METHOD D4): L2 logistic regression,
+The probe is the project's own (rsqr_eval.probing): L2 logistic regression,
 scaler inside the pipeline, class-balanced, C chosen by inner stratified CV over the
 12-point grid, so a cell's AUROC never sees the scores used to pick its C (`nested_auc`).
 Per condition, scans with label -1 are dropped; the outer stratified folds are seeded by

@@ -495,7 +495,7 @@ def test_nothing_before_training_moves_the_batchnorm_buffers(tmp_path):
     assert [r["epoch"] for r in _results(tmp_path)["loss_curve"]] == [0]
 
 
-# ── METHOD C1b, C4, C5, C7 and the probe's precision ──────────────────────────
+# ── the bit-width draw, stochastic layers, early stopping, cache key, probe precision ─
 
 def test_the_bit_width_draw_is_iid_uniform():
     """C1b: each micro-batch draws a cell uniformly, independently of earlier draws. The
@@ -680,23 +680,3 @@ def test_a_cuda_run_keys_its_teacher_cache_as_bf16(tmp_path):
     _fit(tmp_path, device=torch.device("cuda"))
     assert _results(tmp_path)["teacher_cache_precision"] == "bf16"
 
-
-def test_train_cli_defaults_follow_the_method():
-    """C5 early stopping on with window 3 / patience 5 (decided 2026-11-09); F1 the
-    decomposition on the holdout; 4 dataloader workers unless asked. (The pass-through to
-    rsqr.fit is the train.py end-to-end test's job.)"""
-    from rsqr_eval.train import build_parser
-    base = ["--model", "x", "--split", "s.json", "--out", "o", "--seed", "1"]
-    args = build_parser().parse_args(base)
-    assert args.early_stopping is True and (args.val_window, args.patience) == (3, 5)
-    assert args.workers == 4
-    assert args.decomp_probe == "holdout"
-    assert build_parser().parse_args(base + ["--no-early-stopping"]).early_stopping is False
-
-
-def test_train_requires_the_replicate_seed():
-    """METHOD C8: no default seed (the archive's 42 silently reproduced pre-replication
-    runs)."""
-    from rsqr_eval.train import build_parser
-    with pytest.raises(SystemExit):
-        build_parser().parse_args(["--model", "x", "--split", "s.json", "--out", "o"])

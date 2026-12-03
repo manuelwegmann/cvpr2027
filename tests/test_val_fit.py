@@ -1,4 +1,4 @@
-"""The Pillar-0 probe (METHOD D4, decided 2026-11-11): C on val, fit on val, scored on test.
+"""The Pillar-0 probe: C on val, fit on val, scored on test.
 
 `probing.val_fit_auc` is the one place the estimator lives. What would make it plausible
 and wrong, and is pinned here:
