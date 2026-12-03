@@ -34,3 +34,8 @@ checkpoints/
 .claude/
 # Slurm job logs (the chain scripts write logs/paper/).
 /logs/
+
+CLAUDE.md
+LICENSE
+METHOD.md
+pyproject.toml
