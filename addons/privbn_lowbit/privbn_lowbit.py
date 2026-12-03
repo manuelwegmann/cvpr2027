@@ -332,7 +332,9 @@ def patch_fit():
         return
     from rsqr.ptq import QuantSpec
 
-    def ctx(student, w_bits, a_bits, observers, update_observers, exempt=(), exempt_bits=8):
+    def ctx(student, w_bits, a_bits, observers, update_observers, exempt=(), exempt_bits=8,
+            w_policy=None):
+        # w_policy (fit's w_clip) is not read: the add-on's quantizer is W_POLICY always.
         spec = QuantSpec(w_bits=w_bits, a_bits=a_bits, w_policy=W_POLICY,
                          a_policy="percentile")
         if WCACHE or ACCUM > 1:
@@ -795,6 +797,9 @@ def train(args):
                 val_window=-(-steps // val_every) + 1,
                 teacher_cache_path=str(odir / "teacher_cache.pt"),
                 output_dir=str(odir), seed=SEED, exempt=EXEMPT, exempt_bits=EXEMPT_BITS,
+                # The student already holds its private BNs (build), so fit adds none;
+                # bn="frozen" keeps Pillar-0's torch BNs frozen.
+                bn="private" if PRIVATE_BN else "frozen", w_clip=W_POLICY,
                 num_workers=args.workers, prefetch_factor=args.prefetch, pin_memory=False)
         if no_upd:
             unchanged = _weights_unchanged(student, ref, odir / "checkpoint_best.pt")

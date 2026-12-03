@@ -1215,3 +1215,89 @@ def test_count_draws_counts_optimizer_steps_with_accumulation():
     steps = [got[i] for i in range(0, 80, 8)]
     assert all(got[i] == got[i - i % 8] for i in range(80))          # held per step
     assert d == {P.key(c): steps.count(c) for c in smp.configs}
+
+
+# ── the package path (rsqr.fit(bn="private", w_clip="mse"), rsqr.quantized) ──────
+
+def _addon_run(out, cells, seed_random=5):
+    """The add-on's training path: private BN added before fit, fit's quantizer patched."""
+    import random
+    m = _net()
+    pbn.add_private_bn(m, cells)
+    P.patch_fit()
+    random.seed(seed_random)
+    try:
+        return rf.fit(m, _Vols(32, 0), w_bits=(2, 3), a_bits=(4, 5), lr=1e-2, batch_size=4,
+                      n_train=32, max_steps=8, val_every=4, val_window=3,
+                      val_dataset=_Vols(16, 1), early_stopping=False, output_dir=str(out),
+                      device=torch.device("cpu"), num_workers=0, exempt=("0",))
+    finally:
+        rf._quant_ctx = ORIG_QUANT_CTX
+        rf._OBS_INIT_BATCHES = ORIG_OBS
+
+
+def _package_run(out, seed_random=5):
+    """The same training through the package alone: no patch, published torch BNs in."""
+    import random
+    assert rf._quant_ctx is ORIG_QUANT_CTX
+    random.seed(seed_random)
+    return rf.fit(_net(), _Vols(32, 0), w_bits=(2, 3), a_bits=(4, 5), lr=1e-2, batch_size=4,
+                  n_train=32, max_steps=8, val_every=4, val_dataset=_Vols(16, 1),
+                  bn="private", w_clip="mse", checkpoint="final", output_dir=str(out),
+                  device=torch.device("cpu"), num_workers=0, exempt=("0",))
+
+
+def test_package_training_equals_addon_training(tmp_path):
+    """Same seeded bit draws: the package path trains the bitwise-same student (weights,
+    every private statistic) with the same final observer ranges as the add-on's patch."""
+    cells = [(2, 4), (2, 5), (3, 4), (3, 5)]
+    a = _addon_run(tmp_path / "a", cells)
+    b = _package_run(tmp_path / "b")
+    sa, sb = a.state_dict(), b.state_dict()
+    assert set(sa) == set(sb)
+    for k in sa:
+        assert torch.equal(sa[k], sb[k]), k
+    ca = torch.load(tmp_path / "a" / "checkpoint_best.pt", weights_only=True)
+    cb = torch.load(tmp_path / "b" / "checkpoint_best.pt", weights_only=True)
+    assert ca["epoch"] == cb["epoch"] == -1
+    assert ca["observers"] == cb["observers"]
+    moved = [c for c in cells if not torch.equal(
+        sb[f"1.var_{P.key(c)}"], _net().state_dict()["1.running_var"])]
+    assert moved                                   # the comparison is not of untrained nets
+
+
+def test_package_quantized_equals_addon_extract(tmp_path):
+    """rsqr.load_student + rsqr.quantized give bitwise the features of `extract --ranges
+    observers` (restored observers, the cell's private statistics, MSE weight clip, the
+    exempt stem at 8 bit), at fp and at every grid cell."""
+    import rsqr
+    from rsqr.ptq import QuantSpec, quantized_forward
+    cells = [(2, 4), (2, 5), (3, 4), (3, 5)]
+    _package_run(tmp_path)
+    path = tmp_path / "checkpoint_best.pt"
+    ck = torch.load(path, weights_only=True)
+    net = _net()
+    pbn.add_private_bn(net, cells)
+    net.load_state_dict(ck["student"], strict=True)
+    net.eval()
+    obs = P.restore_observers(net, ck["observers"])
+    st = rsqr.load_student(_net(), path)
+    x = _Vols(6, 7).x
+    wcache = {}
+    with torch.no_grad():
+        assert torch.equal(net(x), st(x))
+        for c in cells:
+            spec = QuantSpec(w_bits=c[0], a_bits=c[1], w_policy=P.W_POLICY,
+                             a_policy="percentile",
+                             a_percentile=float(ck["observers"]["percentile"]))
+            pbn.Cell.now = c
+            try:
+                with quantized_forward([net], spec, None, observers=obs,
+                                       weight_range_cache=wcache, exempt=("0",),
+                                       exempt_bits=P.EXEMPT_BITS):
+                    want = net(x)
+            finally:
+                pbn.Cell.now = None
+            with rsqr.quantized(st, *c):
+                got = st(x)
+            assert torch.equal(want, got), c

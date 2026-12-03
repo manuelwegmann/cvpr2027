@@ -1,234 +1,274 @@
-# RSQR — Random Sampling Quantization Robustness
+# RSQR: Random Sampling Quantization Robustness
 
-RSQR makes a trained PyTorch model **robust to low-bit quantization** by fine-tuning
-a copy of it to reproduce the original model's feature representation under *randomly
-sampled* weight/activation bit-widths. You hand it a model and a dataset; it hands
-back a quantization-robust version of that model. No probes, no eval harness, no
-per-architecture plumbing — one function call.
+RSQR fine-tunes a copy of a trained network so that its features hold up when the network
+is quantized to low bit widths. At every training step it draws a random weight and
+activation bit width (a **cell**, e.g. `w4a4`), runs the copy fake-quantized at that cell,
+and trains it to match the original network's full-precision features. The result is one
+set of weights for a whole range of bit widths, rather than one model per bit width. No
+labels are needed.
 
-This is the packaged, standalone form of the QIT (Quantization-Invariant Training)
-regime. It is intentionally minimal: a few hyperparameters, everything else hardcoded
-to sensible defaults.
+For networks with BatchNorm, each BatchNorm layer keeps one set of running statistics
+per cell (**private BN**). At deployment you pick a cell, and the network runs with that
+cell's statistics and with the activation ranges it learned in training. No calibration
+data and no post-training range search are needed.
+
+```python
+import rsqr
+
+steps = len(train_set) // 8                      # one pass at batch 8
+student = rsqr.fit(model, train_set, val_dataset=val_set,
+                   bn="private", w_clip="mse", checkpoint="final",
+                   lr=1e-5, batch_size=8, max_steps=steps, val_every=-(-steps // 8),
+                   output_dir="runs/my_student")
+
+with rsqr.quantized(student, w_bits=4, a_bits=4):
+    z = student(x)          # features under W4A4
+```
 
 ---
 
 ## Installation
 
-Pure-Python package; the only hard dependencies are `torch` and `numpy`.
+The package needs Python ≥ 3.12, `torch` and `numpy`.
 
-**From a local copy** (no internet needed — copy the `rsqr/` folder over, then):
 ```bash
-pip install /path/to/rsqr        # or, from inside the folder: pip install .
-pip install -e /path/to/rsqr     # editable, for development
+git clone <this repository> && cd <repository>
+pip install .                 # or: pip install -e .   (editable)
+pip install ".[progress]"     # optional: tqdm progress bars
 ```
 
-**Optional extras:**
-```bash
-pip install "rsqr[progress]"   # tqdm progress bars
-pip install "rsqr[eval]"       # the evaluation harness rsqr_eval (see below)
-```
-
-`torch` is only given a lower bound (`>=2.13`), so pip won't disturb an existing
-(e.g. CUDA-specific, cluster-provided) PyTorch. On such machines, install your torch build
-first, then RSQR.
-
-**Reproducing the experiments.** The repository also holds the evaluation harness
-(`rsqr_eval`) and the experiments (`addons/`; see "Repository layout" below). Their
-environment is pinned: `bash scripts/setup_env.sh` builds `.venv` from `requirements.txt`
-(Python 3.12) and runs the fast tests. The input data and its layout are described in
-`data/README.md`; `python -m rsqr_eval.check_data` verifies it. `METHOD.md` describes the
-method.
+`torch` is only given a lower bound (`>=2.13`), so pip leaves an existing (e.g.
+CUDA-specific) PyTorch alone. Install your torch build first, then RSQR.
 
 ---
 
-## The contract (read this first)
+## What your model and data must provide
 
-RSQR knows nothing about your model or your data. It only requires that you arrange
-two things:
+RSQR knows nothing about your model or your data. It needs two things:
 
-1. **A model that outputs a feature representation.**
-   `model(x)` must return a `[B, D]` feature tensor (not logits, not a dict) — the
-   representation you want to preserve under quantization. If your architecture ends
-   in a classifier head, strip it (e.g. `model.fc = nn.Identity()`) before passing it in.
+1. **A model with one tensor in and a `[B, D]` feature tensor out.** `model(x)` returns the
+   representation you want to keep under quantization: not logits, not a dict, not a
+   tuple. If your network ends in a classifier head, remove it
+   (`model.fc = nn.Identity()`). If it takes several inputs or returns a spatial map, wrap
+   it in a module whose `forward` takes one tensor and returns `[B, D]` (e.g. pooled or
+   flattened).
+2. **A standard PyTorch `Dataset`** whose `dataset[i][0]` is the model input. Anything
+   after it (labels, metadata) is ignored. RSQR builds the `DataLoader`s itself; pass
+   `collate_fn` if your inputs need custom batching.
 
-2. **A standard PyTorch `Dataset`.**
-   `dataset[i]` returns a tuple whose **first element is the model input**
-   (`dataset[i][0]` is fed to the model). Anything after that — labels, metadata — is
-   ignored. RSQR builds the `DataLoader` itself.
-
-If your model already trains on your dataset, you already satisfy both. That's the
-whole point: RSQR never branches on model or dataset type, so it works with any of
-them.
+The model must be in a deterministic state: active dropout or stochastic depth is refused
+(the student would chase a random target). Build the model with those rates at 0.
 
 ---
 
-## Quickstart
+## Usage
+
+### Train a student
+
+The settings below are the ones we use (see [Settings we used](#settings-we-used)):
 
 ```python
 import rsqr
 
-# your already-trained model, ending in a feature representation
-model = build_my_model()          # model(x) -> [B, D]
-dataset = MyDataset(...)          # dataset[i] -> (input_tensor, ...)
+steps = len(train_set) // 8                      # one pass over the training data
 
 student = rsqr.fit(
-    model,
-    dataset,
-    w_bits=(2, 8),                # sample weight bit-widths in this inclusive range
-    a_bits=(4, 8),                # sample activation bit-widths in this inclusive range
-    epochs=15,
+    model, train_set,
+    val_dataset=val_set,       # held-out inputs; validation is logged, not used to select
+    w_bits=(2, 8),             # weight bit widths, sampled uniformly (inclusive)
+    a_bits=(4, 8),             # activation bit widths, sampled uniformly (inclusive)
+    bn="private",              # one set of BN statistics per cell (no-op without BN)
+    w_clip="mse",              # weight range: smallest quantization error, every step
+    checkpoint="final",        # keep the student after the last step
+    lr=1e-5, batch_size=8,
+    max_steps=steps, val_every=-(-steps // 8),   # 8 validation rounds over the run
+    exempt=("stem.conv",),     # layers held at 8 bits in every cell (the input layer)
+    output_dir="runs/my_student",
 )
-
-# `student` now matches `model`'s features across the whole bit-width grid.
-# Validation needs one batch per (w, a) cell: the 35 cells above at batch_size=16 and
-# val_frac=0.1 need at least 5441 samples; `fit` refuses to start otherwise (see below).
-# `model` itself is untouched.
 ```
 
-That's the frictionless path. It writes nothing to disk and returns the robust model
-in memory.
+`fit` returns the trained student in memory. Your `model` is not modified. With
+`output_dir` it also writes `checkpoint_best.pt` (weights, private statistics, activation
+ranges, quantizer settings) and `results.json` (loss curve, activation-range curve,
+settings, provenance). The file is called `checkpoint_best.pt` for historical reasons;
+with `checkpoint="final"` it holds the final student.
+
+Validation needs **at least one batch per cell**: the 35 cells above at `batch_size=8` need
+at least 280 validation inputs. `fit` refuses to start otherwise.
+
+### Run it at a bit width
+
+```python
+student.eval()
+with torch.no_grad():
+    z_fp = student(x)                          # full precision, published BN statistics
+    with rsqr.quantized(student, w_bits=2, a_bits=4):
+        for x in loader:
+            z = student(x)                     # W2A4: this cell's BN statistics and ranges
+```
+
+The weight range is searched once when the `with` block is entered, so put the whole loop
+inside one block. Any cell of the training grid works. A cell outside it has no BN
+statistics and raises (for a model without BatchNorm, any bit width runs).
+
+### Load a saved student
+
+```python
+model = build_my_model()                      # the original network, as passed to fit
+student = rsqr.load_student(model, "runs/my_student/checkpoint_best.pt")
+with rsqr.quantized(student, w_bits=4, a_bits=4):
+    z = student(x)
+```
+
+---
+
+## What happens during training
+
+1. **Copies.** The teacher is a frozen copy of your model, the student a trainable copy.
+   With `bn="private"`, each BatchNorm of the student is replaced by a private BN.
+2. **Teacher features, once.** The teacher's full-precision features of every training
+   and validation input are computed once and cached. Training runs no teacher forwards.
+3. **Activation ranges.** Each quantized layer gets an observer: an exponential moving
+   average (momentum 0.99) of the two-sided 99.9th percentile of its input. Observers are
+   seeded on 32 full-precision batches before the first step and keep updating during
+   training. One range per layer serves every cell.
+4. **Each step.** Draw one cell uniformly from the grid. Run the student fake-quantized at
+   that cell and minimise `1 − cos(student features, teacher features)`. Optimizer: Adam,
+   with the learning rate following a cosine from `lr` to 0 over `max_steps`. No weight
+   decay, no gradient clipping. bf16 autocast on CUDA.
+5. **Private BN.** In a quantized training pass, each BatchNorm normalises with the
+   batch's statistics and updates the running statistics of the drawn cell (the layer's
+   momentum, 0.1 by default). All cells start from the published statistics. Full-precision
+   passes use the published statistics, unchanged. γ and β are shared and frozen.
+6. **End.** With `checkpoint="final"` the student after the last step is returned, with
+   the activation ranges its observers held at that point.
+
+### The quantizer
+
+- **What is quantized:** the weights and inputs of every `nn.Linear`, `nn.Conv2d` and
+  `nn.Conv3d`. Inside `F.scaled_dot_product_attention`, q, k, v and the attention
+  probabilities are quantized too. Normalisation layers, nonlinearities, residual adds and
+  pooling stay in full precision.
+- **Weights:** symmetric, per output channel, grid `[−(2^(b−1)−1), 2^(b−1)−1]` (2 bits =
+  ternary). With `w_clip="mse"`, each channel's range is the one with the smallest squared
+  quantization error. It is searched again at every step, without gradient through the
+  range.
+- **Activations:** affine (with zero-point), one range per layer, from the observers.
+- **Rounding:** straight-through estimator; values outside the range get no gradient.
+- **Exemptions:** layers matching `exempt` (fnmatch patterns on module names) run at
+  `exempt_bits` (default 8) or more in every cell. We exempt the layer that sees the raw
+  input.
+- **Coverage guard:** a matrix multiply that does not pass through one of the quantized
+  sites raises an error instead of silently running in full precision. That covers a direct
+  `F.linear`/`F.conv*` call, `nn.Conv1d`, transposed convolutions, `nn.MultiheadAttention`
+  and hand-written attention. Replace those with the supported modules, or use a
+  library's `F.scaled_dot_product_attention` path.
+
+This is **fake quantization**. Tensors are rounded to the low-bit grid and computed in
+floating point. It measures what quantization does to the features, not speed or memory.
+
+---
+
+## Settings we used
+
+Merlin (3-D CT, I3-ResNet, 155 BatchNorms) on its official training split:
+
+| | |
+|---|---|
+| Cells | w ∈ {2..8} × a ∈ {4..8}, 35 cells, one drawn per step |
+| BatchNorm | private, one set per cell |
+| Weight clip | MSE, searched every step |
+| Optimizer | Adam, lr 1e-5, per-step cosine to 0, no warmup |
+| Batch | 8 |
+| Budget | one pass over the training data (15,168 scans, 1,896 steps) |
+| Validation | 280 held-out scans, every 237 steps, logged only |
+| Kept | the final student |
+| Exempt | the stem convolution, at 8 bits |
+| Deployment | each cell's own BN statistics, the trained activation ranges |
+
+For a model too large for a batch of 8, use `batch_size=1, accum_steps=8`. Note that
+`fit` then draws a cell per micro-batch, not per optimizer step.
+
+---
+
+## Practical notes
+
+- **Gradient checkpointing** that recomputes a block after the forward pass has returned
+  (e.g. `torch.utils.checkpoint` inside a block) recomputes outside the quantized context,
+  i.e. in full precision. Turn it off for training.
+- **Memory and speed.** Per step: one student forward and backward. The MSE weight search
+  adds about a second per step on an H100 for Merlin. Teacher features are cached, so the
+  teacher costs one pass over the data in total. For large inputs, `num_workers`,
+  `prefetch_factor` and `pin_memory` set loader throughput and host RAM; none of them
+  changes results.
+- **Teacher cache on disk.** `teacher_cache_path=` saves the cached teacher features and
+  reuses them in a later run with the same teacher, inputs, seed and precision. Pass
+  `teacher_cache_key=` with something that identifies the teacher and the input list. A
+  cache whose key does not match is refused.
+- **Reproducibility.** `seed` fixes the data split, data order and torch's RNG. The
+  per-step cell draw uses Python's unseeded `random`, so two runs see different cell
+  sequences.
+- **Divergence guards.** Training stops with an error on a non-finite loss, or when the
+  activation ranges grow more than 100× from their seeded values. The cosine loss cannot
+  see such growth, because it ignores feature scale.
+- **Frozen BN.** `bn="frozen"` keeps every BatchNorm at its published statistics. On
+  Merlin that let activations grow without bound at low bit widths. Use `bn="private"` for
+  BatchNorm networks.
 
 ---
 
 ## API
 
 ```python
-rsqr.fit(
-    model,                # nn.Module; model(x) -> [B, D] feature tensor
-    dataset,              # torch Dataset; dataset[i][0] is the model input
-    *,
-    w_bits=(2, 8),        # inclusive weight bit-width range to sample over
-    a_bits=(4, 8),        # inclusive activation bit-width range to sample over
-    epochs=15,
-    lr=1e-4,
-    batch_size=16,
-    n_train=-1,           # cap on samples used for QIT (-1 = all)
-    val_frac=0.1,         # fraction held out for the early-stopping signal
-    collate_fn=None,      # optional; only for datasets needing custom batching
-    output_dir=None,      # if set, save best checkpoint + loss curve here
-    device=None,          # defaults to CUDA, then Apple-Silicon MPS, else CPU
-    early_stopping=True,  # False runs the full `epochs` budget
-    val_window=3,         # epochs in the moving average of val loss
-    patience=10,          # windows without a new best before stopping
-) -> nn.Module           # the trained student
+rsqr.fit(model, dataset, *,
+    w_bits=(2, 8), a_bits=(4, 8),          # inclusive bit-width ranges
+    bn="frozen",                           # "private" | "frozen"
+    w_clip="minmax",                       # "mse" | "minmax"
+    checkpoint="best",                     # "final" | "best"
+    lr=1e-4, batch_size=16, accum_steps=1,
+    max_steps=None, val_every=None,        # fixed budget in optimizer steps (step mode)
+    epochs=15, early_stopping=True,        # epoch mode, when max_steps is not given
+    val_window=3, patience=10,             # checkpoint="best": moving-average selection
+    n_train=-1, val_frac=0.1, val_dataset=None,
+    exempt=(), exempt_bits=8,
+    collate_fn=None, output_dir=None, device=None, seed=42,
+    teacher_cache_path=None, teacher_cache_key=None,
+    num_workers=4, prefetch_factor=2, pin_memory=True, loader_timeout=600.0,
+) -> nn.Module
+
+rsqr.quantized(student, w_bits, a_bits)     # context manager: run student at that cell
+rsqr.load_student(model, path)              # rebuild a saved student on a copy of model
 ```
 
-### Exposed knobs (the "adjust very little")
-`w_bits`, `a_bits`, `epochs`, `lr`, `batch_size`, `n_train`, `val_frac`, `output_dir`,
-`early_stopping`, `val_window`, `patience`.
+The defaults are the package's original settings and differ from the ones we use. Pass
+`bn`, `w_clip`, `checkpoint`, `lr`, `batch_size` and the step budget as in
+[Usage](#usage). Details:
 
-### Hardcoded (not exposed, by design)
-| Choice | Value | Why fixed |
-|---|---|---|
-| Loss | cosine feature-matching (`1 - cos(z_student_q, z_teacher)`) | validated best across vision/CT |
-| Bit sampling | i.i.d. uniform over the full `(w,a)` grid, one draw per micro-batch | same expected objective as any balanced scheme; the simplest to state |
-| Optimizer | Adam | |
-| LR schedule | cosine anneal to 0 over `epochs` | |
-| Weight granularity | per output channel, symmetric, grid `[-qmax, qmax]` | |
-| Mixed precision | on when CUDA is available (bf16) | |
-| Checkpoint selection | middle epoch of the best `val_window`-epoch moving average of val loss | see below |
+- `val_dataset` validates on an explicit set and trains on all of `dataset`. Without it, a
+  seeded `val_frac` of `dataset` is held out. Validation runs every cell in a fixed order,
+  so its loss is comparable across rounds.
+- `checkpoint="best"` returns the middle round of the best `val_window`-round moving
+  average of validation loss. With `early_stopping` it stops after `patience` windows
+  without improvement. `checkpoint="final"` disables both.
+- `max_steps` and `val_every` go together: train `max_steps` optimizer steps in rounds of
+  `val_every`, validating after each. Passes over the data run back to back, each a fresh
+  seeded shuffle. Without them, `fit` runs in epochs with a per-epoch cosine.
+- `device` defaults to CUDA, then Apple MPS, then CPU. bf16 autocast is used on CUDA only.
 
-The experimental levers from the research scripts (`fp_loss_weight`, `reg_weight`,
-`weight_only_epochs`, `weight_granularity`) are deliberately **not** in the surface —
-they were toggles for investigation, not knobs you'd set casually.
-
----
-
-## How it works
-
-1. **Copy, don't mutate.** `teacher = frozen deepcopy(model)`, `student = deepcopy(model)`.
-   Your original `model` object is never modified.
-2. **Cache teacher features once.** RSQR takes the first `n_train` samples, iterates
-   them in fixed order, and caches the teacher's `[N, D]` features in memory. No teacher
-   forward passes happen during training.
-3. **Train the student.** Each step samples a `(w_bits, a_bits)` pair, runs a
-   fake-quantized forward pass (STE — straight-through estimator on weights and
-   activations), and minimizes the cosine distance between the student's quantized
-   features and the cached teacher features.
-4. **Early-stop on a stable signal**, return the best student (see below).
-
-Fake quantization is applied by temporarily patching the `forward` of every
-`nn.Linear`, `nn.Conv2d`, and `nn.Conv3d` inside the student, and the function
-`F.scaled_dot_product_attention` (q, k, v and the attention probabilities are quantized
-too). Norm layers, nonlinearities and residual adds are left in full precision (standard
-QAT practice). A matmul computed any other way — a direct `F.linear` call,
-`nn.MultiheadAttention`, a hand-written attention — is refused with an error at the first
-quantized forward rather than silently left in full precision.
+The lower-level quantizer is also exported. `rsqr.quantized_forward`, `rsqr.QuantSpec` and
+`rsqr.calibrate` run any model under post-training quantization with ranges calibrated
+from histograms. We use them for the post-training-quantization baselines. Their
+docstrings describe the options.
 
 ---
 
-## Train / val split (label-free)
+## Limitations
 
-QIT's loss is pure feature-matching, so the split needs **no labels** — it's just a
-partition of input samples used to get a trustworthy stopping signal.
-
-- After capping to `n_train`, RSQR does a **random 90/10 split with a fixed seed** into
-  QIT-train / QIT-val. Pass `val_dataset=` instead to validate on an explicit set and
-  train on every sampled item (e.g. a fixed subset of Merlin's official val).
-- Teacher features are cached **once for the whole subset** (train + val), then indexed
-  into — val costs no extra teacher forwards.
-- **Train** samples bit-widths randomly each step (noisy, expected).
-  **Val** deterministically cycles through *every* `(w,a)` config in fixed order, so the
-  val loss is stable and reproducible rather than jittering on random bit draws. This is
-  what makes early stopping reliable.
-- The val set needs at least one batch per `(w,a)` config, or some configs would never
-  be validated; `fit` refuses to start otherwise.
-- Early stopping tracks a moving average of val loss over `val_window` epochs (default 3)
-  and keeps the middle epoch of the best window; it halts after `patience` (default 10)
-  windows without improvement. You get "stops itself when it's done" instead of guessing
-  an epoch count.
-- **Step mode** (`max_steps=`, `val_every=`): train a fixed number of optimizer steps in
-  rounds of `val_every`, validating after each round, with the cosine LR stepped after
-  every optimizer step over `max_steps`. Training crosses passes over the data without a
-  break (each pass a seeded shuffle); `val_window` and `patience` then count rounds.
-- `fit` refuses a model with an active dropout or stochastic-depth layer: the student
-  would be matching the teacher through a random function.
-
----
-
-## BatchNorm handling (automatic)
-
-QIT interleaves full-precision and quantized forward passes, which corrupts BatchNorm
-running statistics on CNNs. RSQR **auto-detects BatchNorm and freezes it during
-training** (eval mode, no grad on scale/bias) so the stats are never corrupted and no
-post-hoc recalibration is needed. Models that use LayerNorm (ViT, most transformers,
-the CT encoders) have no BN, so this is a silent no-op for them. You don't configure
-anything.
-
-For low bit widths on a BatchNorm backbone, `addons/privbn_lowbit` replaces each BatchNorm
-with a private one holding a set of statistics per bit-width cell (see its README and
-`METHOD.md`, section 4).
-
----
-
-## Output
-
-- Always returns the trained `student` in memory.
-- If `output_dir` is given, RSQR also writes the best checkpoint (`checkpoint_best.pt`)
-  and a small `results.json` with the loss curve. The checkpoint also holds the
-  observers' activation ranges of the selected epoch. If not, it writes nothing.
-
----
-
-## Requirements & standalone-ness
-
-RSQR is fully self-contained: it vendors its own copy of the fake-quantization core and
-imports nothing from any surrounding project. Dependencies are just `torch` (and `numpy`
-for the split RNG). Drop the `rsqr/` directory into any project, or `pip install -e` it.
-
----
-
-## Non-goals / limitations
-
-- **No evaluation pipeline in the package.** `rsqr` produces a robust model; measuring
-  it (probes, accuracy, AUROC) is the separate harness `rsqr_eval`, which the package
-  never imports. This keeps the tool a single-purpose button.
-- **Single-input models.** The contract assumes `model(dataset[i][0])`. Multi-input
-  models (e.g. transformers needing `input_ids` + `attention_mask`) are out of scope for
-  now — supporting them would reintroduce a `forward_fn` adapter we intentionally cut.
-- **Feature-matching only.** RSQR preserves a representation; it does not do end-to-end
-  task-loss QAT. If you want task-supervised quantization, that's a different regime.
-```
+- One tensor in, `[B, D]` features out (see above). Task losses are not supported:
+  RSQR preserves a representation, it does not train for a downstream objective.
+- Quantized layer types: Linear, Conv2d, Conv3d and SDPA attention. Others raise (see the
+  coverage guard).
+- Fake quantization only. No integer kernels, no speed-up.
 
 ---
 
@@ -236,62 +276,43 @@ for the split RNG). Drop the `rsqr/` directory into any project, or `pip install
 
 | Path | What |
 |---|---|
-| `rsqr/` | The package: `fit` (training), `ptq` (fake quantization, calibration, observers, coverage guard). |
-| `rsqr_eval/` | Evaluation harness: data layer (`data/`, `splits`, `labels`, `check_data`), the Pillar-0 adapter (`models/`), `extract` (PTQ policy search and the feature grid), `merge_features`, the probe (`probing`), descriptive analysis (`marginals`, `subspace`, `spectrum`, `decomp`), `verify_quant`, `preproc_view`, `_slurm` (cluster profiles). |
-| `addons/privbn_lowbit/` | Private-BN students against the published teacher, Merlin and Pillar-0. The current experiments; its README lists every run. |
-| `addons/backbone_compare/` | Released CT encoders at full precision and random init, and Pillar-0 / Merlin under PTQ. Also provides the model builders `privbn_lowbit` uses. |
-| `scripts/` | `setup_env.sh` (builds `.venv`), `gpu_smoke.py` (quantizer checks on a real backbone on a GPU). |
+| `rsqr/` | The package: `fit` (training), `private_bn`, `deploy` (`quantized`, `load_student`), `ptq` (fake quantization, calibration, observers, coverage guard). |
+| `rsqr_eval/` | Evaluation harness for our experiments: CT data layer, splits, feature extraction, linear probes, descriptive analysis (`marginals`, `subspace`, `spectrum`, `decomp`). |
+| `addons/privbn_lowbit/` | Our experiments: Merlin and Pillar-0 students against the published backbones, every run listed in its README. |
+| `addons/backbone_compare/` | Released CT encoders at full precision and under post-training quantization; model builders used by `privbn_lowbit`. |
+| `scripts/` | `setup_env.sh` (pinned environment), `gpu_smoke.py` (quantizer checks on a GPU). |
 | `tests/` | CPU tests of `rsqr` and `rsqr_eval`. |
 
-Tests (CPU; the add-on tests need their `PYTHONPATH`, see their READMEs):
+### Reproducing our experiments
 
 ```bash
-.venv/bin/python -m pytest tests/ -q -p no:cacheprovider -rfEs
+bash scripts/setup_env.sh          # builds .venv from requirements.txt (Python 3.12), runs fast tests
+python -m rsqr_eval.check_data     # verifies the input data (layout: data/README.md)
 ```
+
+The experiments, their commands and outputs are in `addons/privbn_lowbit/README.md`. The
+job scripts are written for a Slurm cluster (`rsqr_eval/_slurm.py` holds the profiles).
+
+Tests (CPU):
+
+```bash
+.venv/bin/python -m pytest tests/ -q -p no:cacheprovider
+(cd addons/privbn_lowbit && PYTHONPATH=.:../backbone_compare:../backbone_compare/.pylib:../.. \
+  ../../.venv/bin/python -m pytest -q -p no:cacheprovider)
+```
+
+**Loss decomposition.** `rsqr_eval.decomp` splits the training loss along the teacher's
+principal components (mean offset, spectrum mismatch, PC misalignment) at log-spaced steps
+of a run. It attaches to `rsqr.fit` through the private `_probe` hook; see its module
+docstring.
+
+**Energy.** The `carbontracker` CLI in `.venv` wraps a command, measures the GPU through
+NVML, models the CPU, and passes the exit code through:
+`carbontracker --country DK --log-dir logs/carbon/<run>/<job> python -u -m privbn_lowbit train ...`,
+then `carbontracker report logs/carbon/<run>`.
 
 ---
 
-## Tracking the loss decomposition
+## License
 
-`rsqr_eval.decomp` splits the training loss along the teacher's principal components
-(mean offset, spectrum mismatch, PC misalignment) at log-spaced steps of a run. Attach it to
-`rsqr.fit` through the `_probe` hook; it writes `<out>/decomp.npz`:
-
-```python
-from rsqr_eval import decomp
-probe = decomp.Probe(f"{out}/decomp.npz", cells=("fp", "w8a8", "w4a4", "w2a4"), n_points=25)
-student = rsqr.fit(model, dataset, ..., output_dir=out, _probe=probe)
-```
-
-Figures and a CSV afterwards: `python -m rsqr_eval.decomp --npz <out>/decomp.npz --out <out>/decomp`.
-The module docstring explains the terms and their caveats.
-
----
-
-## Measuring energy (carbontracker)
-
-The `carbontracker` CLI in `.venv` wraps a command, measures the GPU through NVML and models
-the CPU, and passes the command's exit code through, so `afterok` job chains are unchanged.
-It watches the process from outside and changes no result.
-
-```bash
-.venv/bin/carbontracker check                       # what would be measured, and what not
-carbontracker --country DK --log-dir logs/carbon/<run>/<job> python -u -m privbn_lowbit train ...
-.venv/bin/carbontracker report logs/carbon/<run>    # sum the runs under a folder (--csv: one row per run)
-```
-
-In an `sbatch --wrap` body, put the prefix in front of the Python command. A toggle that
-keeps it optional in a submit script:
-
-```bash
-CARBON=${CARBON:-1}                      # CARBON=0: run without it
-CARBON_DIR=${CARBON_DIR:-$R/logs/carbon}
-ct() {   # ct <run>/<job>  ->  the command prefix (empty with CARBON=0)
-  [ "$CARBON" = 1 ] && printf 'carbontracker --country DK --log-dir %s/%s ' "$CARBON_DIR" "$1"
-  return 0
-}
-# usage in a job body: "$(ct r1/train)python -u -m privbn_lowbit train --out $OUT ..."
-```
-
-`--country DK` uses Denmark's average grid intensity; `carbontracker --help` lists the
-other location, power and output options.
+MIT, see `LICENSE`.

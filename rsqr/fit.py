@@ -14,7 +14,7 @@ import os
 import random
 import sys
 from collections import deque
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,6 +27,7 @@ import torch.nn.functional as F
 from torch.utils.data import ConcatDataset, DataLoader, Dataset, default_collate
 
 from ._provenance import provenance
+from .private_bn import Cell, PrivateBN, add_private_bn
 from .ptq import QuantSpec, attach_observers
 from .ptq import quantized_forward as _static_quantized_forward
 
@@ -220,19 +221,31 @@ def _cache_teacher_features(teacher, loader, device, use_amp) -> torch.Tensor:
 
 # ── train / val steps ──────────────────────────────────────────────────────────
 
+@contextmanager
+def _in_cell(cell, inner):
+    """`inner` with `Cell.now` = cell, so private BNs use that cell's statistics."""
+    prev, Cell.now = Cell.now, cell
+    try:
+        with inner:
+            yield
+    finally:
+        Cell.now = prev
+
+
 def _quant_ctx(student, w_bits, a_bits, observers, update_observers,
-               exempt=(), exempt_bits=8):
+               exempt=(), exempt_bits=8, w_policy="minmax"):
     """Quantized-forward context for the training quantizer.
 
     Activation ranges come from the EMA-percentile observers, which is what the
-    evaluation-time static quantizer will also see.
+    evaluation-time static quantizer will also see. Weights are clipped by `w_policy`
+    (minmax, or mse: searched again on every entry, without gradient through the clip).
+    Private BNs, if any, are told which cell is running.
     """
-    spec = QuantSpec(w_bits=w_bits, a_bits=a_bits, w_policy="minmax",
+    spec = QuantSpec(w_bits=w_bits, a_bits=a_bits, w_policy=w_policy,
                      a_policy="percentile")
-    return _static_quantized_forward([student], spec, calibration=None,
-                                     observers=observers,
-                                     update_observers=update_observers,
-                                     exempt=exempt, exempt_bits=exempt_bits)
+    return _in_cell((w_bits, a_bits), _static_quantized_forward(
+        [student], spec, calibration=None, observers=observers,
+        update_observers=update_observers, exempt=exempt, exempt_bits=exempt_bits))
 
 
 @torch.no_grad()
@@ -264,7 +277,7 @@ def _init_observers(student, loader, observers, device, use_amp, n_batches,
 
 def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
                  device, use_amp, observers, exempt=(), exempt_bits=8,
-                 accum_steps=1, on_step=None):
+                 accum_steps=1, on_step=None, w_policy="minmax"):
     """One epoch. `accum_steps` micro-batches are accumulated into each optimizer step.
 
     A fresh (w, a) config is drawn per *micro*-batch, not per update. That is the point of
@@ -294,7 +307,7 @@ def _train_epoch(student, loader, optimizer, sampler, teacher_cache,
         w_bits, a_bits = sampler.sample()
         # Observers track the drifting activation distributions during training only.
         ctx = _quant_ctx(student, w_bits, a_bits, observers, update_observers=True,
-                         exempt=exempt, exempt_bits=exempt_bits)
+                         exempt=exempt, exempt_bits=exempt_bits, w_policy=w_policy)
         if use_amp:
             with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
                 z = student(x)
@@ -344,7 +357,7 @@ class _PassOrder:
 
 def _train_steps(student, loader, n_steps, optimizer, scheduler, sampler, teacher_cache,
                  device, use_amp, observers, exempt=(), exempt_bits=8, accum_steps=1,
-                 on_step=None):
+                 on_step=None, w_policy="minmax"):
     """`n_steps` optimizer steps over `loader`, which yields exactly
     `n_steps * accum_steps` micro-batches. The LR scheduler is stepped after every
     optimizer step (step mode). Otherwise the same update as `_train_epoch`: a fresh (w, a)
@@ -358,7 +371,7 @@ def _train_steps(student, loader, n_steps, optimizer, scheduler, sampler, teache
         z_teacher = teacher_cache[pos].to(device)
         w_bits, a_bits = sampler.sample()
         ctx = _quant_ctx(student, w_bits, a_bits, observers, update_observers=True,
-                         exempt=exempt, exempt_bits=exempt_bits)
+                         exempt=exempt, exempt_bits=exempt_bits, w_policy=w_policy)
         if use_amp:
             with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
                 z = student(x)
@@ -383,7 +396,7 @@ def _train_steps(student, loader, n_steps, optimizer, scheduler, sampler, teache
 
 @torch.no_grad()
 def _validate_epoch(student, loader, configs, teacher_cache, device, use_amp, observers,
-                    exempt=(), exempt_bits=8):
+                    exempt=(), exempt_bits=8, w_policy="minmax"):
     """Deterministic val: batch i is evaluated at configs[i % len(configs)], giving
     every bit-width equal representation and a stable, reproducible val loss.
 
@@ -397,7 +410,7 @@ def _validate_epoch(student, loader, configs, teacher_cache, device, use_amp, ob
         z_teacher = teacher_cache[pos].to(device)
         w_bits, a_bits = configs[i % len(configs)]
         ctx = _quant_ctx(student, w_bits, a_bits, observers, update_observers=False,
-                         exempt=exempt, exempt_bits=exempt_bits)
+                         exempt=exempt, exempt_bits=exempt_bits, w_policy=w_policy)
         if use_amp:
             with torch.amp.autocast("cuda", dtype=torch.bfloat16), ctx:
                 z = student(x)
@@ -439,7 +452,7 @@ def _fp_fidelity(student, loader, teacher_cache, device, use_amp):
 
 def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cache,
                    batch_size, collate, device, use_amp, observers, exempt, exempt_bits,
-                   total_steps):
+                   total_steps, w_policy="minmax"):
     """What the private `_probe` hook of `fit` gets to see (see `fit`'s docstring).
 
     The val inputs are staged on `device` once, by indexing the dataset directly: a
@@ -475,7 +488,8 @@ def _probe_context(student, dataset, subset_idx, train_pos, val_pos, teacher_cac
                 ctx = (nullcontext() if w_bits is None and a_bits is None else
                        _quant_ctx(student, w_bits, a_bits, observers,
                                   update_observers=False,
-                                  exempt=exempt, exempt_bits=exempt_bits))
+                                  exempt=exempt, exempt_bits=exempt_bits,
+                                  w_policy=w_policy))
                 with ctx:
                     for x in inputs:
                         zs.append(student(x).float().cpu())
@@ -525,7 +539,8 @@ def _observer_state(observers):
             "percentile": getattr(any_obs, "percentile", None)}
 
 
-def _write_artifacts(out, epoch, avg, state_dict, loss_curve, meta, observer_state):
+def _write_artifacts(out, epoch, avg, state_dict, loss_curve, meta, observer_state,
+                     quant=None):
     """Persist the current best checkpoint + loss curve so far.
 
     Called every time a new best is found (not just at the end), so a walltime kill
@@ -534,8 +549,8 @@ def _write_artifacts(out, epoch, avg, state_dict, loss_curve, meta, observer_sta
     torch.save, no extra device transfer. The observer ranges of the same epoch go in
     with the weights: provenance for the selected student.
     """
-    torch.save({"epoch": epoch, "student": state_dict, "observers": observer_state},
-               out / "checkpoint_best.pt")
+    torch.save({"epoch": epoch, "student": state_dict, "observers": observer_state,
+                "quant": quant}, out / "checkpoint_best.pt")
     _write_results(out, epoch, avg, loss_curve, meta)
 
 
@@ -625,6 +640,9 @@ def fit(
     seed: int = _SEED,
     exempt: Sequence[str] = (),
     exempt_bits: int = 8,
+    bn: str = "frozen",
+    w_clip: str = "minmax",
+    checkpoint: str = "best",
     num_workers: int = _NUM_WORKERS,
     prefetch_factor: int = 2,
     pin_memory: bool = True,
@@ -707,6 +725,24 @@ def fit(
                     touch Python's `random`, which drives `BitWidthSampler`: the per-step
                     (w, a) draw stays nondeterministic by design, so a run is reproducible
                     in its data but not in its bit-width sequence.
+        exempt, exempt_bits:
+                    layer-name patterns (fnmatch) held at `exempt_bits` or more in every
+                    cell, e.g. the stem conv that sees the raw input.
+        bn:         "frozen" (default): every torch BatchNorm stays in eval mode at its
+                    published statistics. "private": every torch BatchNorm of the student
+                    is replaced by a `PrivateBN` with one set of running statistics per
+                    (w, a) cell, all starting from the published ones; a quantized training
+                    pass normalises with the batch's statistics and updates the sampled
+                    cell's set (the BN's momentum), FP passes use the published statistics,
+                    gamma and beta stay frozen. A model without BatchNorm is unaffected.
+        w_clip:     weight clipping range in training: "minmax" (default) or "mse" (the
+                    per-channel range with the smallest quantization error, searched again
+                    at every step without gradient through the clip). At 2 bits minmax
+                    rounds most weights of a typical CNN to zero.
+        checkpoint: "best" (default): the checkpoint selected by the moving average of
+                    validation loss (see `val_window`). "final": no selection and no early
+                    stopping; the student after the last step is returned and saved
+                    (validation is then logging only).
         num_workers: dataloader worker processes (teacher-cache pass, training and
                     validation). Throughput only: the batch order comes from the seeded
                     sampler in the main process, so results do not depend on it. Raise it
@@ -740,8 +776,19 @@ def fit(
                     an uninstrumented one, which `tests/test_decomp.py` asserts bitwise.
 
     Returns:
-        The trained student (a new nn.Module; the input `model` is unchanged).
+        The trained student (a new nn.Module; the input `model` is unchanged), in eval
+        mode. It carries what `rsqr.quantized` needs to run it at a cell
+        (`student.rsqr_quant`: the activation ranges of its observers, the weight clip, the
+        exemptions); the checkpoint in `output_dir` holds the same.
     """
+    if bn not in ("frozen", "private"):
+        raise ValueError(f"bn must be 'frozen' or 'private', got {bn!r}")
+    if w_clip not in ("minmax", "mse"):
+        raise ValueError(f"w_clip must be 'minmax' or 'mse', got {w_clip!r}")
+    if checkpoint not in ("best", "final"):
+        raise ValueError(f"checkpoint must be 'best' or 'final', got {checkpoint!r}")
+    if checkpoint == "final":
+        early_stopping = False
     if accum_steps < 1:
         raise ValueError(f"accum_steps must be >= 1, got {accum_steps}")
     if num_workers < 0:
@@ -794,6 +841,10 @@ def fit(
             f"{stochastic[0]!r}: the student would match the teacher's features through a "
             f"random function. Build the model with them at 0.")
 
+    cells = list(product(range(w_bits[0], w_bits[1] + 1), range(a_bits[0], a_bits[1] + 1)))
+    if bn == "private":
+        add_private_bn(student, cells)
+    n_private = sum(isinstance(m, PrivateBN) for m in student.modules())
     n_bn = _freeze_bn(student)
 
     # ── seeding: data order reproducible, bit-width draw not ────────────────
@@ -875,6 +926,7 @@ def fit(
         collate_fn=collate, **loader_kw)
 
     print(f"[rsqr] device={device.type} amp={use_amp} bn_frozen={n_bn} "
+          f"bn_private={n_private} w_clip={w_clip} checkpoint={checkpoint} "
           f"| n_train={len(train_pos)} n_val={len(val_pos)} "
           f"| w_bits={tuple(w_bits)} a_bits={tuple(a_bits)} "
           f"feat_dim={teacher_cache.shape[1]}")
@@ -919,7 +971,8 @@ def fit(
             "batch_size": batch_size, "accum_steps": accum_steps,
             "n_train": len(train_pos), "n_val": len(val_pos),
             "early_stopping": early_stopping, "val_window": val_window,
-            "patience": patience, "n_bn": n_bn, "num_workers": num_workers,
+            "patience": patience, "n_bn": n_bn, "n_private_bn": n_private,
+            "w_clip": w_clip, "checkpoint": checkpoint, "num_workers": num_workers,
             "prefetch_factor": prefetch_factor, "pin_memory": pin,
             "loader_timeout": float(loader_timeout) if num_workers > 0 else None,
             "val_set": "val_frac" if val_dataset is None else "explicit",
@@ -938,17 +991,24 @@ def fit(
                 # Only when set, so a val_frac run keeps the config hash it always had.
                 **({} if val_dataset is None else {"n_val_explicit": len(val_dataset)}),
                 **({} if not step_mode else {"max_steps": max_steps,
-                                             "val_every": val_every})},
+                                             "val_every": val_every}),
+                # Only when not the default, so earlier runs keep their config hash.
+                **({} if bn == "frozen" else {"bn": bn}),
+                **({} if w_clip == "minmax" else {"w_clip": w_clip}),
+                **({} if checkpoint == "best" else {"checkpoint": checkpoint})},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
     observer_curve = []
+    # How to run the student at a cell (rsqr.quantized), saved with every checkpoint.
+    quant = {"w_policy": w_clip, "exempt": list(exempt), "exempt_bits": exempt_bits}
 
     # ── epoch 0: the student before any update ──────────────────────────────
     # A baseline the curve otherwise lacks, and a plumbing check: the student is an exact
     # copy of the teacher, so val_fp_cos_centred must read 1.0 here. Record-only — kept out
     # of the early-stopping window.
     val0 = _validate_epoch(student, val_loader, configs, teacher_cache, device, use_amp,
-                           observers, exempt=exempt, exempt_bits=exempt_bits)
+                           observers, exempt=exempt, exempt_bits=exempt_bits,
+                           w_policy=w_clip)
     fid0 = _fp_fidelity(student, val_loader, teacher_cache, device, use_amp)
     loss_curve.append({"epoch": 0, "train_loss": None, "val_loss": val0, **fid0})
     if obs_seed is not None:
@@ -966,7 +1026,8 @@ def fit(
                        else epochs * -(-len(train_loader) // accum_steps))
         probe_steps = set(_probe.setup(_probe_context(
             student, dataset, subset_idx, train_pos, val_pos, teacher_cache, batch_size,
-            collate, device, use_amp, observers, exempt, exempt_bits, total_steps)))
+            collate, device, use_amp, observers, exempt, exempt_bits, total_steps,
+            w_policy=w_clip)))
         probed = {0}
         _probe(0)
 
@@ -989,16 +1050,19 @@ def fit(
             train_loss = _train_steps(student, round_loader, n_steps, optimizer, scheduler,
                                       sampler, teacher_cache, device, use_amp, observers,
                                       exempt=exempt, exempt_bits=exempt_bits,
-                                      accum_steps=accum_steps, on_step=on_step)
+                                      accum_steps=accum_steps, on_step=on_step,
+                                      w_policy=w_clip)
             steps_done += n_steps
         else:
             train_loss = _train_epoch(student, train_loader, optimizer, sampler,
                                       teacher_cache, device, use_amp, observers,
                                       exempt=exempt, exempt_bits=exempt_bits,
-                                      accum_steps=accum_steps, on_step=on_step)
+                                      accum_steps=accum_steps, on_step=on_step,
+                                      w_policy=w_clip)
         val_loss = _validate_epoch(student, val_loader, configs,
                                    teacher_cache, device, use_amp, observers,
-                                   exempt=exempt, exempt_bits=exempt_bits)
+                                   exempt=exempt, exempt_bits=exempt_bits,
+                                   w_policy=w_clip)
         if not step_mode:
             scheduler.step()
         snap = _observer_summary(observers)
@@ -1011,14 +1075,14 @@ def fit(
              _observer_state(observers)))
         avg = sum(val_history) / len(val_history)
         window_full = len(val_history) == val_window
-        is_best = window_full and avg < best_avg
+        is_best = checkpoint == "best" and window_full and avg < best_avg
 
         if is_best:
             best_avg = avg
             no_improve = 0
             # Centered pick: the middle epoch of the improving window.
             best_epoch, best_state, best_obs = state_buffer[val_window // 2]
-        elif window_full:
+        elif window_full and checkpoint == "best":
             no_improve += 1
 
         fid = _fp_fidelity(student, val_loader, teacher_cache, device, use_amp)
@@ -1066,7 +1130,7 @@ def fit(
         if out is not None:
             if is_best:
                 _write_artifacts(out, best_epoch, best_avg, best_state, loss_curve,
-                                 {**meta, "observer_curve": observer_curve}, best_obs)
+                                 {**meta, "observer_curve": observer_curve}, best_obs, quant)
             else:
                 _write_results(out, best_epoch, best_avg, loss_curve,
                                {**meta, "observer_curve": observer_curve})
@@ -1092,12 +1156,14 @@ def fit(
             # the wall clock looks the same otherwise.
             _write_artifacts(out, best_epoch, best_avg, best_state, loss_curve,
                              {**meta, "observer_curve": observer_curve, "completed": True},
-                             best_obs)
+                             best_obs, quant)
     else:
-        print("[rsqr] no full early-stopping window completed; returning final student")
+        print("[rsqr] returning the final student" if checkpoint == "final" else
+              "[rsqr] no full early-stopping window completed; returning final student")
+        best_obs = _observer_state(observers)
         if out is not None:
             torch.save({"epoch": best_epoch, "student": student.state_dict(),
-                        "observers": _observer_state(observers)},
+                        "observers": best_obs, "quant": quant},
                        out / "checkpoint_best.pt")
             with open(out / "results.json", "w") as f:
                 json.dump({**meta, "observer_curve": observer_curve,
@@ -1107,4 +1173,6 @@ def fit(
     if out is not None:
         print(f"[rsqr] wrote {out/'checkpoint_best.pt'} and {out/'results.json'}")
 
+    student.eval()
+    student.rsqr_quant = {"observers": best_obs, **quant}
     return student

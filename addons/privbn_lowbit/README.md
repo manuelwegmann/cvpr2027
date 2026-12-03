@@ -8,7 +8,11 @@ frozen at the published statistics). The code reports numbers only.
 
 Files:
 - `privbn_lowbit.py`: every step (scans, train, bnstats, select, extract, probe, report).
-- `private_bn.py`: `PrivateBN`, `add_private_bn`, `Cell` and the Merlin helpers.
+- `private_bn.py`: the Merlin helpers, and `PrivateBN`, `add_private_bn`, `Cell` re-exported
+  from the package (`rsqr.private_bn`). The package runs the same procedure without this
+  add-on (`rsqr.fit(bn="private", w_clip="mse", checkpoint="final")`, `rsqr.quantized`);
+  `test_package_*` check that it trains the bitwise-same student and gives the bitwise-same
+  features as the add-on's path.
 - `export_features.py`: writes features in the format `rsqr_eval`'s analysis stages read.
 - `plot_noupdate.py`, `plot_obs_ranges.py`: figures from probe results.
 - `submit*.sh`: one script per run (see Runs). Each prints its sbatch commands; `--submit`

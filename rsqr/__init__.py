@@ -4,20 +4,19 @@ Fine-tune a trained model to preserve its feature representation under randomly
 sampled weight/activation bit-widths, making it robust to low-bit quantization.
 
     import rsqr
-    student = rsqr.fit(model, dataset, w_bits=(4, 8), a_bits=(4, 8), epochs=15)
-
-`quantized_forward` is exposed as the companion for *evaluating* a robust model, with
-`QuantSpec` naming the cell and `calibrate` supplying its activation ranges:
-
-    from rsqr import QuantSpec, calibrate, quantized_forward
-    calib = calibrate(student, loader, n_batches=64, device=device)
-    spec = QuantSpec(w_bits=4, a_bits=4)
-    with quantized_forward([student], spec, calib):
+    student = rsqr.fit(model, dataset, bn="private", w_clip="mse", ...)
+    with rsqr.quantized(student, w_bits=4, a_bits=4):
         feats = student(x)   # features under W4A4 fake-quantization
+
+`rsqr.load_student` rebuilds a saved student. `quantized_forward`, `QuantSpec` and
+`calibrate` are the lower-level post-training quantizer (calibrated activation ranges).
 """
 
+from .deploy import load_student, quantized
 from .fit import fit
+from .private_bn import PrivateBN
 from .ptq import QuantSpec, calibrate, quantized_forward
 
-__all__ = ["fit", "quantized_forward", "QuantSpec", "calibrate"]
+__all__ = ["fit", "quantized", "load_student", "PrivateBN", "quantized_forward",
+           "QuantSpec", "calibrate"]
 __version__ = "0.1.0"
