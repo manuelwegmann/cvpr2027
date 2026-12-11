@@ -342,3 +342,28 @@ def test_bad_reference_and_name_are_refused():
     with pytest.raises(SystemExit):
         marginals.parse_names(["sa"])
     assert marginals.parse_reference("m:w4a4", "teacher") == ("m", "w4a4")
+
+
+# ── the paper figure: configs as rows, top dimensions as columns ─────────────
+
+def test_grid_is_written_by_default_and_skips_configs_not_held(tmp_path, capsys):
+    """The fixture holds only w4a4, so the default rows (w2a4, w4a4) draw one row and say
+    which config was skipped rather than failing."""
+    out = _run(tmp_path)
+    assert (out / "marginals_density_grid.png").stat().st_size > 0
+    printed = capsys.readouterr().out
+    assert "skipping ['w2a4']" in printed
+    assert "rows ['w4a4']" in printed
+
+
+def test_grid_uses_the_top_variance_dims_and_can_be_turned_off(tmp_path, capsys):
+    out = _run(tmp_path, "--grid-dims", "2")
+    assert f"dims {HOT[:2]}" in capsys.readouterr().out
+    (tmp_path / "b").mkdir()
+    out2 = _run(tmp_path / "b", "--no-grid")
+    assert not (out2 / "marginals_density_grid.png").exists()
+
+
+def test_display_config_is_upper_case():
+    assert marginals.display_config("w2a4") == "W2A4"
+    assert marginals.display_config("fp") == "FP"

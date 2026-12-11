@@ -13,7 +13,12 @@ it significant". Floor nets (the `floor_models` stamp) are left out.
 and SD ratio against the model's own FP (`summarize_marginals`), which can be averaged
 across replicates; the densities themselves stay per replicate.
 
-## Two figures
+## Figures
+
+**`marginals_density_grid.<fmt>`** -- the paper figure and the standard one: one row per
+config (`--grid-configs`, default W4A4 then W2A4), one column per top-variance dimension
+(`--grid-dims`, default 5), the config in bold at the left of its row, no title (it goes in
+the caption), x-range shared down each column. Sized for a two-column paper's text width.
 
 **`marginals_density_<config>.png`** -- four curves per panel:
 
@@ -282,6 +287,82 @@ def draw(series: List[Series], dims, titles, *, path: str, title: str, ncol: int
     plt.close(fig)
 
 
+def display_config(config: str) -> str:
+    """How a config is written in the paper: `w2a4` -> `W2A4`, `fp` -> `FP`."""
+    return config.upper()
+
+
+def draw_grid(rows, dims, *, path: str, ncol_legend: int = None):
+    """The paper figure: one row per config, one column per dimension, no title.
+
+    `rows` is a list of (config, [Series]) with the same series order in every row. The
+    config is printed in bold at the left of its row, so the legend names only the models
+    and the figure needs no header: what it shows goes in the caption. Every column is one
+    dimension, so the x-range is shared down the column (the union of both rows, no
+    percentile clip) and the rows can be compared panel by panel; the y-axis is not
+    shared, since a narrower curve is drawn taller (see the module docstring).
+
+    Sized for the full text width of a two-column paper (7 in) with 7 pt type, so it can
+    be included at width=\\textwidth without rescaling the fonts.
+    """
+    nrow, ncol = len(rows), len(dims)
+    fs = 7
+    legend_in = 0.20
+    height = 1.30 * nrow + legend_in
+    fig, axes = plt.subplots(nrow, ncol, figsize=(7.0, height), squeeze=False)
+    fig.patch.set_facecolor("white")
+    for j in range(ncol):
+        cols = [[s.values[:, j] for s in ser] for _, ser in rows]
+        lo = min(float(c.min()) for cs in cols for c in cs)
+        hi = max(float(c.max()) for cs in cols for c in cs)
+        if hi <= lo:
+            hi = lo + 1e-9
+        xs = np.linspace(lo, hi, GRID_POINTS)
+        for i, (_, ser) in enumerate(rows):
+            ax = axes[i][j]
+            ax.set_facecolor("white")
+            for sp in ("top", "right"):
+                ax.spines[sp].set_visible(False)
+            for sp in ("left", "bottom"):
+                ax.spines[sp].set_color(figures.INK_MUTED)
+                ax.spines[sp].set_linewidth(0.6)
+            ax.tick_params(colors=figures.INK_2, labelsize=fs - 1, length=2, width=0.6,
+                           pad=1.5)
+            ax.grid(True, color=figures.GRID, lw=0.4)
+            ax.set_axisbelow(True)
+            for s, col in zip(ser, cols[i]):
+                ax.plot(xs, density(col, xs), lw=1.0, color=s.color,
+                        linestyle=QUANT_DASH if s.dashed else "solid",
+                        label=s.label if (i, j) == (0, 0) else None)
+            ax.set_xlim(lo, hi)
+            ax.set_ylim(bottom=0)
+            if i == 0:
+                ax.set_title(f"dim {int(dims[j])}", fontsize=fs, color=figures.INK, pad=3)
+            if j == 0:
+                ax.set_ylabel("density", fontsize=fs, color=figures.INK_2, labelpad=2)
+
+    handles, labels = axes[0][0].get_legend_handles_labels()
+    fig.legend(handles, labels, loc="upper center", ncol=ncol_legend or len(handles),
+               frameon=False, fontsize=fs, handlelength=2.4, columnspacing=1.6,
+               bbox_to_anchor=(0.5, 1.0))
+    fig.tight_layout(rect=(0.035, 0, 1, 1 - legend_in / height), w_pad=0.6, h_pad=0.6)
+
+    # The bold config label sits left of everything the first column draws (tick labels
+    # and the y label), measured after layout rather than guessed as an offset.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inv = fig.transFigure.inverted()
+    for i, (config, _) in enumerate(rows):
+        ax = axes[i][0]
+        left = inv.transform(ax.get_tightbbox(renderer).p0)[0]
+        box = ax.get_position()
+        fig.text(left - 0.006, (box.y0 + box.y1) / 2, display_config(config),
+                 rotation=90, ha="right", va="center", fontsize=fs + 1.5,
+                 fontweight="bold", color=figures.INK)
+    fig.savefig(path, facecolor="white", bbox_inches="tight", pad_inches=0.02, dpi=300)
+    plt.close(fig)
+
+
 class Band(NamedTuple):
     label: str
     reps: list                    # one [n_i, n_dims] array per replicate
@@ -523,6 +604,12 @@ def main(argv=None):
                         f"(default: {'/'.join(CONSISTENCY_PREF)} where present)")
     p.add_argument("--no-consistency", action="store_true",
                    help="skip the within-model figure")
+    p.add_argument("--grid-configs", nargs="*", default=["w4a4", "w2a4"],
+                   help="rows of the paper figure (marginals_density_grid), top to bottom; "
+                        "configs no drawn model holds are skipped")
+    p.add_argument("--grid-dims", type=int, default=5,
+                   help="columns of the paper figure: the top-N variance dimensions")
+    p.add_argument("--no-grid", action="store_true", help="skip the paper figure")
     p.add_argument("--label", default="",
                    help="figure title, e.g. 'Pillar-0'; the config is appended")
     p.add_argument("--format", default="png", choices=("png", "pdf"))
@@ -587,6 +674,31 @@ def main(argv=None):
         path = os.path.join(args.out, f"marginals_density_{config}.{args.format}")
         draw(series, dims, titles, path=path, title=f"{head}, {config}", ncol=args.ncol)
         print(f"[marginals] wrote {path}")
+
+    if not args.no_grid:
+        # ── paper figure: configs as rows, top dimensions as columns ─────────────
+        gdims, _ = top_dims(X_ref, min(args.grid_dims, D))
+        held = set.intersection(*({c.config for c in cells if c.model == m}
+                                  for m in models))
+        gcfgs = [c for c in args.grid_configs if c in held]
+        skipped = [c for c in args.grid_configs if c not in held]
+        if skipped:
+            print(f"[marginals] grid: skipping {skipped}, not held by every drawn model")
+        rows = []
+        for config in gcfgs:
+            chosen = comparison_cells(cells, ref_cell, models, config, args.scheme,
+                                      with_fp=not args.no_fp)
+            # The row label carries the config, so a quantized curve is named by its
+            # model alone; FP cells keep "FP" so the legend reads the same in every row.
+            rows.append((config, [
+                Series(names.get(c.model, c.model)
+                       + ("" if c.config == config else f" {display_config(c.config)}"),
+                       z[c.key].astype(np.float64)[:, gdims], colors[c.model],
+                       c != ref_cell and is_dashed(c.config)) for c in chosen]))
+        if rows:
+            path = os.path.join(args.out, f"marginals_density_grid.{args.format}")
+            draw_grid(rows, gdims, path=path)
+            print(f"[marginals] wrote {path} (rows {gcfgs}, dims {list(map(int, gdims))})")
 
     summ = summarize_marginals(z, cells, present, dims, args.scheme)
     csv_path = os.path.join(args.out, "marginals_summary.csv")

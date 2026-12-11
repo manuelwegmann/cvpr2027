@@ -13,6 +13,7 @@ import json
 import os
 import random
 import sys
+import time
 from collections import deque
 from contextlib import contextmanager, nullcontext
 from itertools import product
@@ -26,6 +27,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import ConcatDataset, DataLoader, Dataset, default_collate
 
+from . import dist as _dist
 from ._provenance import provenance
 from .private_bn import Cell, PrivateBN, add_private_bn
 from .ptq import QuantSpec, attach_observers
@@ -150,6 +152,35 @@ class BitWidthSampler:
         return list(self._all)
 
 
+class _SharedDraw:
+    """Several GPUs (METHOD §3): the cell is drawn on rank 0 only and every rank uses that
+    draw. The other ranks never call the wrapped sampler, so a counting wrapper underneath
+    counts each step once (on rank 0)."""
+
+    def __init__(self, base):
+        self.base = base
+
+    def sample(self) -> Tuple[int, int]:
+        c = self.base.sample() if _dist.is_main() else None
+        return tuple(_dist.broadcast_object(c))
+
+    @property
+    def configs(self) -> List[Tuple[int, int]]:
+        return self.base.configs
+
+
+def _rank_slice(items, global_batch: int, per_rank: int):
+    """Several GPUs: this rank's items of a list laid out as consecutive batches of
+    `global_batch` (batch k = items[k*global_batch:(k+1)*global_batch]); rank r gets the r-th
+    slice of `per_rank` of every batch. The list must hold whole batches."""
+    items = list(items)
+    if len(items) % global_batch:
+        raise ValueError(f"{len(items)} items do not form whole batches of {global_batch}")
+    r = _dist.rank()
+    return [items[k + r * per_rank + j] for k in range(0, len(items), global_batch)
+            for j in range(per_rank)]
+
+
 # ── dataset wrappers ───────────────────────────────────────────────────────────
 
 class _Inputs(Dataset):
@@ -217,6 +248,23 @@ def _cache_teacher_features(teacher, loader, device, use_amp) -> torch.Tensor:
         else:
             feats.append(teacher(x).cpu())
     return torch.cat(feats)  # [N, D], row k == subset position k (loader is unshuffled)
+
+
+def _cache_teacher_features_split(teacher, dataset, subset_idx, batch_size, collate_fn,
+                                  loader_kw, device, use_amp) -> torch.Tensor:
+    """Several GPUs: rank r computes rows r, r+G, r+2G, ... of the cache (each scan's
+    features are computed alone, as on one GPU at batch 1), then every rank assembles all
+    rows in subset order."""
+    g, r, n = _dist.world(), _dist.rank(), len(subset_idx)
+    mine = DataLoader(_Inputs(dataset, [subset_idx[i] for i in range(r, n, g)]),
+                      batch_size=batch_size, shuffle=False,
+                      collate_fn=_inputs_collate(collate_fn), **loader_kw)
+    part = _cache_teacher_features(teacher, mine, device, use_amp)
+    parts = _dist.gather_rows(part.to(device))
+    full = torch.empty((n,) + tuple(part.shape[1:]), dtype=part.dtype)
+    for rr, p in enumerate(parts):
+        full[rr::g] = p.cpu()
+    return full
 
 
 # ── train / val steps ──────────────────────────────────────────────────────────
@@ -357,16 +405,27 @@ class _PassOrder:
 
 def _train_steps(student, loader, n_steps, optimizer, scheduler, sampler, teacher_cache,
                  device, use_amp, observers, exempt=(), exempt_bits=8, accum_steps=1,
-                 on_step=None, w_policy="minmax"):
+                 on_step=None, w_policy="minmax", timing=None):
     """`n_steps` optimizer steps over `loader`, which yields exactly
     `n_steps * accum_steps` micro-batches. The LR scheduler is stepped after every
     optimizer step (step mode). Otherwise the same update as `_train_epoch`: a fresh (w, a)
-    cell per micro-batch, observers updated, the mean micro-batch loss returned."""
+    cell per micro-batch, observers updated, the mean micro-batch loss returned.
+
+    Several GPUs (METHOD §3): `loader` holds this rank's slice of every batch and `sampler`
+    hands every rank the same cell; before each optimizer step the gradients are averaged
+    over the ranks, and after it every rank's state is compared (`_dist.check_identical`).
+    `timing`, if a list, gets one (seconds for the step, seconds of it spent waiting for
+    data) per optimizer step."""
     student.train()
     _freeze_bn(student)
     total, n = 0.0, 0
+    several = _dist.enabled()
+    params = list(student.parameters())
     optimizer.zero_grad()
+    t_step = t_ask = time.perf_counter()
+    wait = 0.0
     for i, (x, pos) in enumerate(_pbar(loader, desc="  batches", leave=False)):
+        wait += time.perf_counter() - t_ask
         x = x.to(device)
         z_teacher = teacher_cache[pos].to(device)
         w_bits, a_bits = sampler.sample()
@@ -384,11 +443,22 @@ def _train_steps(student, loader, n_steps, optimizer, scheduler, sampler, teache
         total += loss.item()
         n += 1
         if (i + 1) % accum_steps == 0:
+            if several:
+                _dist.reduce_grads(params)
             optimizer.step()
             optimizer.zero_grad()
             scheduler.step()
+            if several:
+                _dist.check_identical(_dist.fingerprint(student, observers),
+                                      "weights, BN statistics or activation ranges after an "
+                                      "optimizer step")
             if on_step is not None:
                 on_step()
+            if timing is not None:
+                now = time.perf_counter()
+                timing.append((now - t_step, wait))
+                t_step, wait = now, 0.0
+        t_ask = time.perf_counter()
     if n != n_steps * accum_steps:
         raise RuntimeError(f"round fed {n} micro-batches, expected {n_steps * accum_steps}")
     return total / max(n, 1)
@@ -420,7 +490,9 @@ def _validate_epoch(student, loader, configs, teacher_cache, device, use_amp, ob
                 z = student(x)
             total += _cosine_loss(z, z_teacher).item()
         n += 1
-    return total / max(n, 1)
+    # Several GPUs: local batch i is this rank's slice of batch i, at the same cell on every
+    # rank, and the slices are equal in size, so the mean over ranks is the whole mean.
+    return _dist.mean_scalar(total / max(n, 1)) if _dist.enabled() else total / max(n, 1)
 
 
 @torch.no_grad()
@@ -445,6 +517,9 @@ def _fp_fidelity(student, loader, teacher_cache, device, use_amp):
         zs.append(z.float().cpu())
         zt.append(teacher_cache[pos].float())
     zs, zt = torch.cat(zs), torch.cat(zt)
+    if _dist.enabled():           # several GPUs: every rank's rows (the centring needs all)
+        zs = torch.cat(_dist.gather_rows(zs.to(device))).cpu()
+        zt = torch.cat(_dist.gather_rows(zt.to(device))).cpu()
     raw = F.cosine_similarity(zs, zt).mean().item()
     cen = F.cosine_similarity(zs - zs.mean(0), zt - zt.mean(0)).mean().item()
     return {"val_fp_cos": raw, "val_fp_cos_centred": cen}
@@ -825,7 +900,18 @@ def fit(
     if num_workers > 0:
         loader_kw["prefetch_factor"] = prefetch_factor
         loader_kw["timeout"] = float(loader_timeout)
-    out = Path(output_dir) if output_dir else None
+    # Several GPUs computing one batch (METHOD §3): `batch_size` is each rank's share and
+    # the batch one process would form is `global_batch`. Only rank 0 writes files.
+    several, n_ranks = _dist.enabled(), _dist.world()
+    global_batch = batch_size * n_ranks
+    if several:
+        if not step_mode:
+            raise ValueError("several GPUs: step mode only (max_steps / val_every)")
+        if accum_steps != 1:
+            raise ValueError("several GPUs: accum_steps must be 1 (the GPUs form the batch)")
+        if _probe is not None:
+            raise ValueError("several GPUs: the _probe hook is not supported")
+    out = Path(output_dir) if output_dir and _dist.is_main() else None
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
 
@@ -875,19 +961,23 @@ def fit(
     # cells some cells are never validated and the selection signal ignores them (C5).
     # Checked before the teacher pass, which on a CT backbone costs an hour.
     n_cells = (w_bits[1] - w_bits[0] + 1) * (a_bits[1] - a_bits[0] + 1)
-    n_val_batches = -(-len(val_pos) // batch_size)
+    n_val_batches = -(-len(val_pos) // global_batch)
     if n_val_batches < n_cells:
         raise ValueError(
             f"{n_val_batches} validation batches ({len(val_pos)} samples at batch_size "
-            f"{batch_size}) for {n_cells} bit-width cells: some cells would never be "
+            f"{global_batch}) for {n_cells} bit-width cells: some cells would never be "
             f"validated. Lower batch_size, raise val_frac, or narrow the w_bits/a_bits "
             f"ranges.")
+    if several and len(val_pos) % global_batch:
+        raise ValueError(f"several GPUs: {len(val_pos)} validation samples do not form whole "
+                         f"batches of {global_batch}")
 
     # ── cache teacher features once over the whole subset, in order ─────────
     cache_loader = DataLoader(
         _Inputs(dataset, subset_idx), batch_size=batch_size, shuffle=False,
         collate_fn=_inputs_collate(collate_fn), **loader_kw)
 
+    t_mark = time.perf_counter()
     cache_file = Path(teacher_cache_path) if teacher_cache_path else None
     precision = "bf16" if use_amp else "fp32"
     cache_key = _teacher_cache_key(teacher_cache_key, seed, len(dataset), subset_idx,
@@ -901,9 +991,14 @@ def fit(
                 f"dataset and n_train — delete it or point at a different path.")
         _check_teacher_cache_key(cache_file, cache_key)
         print(f"[rsqr] loaded teacher cache {tuple(teacher_cache.shape)} from {cache_file}")
+        cache_rows = 0
     else:
-        teacher_cache = _cache_teacher_features(teacher, cache_loader, device, use_amp)
-        if cache_file is not None:
+        teacher_cache = (_cache_teacher_features_split(teacher, dataset, subset_idx,
+                                                       batch_size, collate_fn, loader_kw,
+                                                       device, use_amp) if several else
+                         _cache_teacher_features(teacher, cache_loader, device, use_amp))
+        cache_rows = len(subset_idx)
+        if cache_file is not None and _dist.is_main():
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             # Write-then-rename: sibling runs sharing this cache may finish caching at the
             # same moment, and rename is atomic on POSIX, so a reader either sees the old
@@ -917,14 +1012,21 @@ def fit(
             os.replace(tmp, cache_file)
             print(f"[rsqr] wrote teacher cache {tuple(teacher_cache.shape)} to {cache_file}")
 
+    timing_setup = {"teacher_cache_s": round(time.perf_counter() - t_mark, 1),
+                    "teacher_cache_rows_computed": cache_rows}
     collate = _make_collate(collate_fn)
     train_loader = DataLoader(
         _Aligned(dataset, subset_idx, train_pos), batch_size=batch_size, shuffle=True,
         collate_fn=collate, generator=loader_gen, **loader_kw)
     val_loader = DataLoader(
-        _Aligned(dataset, subset_idx, val_pos), batch_size=batch_size, shuffle=False,
-        collate_fn=collate, **loader_kw)
+        _Aligned(dataset, subset_idx,
+                 _rank_slice(val_pos, global_batch, batch_size) if several else val_pos),
+        batch_size=batch_size, shuffle=False, collate_fn=collate, **loader_kw)
 
+    if several:
+        print(f"[rsqr] several GPUs: {n_ranks} ranks x batch {batch_size} = batch "
+              f"{global_batch}; private BN and observers over the whole batch, gradients "
+              f"averaged, state compared after every step")
     print(f"[rsqr] device={device.type} amp={use_amp} bn_frozen={n_bn} "
           f"bn_private={n_private} w_clip={w_clip} checkpoint={checkpoint} "
           f"| n_train={len(train_pos)} n_val={len(val_pos)} "
@@ -940,11 +1042,29 @@ def fit(
     # One observer per quantizable layer. An activation *range* does not depend on the
     # bit-width, so a single set serves every config the sampler will draw.
     observers = attach_observers(student)
+    t_mark = time.perf_counter()
     # Seeded from the train loader: it is what the model actually trains on, and it is the
     # larger of the two, so more of the network is exercised before epoch 1.
-    _init_observers(student, train_loader, observers, device, use_amp,
-                    _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits)
+    if several:
+        # The batches one process would take from `train_loader` (batch `global_batch`),
+        # this rank's slice of each. Iterating `train_loader` draws one int64 (the loader's
+        # base seed) and then one permutation from `loader_gen`; drawn here the same way,
+        # so the training order after this is the one a single process would follow.
+        torch.empty((), dtype=torch.int64).random_(generator=loader_gen)
+        perm = torch.randperm(len(train_pos), generator=loader_gen).tolist()
+        k = min(_OBS_INIT_BATCHES, len(perm) // global_batch) * global_batch
+        seed_loader = DataLoader(
+            _Aligned(dataset, subset_idx,
+                     _rank_slice([train_pos[i] for i in perm[:k]], global_batch,
+                                 batch_size)),
+            batch_size=batch_size, shuffle=False, collate_fn=collate, **loader_kw)
+        _init_observers(student, seed_loader, observers, device, use_amp,
+                        _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits)
+    else:
+        _init_observers(student, train_loader, observers, device, use_amp,
+                        _OBS_INIT_BATCHES, exempt=exempt, exempt_bits=exempt_bits)
     obs_seed = _observer_summary(observers)
+    timing_setup["observer_seed_s"] = round(time.perf_counter() - t_mark, 1)
 
     # ── optimizer / scheduler / sampler ─────────────────────────────────────
     optimizer = torch.optim.Adam(student.parameters(), lr=lr)
@@ -953,6 +1073,8 @@ def fit(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=max_steps if step_mode else max(epochs, 1), eta_min=0)
     sampler = BitWidthSampler(tuple(w_bits), tuple(a_bits))
+    if several:
+        sampler = _SharedDraw(sampler)
     configs = sampler.configs
 
     # ── training with moving-average early stopping ─────────────────────────
@@ -980,6 +1102,9 @@ def fit(
             "max_steps": max_steps, "val_every": val_every, "n_rounds": n_rounds,
             "seed": seed, "teacher_cache_key": cache_key,
             "teacher_cache_precision": precision,
+            # Only on several GPUs, so a single-GPU run's results.json is as it always was.
+            **({"world_size": n_ranks, "global_batch": global_batch,
+                "timing": timing_setup} if several else {}),
             "provenance": provenance(config={
                 "w_bits": list(w_bits),
                 "a_bits": list(a_bits),
@@ -995,7 +1120,8 @@ def fit(
                 # Only when not the default, so earlier runs keep their config hash.
                 **({} if bn == "frozen" else {"bn": bn}),
                 **({} if w_clip == "minmax" else {"w_clip": w_clip}),
-                **({} if checkpoint == "best" else {"checkpoint": checkpoint})},
+                **({} if checkpoint == "best" else {"checkpoint": checkpoint}),
+                **({"world_size": n_ranks} if several else {})},
                 seeds={"rsqr_split": seed, "torch": seed,
                        "bit_width_draw": "unseeded (Python random, by design)"})}
     observer_curve = []
@@ -1006,11 +1132,15 @@ def fit(
     # A baseline the curve otherwise lacks, and a plumbing check: the student is an exact
     # copy of the teacher, so val_fp_cos_centred must read 1.0 here. Record-only — kept out
     # of the early-stopping window.
+    t_mark = time.perf_counter()
     val0 = _validate_epoch(student, val_loader, configs, teacher_cache, device, use_amp,
                            observers, exempt=exempt, exempt_bits=exempt_bits,
                            w_policy=w_clip)
+    t_val = time.perf_counter() - t_mark
     fid0 = _fp_fidelity(student, val_loader, teacher_cache, device, use_amp)
-    loss_curve.append({"epoch": 0, "train_loss": None, "val_loss": val0, **fid0})
+    loss_curve.append({"epoch": 0, "train_loss": None, "val_loss": val0, **fid0,
+                       **({"timing": {"val_s": round(t_val, 1), "fp_fidelity_s": round(
+                           time.perf_counter() - t_mark - t_val, 1)}} if several else {})})
     if obs_seed is not None:
         observer_curve.append({"epoch": 0, **obs_seed})
     unit = "round" if step_mode else "epoch"
@@ -1043,15 +1173,23 @@ def fit(
     for epoch in range(1, n_rounds + 1):
         if step_mode:
             n_steps = min(val_every, max_steps - steps_done)
-            take = order.take(n_steps * accum_steps * batch_size)
+            # Several GPUs: the global order (the same on every rank), cut into batches of
+            # global_batch, this rank's slice of each.
+            take = order.take(n_steps * accum_steps * global_batch)
+            if several:
+                take = _rank_slice(take, global_batch, batch_size)
             round_loader = DataLoader(
                 _Aligned(dataset, subset_idx, [train_pos[i] for i in take]),
                 batch_size=batch_size, shuffle=False, collate_fn=collate, **loader_kw)
+            t_mark, step_times = time.perf_counter(), []
             train_loss = _train_steps(student, round_loader, n_steps, optimizer, scheduler,
                                       sampler, teacher_cache, device, use_amp, observers,
                                       exempt=exempt, exempt_bits=exempt_bits,
                                       accum_steps=accum_steps, on_step=on_step,
-                                      w_policy=w_clip)
+                                      w_policy=w_clip, timing=step_times)
+            t_train = time.perf_counter() - t_mark
+            if several:
+                train_loss = _dist.mean_scalar(train_loss)
             steps_done += n_steps
         else:
             train_loss = _train_epoch(student, train_loader, optimizer, sampler,
@@ -1059,10 +1197,12 @@ def fit(
                                       exempt=exempt, exempt_bits=exempt_bits,
                                       accum_steps=accum_steps, on_step=on_step,
                                       w_policy=w_clip)
+        t_mark = time.perf_counter()
         val_loss = _validate_epoch(student, val_loader, configs,
                                    teacher_cache, device, use_amp, observers,
                                    exempt=exempt, exempt_bits=exempt_bits,
                                    w_policy=w_clip)
+        t_val = time.perf_counter() - t_mark
         if not step_mode:
             scheduler.step()
         snap = _observer_summary(observers)
@@ -1085,11 +1225,24 @@ def fit(
         elif window_full and checkpoint == "best":
             no_improve += 1
 
+        t_mark = time.perf_counter()
         fid = _fp_fidelity(student, val_loader, teacher_cache, device, use_amp)
+        t_fid = time.perf_counter() - t_mark
+        if several:
+            # The exact state (every byte of every weight and buffer, every range) once per
+            # round, on top of the per-step checksums.
+            _dist.check_identical(_dist.full_digest(student, observers),
+                                  f"the full state at the end of round {epoch}")
         loss_curve.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss,
                            **fid, **({"step": steps_done, "passes": order.passes,
                                       "lr": optimizer.param_groups[0]["lr"]}
-                                     if step_mode else {})})
+                                     if step_mode else {}),
+                           **({"timing": {"train_s": round(t_train, 1),
+                                          "val_s": round(t_val, 1),
+                                          "fp_fidelity_s": round(t_fid, 1),
+                                          "step_s": [round(a, 3) for a, _ in step_times],
+                                          "data_wait_s": [round(b, 3) for _, b in step_times]}}
+                              if several else {})})
 
         # ── divergence guards ────────────────────────────────────────────────
         # The cosine loss is scale-invariant, so it cannot see a student whose activations

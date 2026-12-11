@@ -14,6 +14,8 @@ import re
 import torch.nn as nn
 import torch.nn.functional as F
 
+from . import dist as _dist
+
 
 class Cell:
     """The (w, a) of the quantized pass running now; None outside one (FP passes)."""
@@ -69,6 +71,12 @@ class PrivateBN(nn.Module):
         if tuple(c) not in self.cells:
             raise RuntimeError(f"[private_bn] no private BN statistics for cell {c}")
         mean, var = self.stats(c)
+        if self.training and _dist.enabled():
+            # Several GPUs computing one batch (METHOD §3): the batch's statistics are those
+            # of the whole batch across the ranks, and the cell's running statistics get
+            # one update per step, as with the whole batch on one GPU.
+            return _dist.sync_batch_norm(x, self.weight, self.bias, mean, var, self.eps,
+                                         self.momentum)
         return F.batch_norm(x, mean, var, self.weight, self.bias, self.training,
                             self.momentum, self.eps)
 

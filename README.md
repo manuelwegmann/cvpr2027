@@ -1,4 +1,4 @@
-# RSQR: Random Sampling Quantization Robustness
+# RSQR: Random Sampling Quantization Robustness (name is work in progress)
 
 RSQR fine-tunes a copy of a trained network so that its features hold up when the network
 is quantized to low bit widths. At every training step it draws a random weight and
@@ -279,6 +279,7 @@ docstrings describe the options.
 | `rsqr/` | The package: `fit` (training), `private_bn`, `deploy` (`quantized`, `load_student`), `ptq` (fake quantization, calibration, observers, coverage guard). |
 | `rsqr_eval/` | Evaluation harness for our experiments: CT data layer, splits, feature extraction, linear probes, descriptive analysis (`marginals`, `subspace`, `spectrum`, `decomp`). |
 | `addons/privbn_lowbit/` | Our experiments: Merlin and Pillar-0 students against the published backbones, every run listed in its README. |
+| `addons/privbn_cifar/` | The Merlin main setup on ImageNet ResNet-18 / CIFAR-10: teacher, no-update mirror and private-BN student. |
 | `addons/backbone_compare/` | Released CT encoders at full precision and under post-training quantization; model builders used by `privbn_lowbit`. |
 | `scripts/` | `setup_env.sh` (pinned environment), `gpu_smoke.py` (quantizer checks on a GPU). |
 | `tests/` | CPU tests of `rsqr` and `rsqr_eval`. |
@@ -298,6 +299,8 @@ Tests (CPU):
 ```bash
 .venv/bin/python -m pytest tests/ -q -p no:cacheprovider
 (cd addons/privbn_lowbit && PYTHONPATH=.:../backbone_compare:../backbone_compare/.pylib:../.. \
+  ../../.venv/bin/python -m pytest -q -p no:cacheprovider)
+(cd addons/privbn_cifar && PYTHONPATH=.:../privbn_lowbit:../.. \
   ../../.venv/bin/python -m pytest -q -p no:cacheprovider)
 ```
 

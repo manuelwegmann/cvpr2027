@@ -44,6 +44,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from . import dist as _dist
+
 # Layer types whose weights and input activations are quantized. LayerNorm stays in full
 # precision. Attention is NOT left in FP: `quantized_forward` also patches
 # F.scaled_dot_product_attention, quantizing q/k/v and the post-softmax probabilities on the
@@ -559,6 +561,11 @@ class EMAPercentileObserver:
 
     def observe(self, x: torch.Tensor) -> None:
         x = x.detach().flatten()
+        if _dist.enabled():
+            # Several GPUs computing one batch (METHOD §3): the same element subsample of
+            # the whole batch that one process takes below, gathered from every rank, so
+            # every rank computes the same percentile and the same EMA.
+            x = _dist.stride_subsample(x, _QUANTILE_CAP)
         if x.numel() == 0:
             return
         if x.numel() > _QUANTILE_CAP:
@@ -896,6 +903,19 @@ def _guarded(modules: Sequence[nn.Module]):
             m.forward = orig
 
 
+def layer_spec(name: str, base_spec: QuantSpec, exempt: Sequence[str] = (),
+               exempt_bits: int = 8) -> QuantSpec:
+    """The spec layer `name` runs at inside `quantized_forward`. Layers matching `exempt`
+    are held at >= exempt_bits regardless of the grid cell; this never raises precision
+    beyond what the cell asks for, and never quantizes an FP side."""
+    if any(fnmatch(name, pat) for pat in exempt):
+        return replace(
+            base_spec,
+            w_bits=None if base_spec.w_bits is None else max(base_spec.w_bits, exempt_bits),
+            a_bits=None if base_spec.a_bits is None else max(base_spec.a_bits, exempt_bits))
+    return base_spec
+
+
 @contextmanager
 def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                       calibration: Optional[Calibration] = None,
@@ -933,16 +953,7 @@ def quantized_forward(modules: Sequence[nn.Module], base_spec: QuantSpec,
                 continue
             orig = layer.forward
 
-            # Layers held at >= exempt_bits regardless of the grid cell. Never raises
-            # precision beyond what the cell asks for, and never quantizes an FP side.
-            spec = base_spec
-            if any(fnmatch(name, pat) for pat in exempt):
-                spec = replace(
-                    base_spec,
-                    w_bits=None if base_spec.w_bits is None
-                    else max(base_spec.w_bits, exempt_bits),
-                    a_bits=None if base_spec.a_bits is None
-                    else max(base_spec.a_bits, exempt_bits))
+            spec = layer_spec(name, base_spec, exempt, exempt_bits)
 
             lo = hi = None
             if spec.a_bits is not None:

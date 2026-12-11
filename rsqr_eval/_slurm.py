@@ -68,7 +68,7 @@ PROFILES: Dict[str, Dict[str, Optional[str]]] = {
         "partition": "", "account": "",          # not used on Hendrix
     },
     # Gefion (sinfo / sacctmgr / scontrol, 2026-11-10): one partition `defq`, 191 DGX nodes
-    # of 8 x H100 80 GB HBM3 (gres nvidia_h100_80gb_hbm3), 216 usable CPUs and ~2 TB RAM
+    # of 8 x H100 80 GB HBM3 (gres nvidia_h100_80gb_hbm3), 208 usable CPUs (224, 8 cores reserved: CPUEfctv) and ~2 TB RAM
     # each, no wall-time limit. Every card is the same type, so both GPU kinds are one gres
     # and nothing is excluded. Account iu_0122 may hold at most 8 GPUs on 1 node at a time.
     "gefion": {

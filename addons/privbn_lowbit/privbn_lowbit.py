@@ -1,28 +1,30 @@
 """Published backbone against an RSQR student with private BatchNorm, down to W2A4.
-Backbones: Merlin (private BN, one set of running statistics per bit-width cell) and Pillar-0
-(its BatchNorms stay frozen at the published statistics).
+Backbones: Merlin and Pillar-0, both with private BN (one set of running statistics per
+bit-width cell). Pillar-0 trains on the 8 GPUs of one node (torchrun), one scan per GPU, as one
+batch of 8 (METHOD §3, "Several GPUs").
 
 Models, with identical calibration and probing:
     teacher   the backbone as released.
     student   a copy fine-tuned with rsqr.fit over the bit-width grid (--setup main: w 2-8 x
               a 4-8, 35 cells, 1 pass; --setup main3: the same for 3 passes; --setup a2:
               w 2-8 x a 2-8, 49 cells, 3 passes, four more evaluation cells; --setup
-              a2_1pass: a2 for 1 pass). Merlin: each of its 155 BatchNorms holds one set of running
-              statistics per cell. Pillar-0: its 8 BatchNorms (all in the stem) stay at the
-              published statistics.
+              a2_1pass: a2 for 1 pass; --setup low_1pass: w 2-4 x a 2-4, 9 cells, 1 pass,
+              evaluated at fp and five low cells). Each BatchNorm holds one set of running statistics
+              per cell: Merlin's 155, Pillar-0's 8 (all in the stem).
 
 Training variants (each in its own --out; the result is evaluated as that --out's student):
     train --train-cell W A       every step at one cell instead of sampling the grid.
     train --no-weight-updates    the student's training run with the optimizer's step
                                  removed (no_weight_updates): private statistics and
                                  activation ranges form as in training, the weights stay the
-                                 teacher's (checked bitwise). Merlin only.
+                                 teacher's (checked bitwise).
 
 Steps, run from addons/privbn_lowbit with the PYTHONPATH of submit.sh. --backbone (default
 merlin) and --setup (default main) must be the same on every step of a run:
 
     python -m privbn_lowbit scans   --out <out>                    # CPU, once
-    python -m privbn_lowbit train   --out <out>                    # 1 GPU
+    python -m privbn_lowbit train   --out <out>                    # 1 GPU (Merlin)
+    torchrun --standalone --nproc-per-node=8 -m privbn_lowbit train --backbone pillar0 ...
     python -m privbn_lowbit select  --out <out> --model teacher    # 1 GPU: calibration, clip
     python -m privbn_lowbit extract --out <out> --model teacher    # 1 GPU (beside training)
     python -m privbn_lowbit select  --out <out> --model student    # after train
@@ -53,11 +55,13 @@ Add-on patches, in this module's processes only:
       else about it (activation observers, exemptions) is rsqr.fit's.
     - Merlin's in-block gradient checkpointing is off (private_bn.no_block_checkpoint): its
       recompute runs outside the quantized context, giving full-precision gradients.
-    - Pillar-0 only (ACCUM > 1): batch 1 with 8 micro-batches accumulated per optimizer
-      step. rsqr.fit.BitWidthSampler holds one cell for all micro-batches of a step (as one
-      batch of 8 has one cell); the observers are seeded on 256 scans (Merlin's 32 x 8);
-      the MSE weight range is cached while a layer's weight tensor is unchanged, so it is
-      searched once per optimizer step instead of once per micro-batch (same numbers).
+    - Pillar-0 (WORLD = 8 GPUs, one scan each): rsqr.fit runs its several-GPU mode (METHOD
+      §3). The MSE weight range is cached while a layer's weight tensor is unchanged
+      (WCACHE), and each new range is searched once, on one GPU (layers split over the
+      GPUs), and shared (`prefill_shared`); same numbers as every GPU searching it.
+    - ACCUM > 1 (no backbone uses it now): batch BATCH with ACCUM micro-batches accumulated
+      per optimizer step; rsqr.fit.BitWidthSampler holds one cell for all micro-batches of a
+      step (StepSampler).
 """
 import argparse
 import importlib
@@ -103,6 +107,13 @@ SETUPS = {
     # 'a2_1pass': a2 for one pass (1,896 steps), the budget of main, so a2_1pass and main
     # differ in the activation grid only. Lists as a2's.
     "a2_1pass": dict(A_GRID=(2, 8), EXTRA_EVAL=((8, 2), (4, 2), (2, 2), (3, 3)), PASSES=1),
+    # 'low_1pass' (agreed 2026-12-08): weights AND activations sampled from 2-4 bits only
+    # (9 cells, one private BN set each), one pass (1,896 steps, main's budget). Evaluated
+    # at fp and the a2 setups' cells inside this grid (EVAL replaces main's four: W8A8 and
+    # W2A8 lie outside it and would keep published BN). es = 9 x 8 = 72, the first 72 of
+    # main's draw; select and calib as main's. All else as main.
+    "low_1pass": dict(W_GRID=(2, 4), A_GRID=(2, 4),
+                      EVAL=((4, 4), (2, 4), (4, 2), (2, 2), (3, 3)), PASSES=1),
 }
 SETUP = "main"
 OBS_SEED_SCANS = 32 * EFFECTIVE_BATCH     # observers seeded on 256 FP scans (fit: 32 batches)
@@ -129,22 +140,27 @@ def _pillar0_exempt():
 # the names at call time. Merlin's values are the module defaults.
 BACKBONES = {
     "merlin": dict(
-        BACKBONE="merlin", BATCH=8, ACCUM=1, PRIVATE_BN=True, N_BN=155, WCACHE=False,
+        BACKBONE="merlin", BATCH=8, ACCUM=1, WORLD=1, PRIVATE_BN=True, N_BN=155, WCACHE=False,
+        SMOKE_VAL_EVERY=SMOKE_VAL_EVERY,
         EXEMPT=("i3.conv1",), EXEMPT_BITS=8, EVAL_BATCH=4,
         TITLE="Published Merlin vs RSQR student with private BN",
         HIST_PASS=("the cell's weights quantized (symmetric per channel, MSE clip; stem at "
                    "8 bit), activations FP, the cell's BN statistics"),
         BN_EVAL={"teacher": "published running statistics",
                  "student": "fp: published statistics; cell: that cell's private statistics"}),
+    # Pillar-0 (agreed 2026-12-07): private BN as Merlin; batch 8 formed by 8 GPUs of one
+    # node, one scan each (a batch-1 step alone peaks at 40 GiB). The smoke trains 40 steps
+    # in one round, so the steady-state step time is measured over one long stretch.
     "pillar0": dict(
-        BACKBONE="pillar0", BATCH=1, ACCUM=8, PRIVATE_BN=False, N_BN=8, WCACHE=True,
+        BACKBONE="pillar0", BATCH=1, ACCUM=1, WORLD=8, PRIVATE_BN=True, N_BN=8, WCACHE=True,
+        SMOKE_VAL_EVERY=40,
         EXEMPT=_pillar0_exempt, EXEMPT_BITS=8, EVAL_BATCH=1,
-        TITLE="Published Pillar-0 vs RSQR student (BN frozen)",
+        TITLE="Published Pillar-0 vs RSQR student with private BN",
         HIST_PASS=("the cell's weights quantized (symmetric per channel, MSE clip; stem conv "
-                   "and positional-embedding MLPs at 8 bit), activations FP, the published "
-                   "BN statistics"),
+                   "and positional-embedding MLPs at 8 bit), activations FP, the cell's BN "
+                   "statistics"),
         BN_EVAL={"teacher": "published running statistics",
-                 "student": "published running statistics, frozen in training"}),
+                 "student": "fp: published statistics; cell: that cell's private statistics"}),
 }
 
 
@@ -158,17 +174,21 @@ def configure(backbone="merlin"):
 configure("merlin")
 
 BASE_EVAL_CELLS = tuple(EVAL_CELLS)
+BASE_W_GRID = tuple(W_GRID)
 
 
 def configure_setup(setup="main"):
-    """Bind the names of `setup` (SETUPS): the activation grid and so GRID_CELLS and N_ES,
-    the evaluation cells (main's four, then the setup's extra ones) and PASSES."""
+    """Bind the names of `setup` (SETUPS): the weight (default 2-8) and activation grids
+    and so GRID_CELLS and N_ES, the evaluation cells (the setup's EVAL, else main's four
+    then the setup's extra ones) and PASSES."""
     s = SETUPS[setup]
     g = globals()
     g["SETUP"], g["A_GRID"], g["PASSES"] = setup, tuple(s["A_GRID"]), s["PASSES"]
+    g["W_GRID"] = tuple(s.get("W_GRID", BASE_W_GRID))
     g["GRID_CELLS"] = [(w, a) for w in range(W_GRID[0], W_GRID[1] + 1)
                        for a in range(A_GRID[0], A_GRID[1] + 1)]
-    g["EVAL_CELLS"] = [*BASE_EVAL_CELLS, *s["EXTRA_EVAL"]]
+    g["EVAL_CELLS"] = (list(s["EVAL"]) if "EVAL" in s
+                       else [*BASE_EVAL_CELLS, *s.get("EXTRA_EVAL", ())])
     g["N_ES"] = len(GRID_CELLS) * EFFECTIVE_BATCH
     assert set(EVAL_CELLS) <= set(GRID_CELLS), (EVAL_CELLS, GRID_CELLS)
 
@@ -264,8 +284,101 @@ class VersionedRanges(dict):
         w = self._w[k[0]]
         dict.__setitem__(self, k, (w, w()._version, v))
 
+    def fresh(self, k):
+        """Like `k in self`, without counting a hit or a miss."""
+        e = dict.get(self, k)
+        return e is not None and e[0]() is not None and e[1] == e[0]()._version
+
 
 WRANGE = VersionedRanges()
+
+
+def _dist():
+    return importlib.import_module("rsqr.dist")
+
+
+def prefill_shared(student, base_spec, exempt, exempt_bits):
+    """Several GPUs: before a quantized forward, every layer whose MSE weight range is not
+    in WRANGE for its current weights (after an optimizer step: all of them) gets it searched
+    once, on one rank (layers dealt round-robin in module order), and the result copied to
+    every rank (rsqr.dist.share: exact). The forward then finds every range in the cache.
+    The values are those every rank would compute itself (same function, same weights,
+    which the per-step guard checks are the same on every rank); only the repeats are
+    saved. Every rank must call this at the same point (it is a collective)."""
+    from rsqr.ptq import QUANTIZABLE, layer_spec, weight_absmax
+    d = _dist()
+    if base_spec.w_bits is None:
+        return
+    todo = []
+    for name, layer in student.named_modules():
+        if not isinstance(layer, QUANTIZABLE):
+            continue
+        sp = layer_spec(name, base_spec, exempt, exempt_bits)
+        if sp.w_bits is not None and not WRANGE.fresh((id(layer), sp)):
+            todo.append((layer, sp))
+    d._check_equal_sizes(len(todo), "layers whose weight range is due")
+    if not todo:
+        return
+
+    def search(layer, sp):
+        def fn():
+            with torch.no_grad():
+                return weight_absmax(layer.weight, sp)
+        return fn
+    vals = d.share([search(l, sp) for l, sp in todo],
+                   [torch.Size((l.weight.shape[0], 1)) for l, _ in todo],
+                   torch.float32, todo[0][0].weight.device)
+    for (layer, sp), v in zip(todo, vals):
+        WRANGE[(id(layer), sp)] = v.to(layer.weight.dtype)
+
+
+def _init_several():
+    """Pillar-0 (WORLD > 1): join the torchrun process group (NCCL, one GPU per process).
+    Only rank 0 prints and writes; the others' stdout and progress bars are silenced.
+    Returns whether this run is a several-GPU run."""
+    ws = int(os.environ.get("WORLD_SIZE", "1"))
+    if WORLD == 1:
+        if ws > 1:
+            raise SystemExit(f"[privbn_lowbit] {BACKBONE} trains on one GPU; launched with "
+                             f"WORLD_SIZE={ws}")
+        return False
+    if ws != WORLD:
+        raise SystemExit(f"[privbn_lowbit] {BACKBONE} trains on {WORLD} GPUs as one batch: "
+                         f"launch with torchrun --standalone --nproc-per-node={WORLD} "
+                         f"(WORLD_SIZE={ws})")
+    import datetime
+    import torch.distributed as tdist
+    local = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local)
+    tdist.init_process_group("nccl", timeout=datetime.timedelta(minutes=30),
+                             device_id=torch.device("cuda", local))
+    if tdist.get_rank() != 0:
+        sys.stdout = open(os.devnull, "w")
+        os.environ["RSQR_PROGRESS_INTERVAL"] = "0"
+    return True
+
+
+def node_memory_peak_gib():
+    """Peak memory of this job's cgroup (all processes of the job: every rank and every
+    loader worker), from cgroup v2's memory.peak, in GiB; None where it cannot be read."""
+    try:
+        rel = open("/proc/self/cgroup").read().strip().split("::", 1)[1]
+    except (OSError, IndexError):
+        return None
+    p = Path("/sys/fs/cgroup") / rel.lstrip("/")
+    best = None
+    while p != Path("/sys/fs/cgroup") and p != p.parent:
+        f = p / "memory.peak"
+        if f.exists():
+            try:
+                v = int(f.read_text().split()[0]) / 2**30
+                best = v if best is None else max(best, v)
+            except (OSError, ValueError):
+                pass
+            if p.name.startswith("job_"):
+                break
+        p = p.parent
+    return best
 
 
 def _track(student):
@@ -327,7 +440,8 @@ def patch_fit():
             return StepSampler(base_cls(w_bits, a_bits), ACCUM)
         sampler._privbn_lowbit = True
         rf.BitWidthSampler = sampler
-    rf._OBS_INIT_BATCHES = OBS_SEED_SCANS // BATCH
+    # Batches of the whole batch (BATCH x WORLD scans): Merlin 32 x 8, Pillar-0 32 x (8 x 1).
+    rf._OBS_INIT_BATCHES = OBS_SEED_SCANS // (BATCH * WORLD)
     if getattr(rf._quant_ctx, "_privbn_lowbit", False):
         return
     from rsqr.ptq import QuantSpec
@@ -339,6 +453,8 @@ def patch_fit():
                          a_policy="percentile")
         if WCACHE or ACCUM > 1:
             _track(student)
+        if WCACHE and _dist().enabled():
+            prefill_shared(student, spec, exempt, exempt_bits)
         cache = ({"freeze_weights": True, "weight_range_cache": WRANGE} if WCACHE else {})
         return _in_cell((w_bits, a_bits), rf._static_quantized_forward(
             [student], spec, calibration=None, observers=observers,
@@ -351,9 +467,10 @@ def patch_fit():
 
 # ── models ─────────────────────────────────────────────────────────────────
 
-def build(model: str):
+def build(model: str, cells=None):
     """'teacher': the backbone as released. 'student' (untrained): the same, with private
-    BN for Merlin; for Pillar-0 the same network (its BNs are frozen by rsqr.fit)."""
+    BN for Merlin over `cells` (default GRID_CELLS); for Pillar-0 the same network (its BNs
+    are frozen by rsqr.fit)."""
     from bbc import models
     if model not in MODELS:
         raise SystemExit(f"[privbn_lowbit] unknown model {model!r}")
@@ -364,15 +481,23 @@ def build(model: str):
     if n_bn != N_BN:
         raise RuntimeError(f"[privbn_lowbit] {BACKBONE} has {n_bn} BatchNorms, expected {N_BN}")
     if model == "student" and PRIVATE_BN:
-        n = pbn.add_private_bn(net, GRID_CELLS)
+        n = pbn.add_private_bn(net, GRID_CELLS if cells is None else cells)
         if n != N_BN:
             raise RuntimeError(f"[privbn_lowbit] replaced {n} BatchNorms, expected {N_BN}")
     return net
 
 
 def load(model: str, root: Path, dev):
-    """The model as evaluated: the teacher, or the final student of `train`. fp32, eval."""
+    """The model as evaluated: the teacher, or the final student of `train`. fp32, eval.
+
+    A student trained under another setup (e.g. the main-grid fixed-W2A4 student evaluated
+    at low_1pass's cells) holds private statistics for other cells than GRID_CELLS. It is
+    built over GRID_CELLS plus its own cells; grid cells it does not hold start at the
+    published statistics, as an untrained cell's do, and are listed in `net.absent_cells`
+    (select/extract refuse to evaluate them unless --bn-from gives them statistics)."""
+    from rsqr.private_bn import cells_in
     net = build(model)
+    absent = []
     if model == "student":
         path = root / "train" / "checkpoint_best.pt"
         if not path.exists():
@@ -381,7 +506,22 @@ def load(model: str, root: Path, dev):
         if ck["epoch"] != -1:
             raise SystemExit(f"[privbn_lowbit] {path} is round {ck['epoch']}, not the final "
                              f"student")
-        net.load_state_dict(ck["student"], strict=True)
+        have = cells_in(ck["student"]) if PRIVATE_BN else []
+        if not have or set(have) == set(GRID_CELLS):
+            net.load_state_dict(ck["student"], strict=True)
+        else:
+            absent = [c for c in GRID_CELLS if c not in have]
+            net = build(model, [*GRID_CELLS, *(c for c in have if c not in GRID_CELLS)])
+            miss, unexp = net.load_state_dict(ck["student"], strict=False)
+            want = {f"{n}.{s}_{key(c)}" for n, _ in _private_bns(net) for c in absent
+                    for s in ("mean", "var")}
+            if unexp or set(miss) != want:
+                raise RuntimeError(f"[privbn_lowbit] {path}: unexpected keys {list(unexp)[:3]}, "
+                                   f"missing {sorted(set(miss) ^ want)[:3]}")
+            print(f"[privbn_lowbit] {path} holds no private statistics for "
+                  f"{[key(c) for c in absent]} (trained under another setup): published "
+                  f"statistics there until --bn-from replaces them", flush=True)
+    net.absent_cells = absent
     net.to(dev).eval()
     for p in net.parameters():
         p.requires_grad_(False)
@@ -474,9 +614,10 @@ def make_scans(out, quant_scans=QUANT_SCANS, labels_csv=None, same_as=None):
     rest = sorted(set(val) - set(calib))
     perm = np.random.default_rng(SEED).permutation(rest).tolist()
     # es: the first N_ES_BASE of the draw, then (setup a2) the ones after select, so that
-    # select is the same 256 scans in every setup. Main: es = perm[:280], as always.
+    # select is the same 256 scans in every setup. Main: es = perm[:280], as always. A
+    # smaller grid (low_1pass, 72) takes the first N_ES of main's es.
     after = N_ES_BASE + N_SELECT
-    es = sorted(perm[:N_ES_BASE] + perm[after:after + N_ES - N_ES_BASE])
+    es = sorted(perm[:min(N_ES, N_ES_BASE)] + perm[after:after + max(0, N_ES - N_ES_BASE)])
     sel = sorted(perm[N_ES_BASE:after])
     if len(es) != N_ES:
         raise SystemExit(f"[privbn_lowbit] {len(es)} es scans, need {N_ES}")
@@ -488,16 +629,21 @@ def make_scans(out, quant_scans=QUANT_SCANS, labels_csv=None, same_as=None):
         ref = json.load(open(same_as))
         mine = {"train": train, "val": val, "test": test, "calib": calib, "es": es,
                 "select": sel}
-        # A run of another setup: its es may be a subset of this one's (main's 280 in a2's
-        # 392); every other list must be equal.
+        # A run of another setup: main's 280 es may lie inside this one's (a2's 392), or
+        # this one's inside them (low_1pass's 72); every other list must be equal.
         sub_es = (ref.get("setup", "main") != SETUP and isinstance(ref.get("es"), list) and
-                  set(ref["es"]) <= set(es) and len(ref["es"]) == N_ES_BASE)
+                  len(ref["es"]) == N_ES_BASE and
+                  (set(ref["es"]) <= set(es) or set(es) <= set(ref["es"])))
         bad = [k for k in mine if ref.get(k) != mine[k] and not (k == "es" and sub_es)]
         if bad:
             raise SystemExit(f"[privbn_lowbit] {same_as}: lists differ ({bad})")
     es_rule = (f"es ({N_ES}) and select ({N_SELECT}) = the first and next of "
                f"numpy default_rng({SEED}).permutation(sorted(val - calib))"
                if N_ES == N_ES_BASE else
+               f"select ({N_SELECT}) = positions {N_ES_BASE}-{after - 1} and es ({N_ES}) = "
+               f"positions 0-{N_ES - 1} of numpy default_rng({SEED}).permutation(sorted(val "
+               f"- calib)) (setup {SETUP}: main's select, the first {N_ES} of main's es)"
+               if N_ES < N_ES_BASE else
                f"select ({N_SELECT}) = positions {N_ES_BASE}-{after - 1} and es ({N_ES}) = "
                f"positions 0-{N_ES_BASE - 1} and {after}-{after + N_ES - N_ES_BASE - 1} of "
                f"numpy default_rng({SEED}).permutation(sorted(val - calib)) (setup {SETUP}: "
@@ -631,11 +777,25 @@ def _bn_from_args(args, m):
     return mp, {key(d): _src_key(s) for d, s in mp.items()}, est, info
 
 
+def _require_stats(net, mapping):
+    """Refuse to evaluate a cell the loaded student holds no private statistics for
+    (`net.absent_cells`, see `load`), or to copy one, unless --bn-from gives it estimated
+    statistics: without them it would run with the published ones, silently."""
+    absent = set(getattr(net, "absent_cells", ()))
+    bad = sorted(key(c) for c in EVAL_CELLS if c in absent and mapping.get(c) != ESTIMATED)
+    bad += sorted(f"{key(d)}={key(s)}" for d, s in mapping.items()
+                  if isinstance(s, tuple) and s in absent)
+    if bad:
+        raise SystemExit(f"[privbn_lowbit] the student's checkpoint holds no private "
+                         f"statistics for {bad}: pass --bn-from <cell>={ESTIMATED} (after "
+                         f"bnstats)")
+
+
 def _lists(args):
     lists = json.load(open(Path(args.out) / "scans.json"))
     _check_setup(lists, Path(args.out) / "scans.json")
     if args.smoke:
-        lists = {**lists, "train": lists["train"][:SMOKE_STEPS * BATCH * ACCUM],
+        lists = {**lists, "train": lists["train"][:SMOKE_STEPS * EFFECTIVE_BATCH],
                  "calib": lists["calib"][:SMOKE_CALIB],
                  "select": lists["select"][:SMOKE_SELECT],
                  "val": lists["val"][:SMOKE_EVAL], "test": lists["test"][:SMOKE_EVAL]}
@@ -743,25 +903,37 @@ def _weights_unchanged(net, ref, ck_path):
 
 
 def train(args):
-    from bbc import models
-    from bbc.extract import _Scans
     no_upd = bool(getattr(args, "no_weight_updates", False))
     if no_upd and not PRIVATE_BN:
         raise SystemExit(f"[privbn_lowbit] --no-weight-updates needs private BN ({BACKBONE} "
                          f"has none, so only the observers would move)")
+    several = _init_several()
+    try:
+        _train(args, no_upd, several)
+    finally:
+        if several:
+            import torch.distributed as tdist
+            tdist.destroy_process_group()
+
+
+def _train(args, no_upd, several):
+    from bbc import models
+    from bbc.extract import _Scans
+    d = _dist()
+    main_rank = d.is_main()
     spec = models.get(BACKBONE)
     lists = _lists(args)
     paths = _paths()
     odir = _root(args) / "train"
     odir.mkdir(parents=True, exist_ok=True)
-    per_step = BATCH * ACCUM                            # = EFFECTIVE_BATCH
-    assert per_step == EFFECTIVE_BATCH, (BATCH, ACCUM)
+    per_step = BATCH * ACCUM * WORLD                    # = EFFECTIVE_BATCH
+    assert per_step == EFFECTIVE_BATCH, (BATCH, ACCUM, WORLD)
     # A pass is every train scan once (smoke: SMOKE_STEPS steps' worth); PASSES of them,
     # each a fresh seeded shuffle of the same n_train scans (rsqr.fit's _PassOrder). n_train
     # divides by the step, so no step straddles two passes.
     steps_per_pass = len(lists["train"]) // per_step
     steps = PASSES * steps_per_pass
-    val_every = SMOKE_VAL_EVERY * PASSES if args.smoke else -(-steps // ROUNDS)
+    val_every = min(SMOKE_VAL_EVERY * PASSES, steps) if args.smoke else -(-steps // ROUNDS)
     n_train = steps_per_pass * per_step
     w_rng, a_rng = train_ranges(getattr(args, "train_cell", None))
     n_cells = (w_rng[1] - w_rng[0] + 1) * (a_rng[1] - a_rng[0] + 1)
@@ -774,13 +946,16 @@ def train(args):
     t0, status = time.time(), "completed"
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
-    print(f"[privbn_lowbit] {BACKBONE} student: batch {BATCH} x {ACCUM} accumulated, "
+    print(f"[privbn_lowbit] {BACKBONE} student: " +
+          (f"batch {per_step} on {WORLD} GPUs ({BATCH} scan{'s' if BATCH > 1 else ''} each), "
+           if WORLD > 1 else f"batch {BATCH} x {ACCUM} accumulated, ") +
           f"{steps} optimizer steps ({n_train} of {len(lists['train'])} train scans, each "
           f"{'once' if PASSES == 1 else f'{PASSES} times'}), lr {LR:g}, grid w {w_rng} x a "
           f"{a_rng} ({n_cells} cell"
           f"{'s, one per step' if n_cells > 1 else ', every step'}), weight clip {W_POLICY}{' (cached per weight version)' if WCACHE else ''}, "
           f"observers seeded on {OBS_SEED_SCANS} scans, validate every {val_every} on "
-          f"{len(lists['es'])} scans, {args.workers} loader workers, prefetch "
+          f"{len(lists['es'])} scans, {args.workers} loader workers"
+          f"{' per GPU' if WORLD > 1 else ''}, prefetch "
           f"{args.prefetch}" + ("; NO WEIGHT UPDATES (the optimizer's step is removed; "
                                 "everything else as training)" if no_upd else ""), flush=True)
     rec, unchanged, draws = {}, None, {}
@@ -797,29 +972,40 @@ def train(args):
                 val_window=-(-steps // val_every) + 1,
                 teacher_cache_path=str(odir / "teacher_cache.pt"),
                 output_dir=str(odir), seed=SEED, exempt=EXEMPT, exempt_bits=EXEMPT_BITS,
-                # The student already holds its private BNs (build), so fit adds none;
-                # bn="frozen" keeps Pillar-0's torch BNs frozen.
+                # The student already holds its private BNs (build), so fit adds none.
                 bn="private" if PRIVATE_BN else "frozen", w_clip=W_POLICY,
                 num_workers=args.workers, prefetch_factor=args.prefetch, pin_memory=False)
-        if no_upd:
+        # Rank 0 checks and writes for the whole batch (every rank holds the same student).
+        if no_upd and main_rank:
             unchanged = _weights_unchanged(student, ref, odir / "checkpoint_best.pt")
             print(f"[privbn_lowbit] no weight updates: {rec['optimizer_steps']} optimizer "
                   f"steps skipped; weights bitwise the teacher's (returned / saved): "
                   f"{unchanged['returned']} / {unchanged['saved']}", flush=True)
-        if draws:
+        if draws and main_rank:
             print(f"[privbn_lowbit] draws per evaluation cell: " +
                   ", ".join(f"{key(c)} {draws.get(key(c), 0)}" for c in EVAL_CELLS) +
                   f"; over all {len(draws)} cells {min(draws.values())} to "
                   f"{max(draws.values())}, total {sum(draws.values())} of {steps} steps",
                   flush=True)
-        if PRIVATE_BN:
+        if PRIVATE_BN and main_rank:
             json.dump(drift(student.cpu()), open(odir / "private_drift.json", "w"), indent=1)
     except RuntimeError as e:     # fit's divergence guards: an outcome, not a crash
-        if "out of memory" in str(e).lower():
+        # Out of memory, and ranks that no longer hold the same state, are crashes: the job
+        # fails and nothing downstream runs.
+        if "out of memory" in str(e).lower() or "[rsqr.dist]" in str(e):
             raise
         status = f"aborted: {e}"
     peak = torch.cuda.max_memory_allocated() / 2**30 if torch.cuda.is_available() else None
-    json.dump({"status": status, "backbone": BACKBONE, "batch": BATCH, "accum": ACCUM,
+    if several:                        # the largest over the GPUs
+        got = [None] * WORLD
+        import torch.distributed as tdist
+        tdist.all_gather_object(got, peak)
+        peak = max(got)
+    if not main_rank:
+        return
+    json.dump({"status": status, "backbone": BACKBONE, "batch": BATCH * WORLD, "accum": ACCUM,
+               **({"world_size": WORLD, "batch_per_gpu": BATCH,
+                   "node_memory_peak_gib": node_memory_peak_gib()} if WORLD > 1 else {}),
                **({"setup": SETUP, "passes": PASSES} if SETUP != "main" else {}),
                "steps": steps, "val_every": val_every,
                "n_train": n_train, "lr": LR, "w_grid": w_rng, "a_grid": a_rng,
@@ -856,12 +1042,23 @@ BN_STATS_SEED = SEED + 23           # draws the scans of the statistics pass
 
 def restore_observers(net, state):
     """The activation observers as the checkpoint saved them (rsqr.fit._observer_state):
-    one per quantizable layer of `net`, with the trained (lo, hi)."""
-    from rsqr.ptq import attach_observers
+    one per quantizable layer of `net`, and (Pillar-0) one per part of every attention site
+    (keys 'sdpa#i[...]::q|k|v|p', created by the training's seeding pass, not by
+    attach_observers), with the trained (lo, hi). The layer observers must be exactly the
+    model's quantizable layers; an attention site that runs without one raises in the
+    quantized forward."""
+    from rsqr.ptq import EMAPercentileObserver, attach_observers
     obs = attach_observers(net, momentum=state["momentum"], percentile=state["percentile"])
-    if set(obs) != set(state["ranges"]):
+    attn = {k for k in state["ranges"] if "::" in k}
+    if set(obs) != set(state["ranges"]) - attn:
         raise SystemExit("[privbn_lowbit] the checkpoint's observers do not match the model's "
                          "quantizable layers")
+    bad = sorted(k for k in attn if not k.startswith("sdpa#") or
+                 k.rsplit("::", 1)[1] not in ("q", "k", "v", "p"))
+    if bad:
+        raise SystemExit(f"[privbn_lowbit] unexpected observer keys in the checkpoint: {bad[:3]}")
+    for k in sorted(attn):
+        obs[k] = EMAPercentileObserver(state["momentum"], state["percentile"])
     for k, o in obs.items():
         o.lo, o.hi = state["ranges"][k]["lo"], state["ranges"][k]["hi"]
     return obs
@@ -998,6 +1195,8 @@ def bnstats(args):
                        f"weight clip, observers {obs_txt}); " +
                        ("bf16 autocast" if use_amp else "fp32"),
                "scan_seed": BN_STATS_SEED, "scans": names,
+               **({"absent_from_checkpoint": [key(c) for c in net.absent_cells]}
+                  if getattr(net, "absent_cells", None) else {}),
                "measure": "per stage: median over BNs of the median over channels of "
                           "|log(var_a / var_b)| / |mean_a - mean_b| in published sigma",
                "distances": report_,
@@ -1057,6 +1256,7 @@ def select(args):
     t0 = time.time()
     mp, mp_k, est, bn_info = _bn_from_args(args, m)
     net = load(m, root, dev)
+    _require_stats(net, mp)
     bn_from(net, mp, est)
     teacher = net if m == "teacher" else load("teacher", root, dev)
     n_cal, n_sel = len(lists["calib"]), len(lists["select"])
@@ -1179,6 +1379,7 @@ def extract(args):
                              f"observer ranges go to their own --eval-dir")
         cals = {c: None for c in EVAL_CELLS}
     net = load(m, root, dev)
+    _require_stats(net, mp)
     bn_from(net, mp, est)
     if ranges == "observers":
         obs, obs_info = _observer_ranges(net, root / "train" / "checkpoint_best.pt")
@@ -1386,9 +1587,16 @@ def report(args):
         wg, ag = st.get("w_grid", W_GRID), st.get("a_grid", A_GRID)
         fixed = wg[0] == wg[1] and ag[0] == ag[1]
         noupd = st.get("weight_updates") == "none"
+        # A student trained under another setup, evaluated here at this setup's cells: its
+        # es scans (and so its validation table) are that setup's, not this one's.
+        st_setup = st.get("setup", "main")
+        elsewhere = st_setup != SETUP
         if noupd:
             L[0] = (f"# Published {BACKBONE.capitalize()} vs the same weights run through "
                     f"RSQR training without weight updates" + setup_txt)
+        if elsewhere:
+            L[0] = L[0][:len(L[0]) - len(setup_txt)] + (
+                f"; trained under setup {st_setup}, evaluated at setup {SETUP}'s cells")
         if fixed:
             L[0] += f", trained at fixed W{wg[0]}A{ag[0]}"
         wu = st.get("weights_unchanged") or {}
@@ -1399,6 +1607,8 @@ def report(args):
               f"Status: {st['status'].splitlines()[0]}. {st['steps']} steps of "
               f"{st['batch'] * acc}" + (f" ({acc} accumulated batches of {st['batch']}, one "
                                          f"cell per step)" if acc > 1 else "") +
+              (f" on {st['world_size']} GPUs ({st.get('batch_per_gpu', 1)} scan per GPU, "
+               f"one batch)" if st.get("world_size", 1) > 1 else "") +
               f" ({st['n_train']} scans" +
               (f", each seen {st['passes']} times" if st.get("passes", 1) > 1 else "") + "), " +
               (f"no weight updates (the optimizer's step removed: loss and gradients "
@@ -1425,7 +1635,10 @@ def report(args):
         if noupd:
             L += ["Below, 'student' is this run's network: the teacher's weights with the "
                   "private statistics and activation ranges this run formed.", ""]
-        L += [
+        if elsewhere:
+            L += [f"Trained under setup {st_setup} (training log: that run's summary); its "
+                  f"checkpoint is evaluated here at setup {SETUP}'s cells.", ""]
+        L += [] if elsewhere else [
               f"Per validation round on the {N_ES} es scans (" +
               (f"all at W{wg[0]}A{ag[0]}" if fixed else
                f"{N_ES // len(GRID_CELLS)} per cell") + "). Val loss: "
@@ -1436,7 +1649,7 @@ def report(args):
               "act. range max |", "|---|---|---|---|---|---|"]
         obs = {o["epoch"]: o for o in res.get("observer_curve", [])}
         o0 = obs.get(0)
-        for r in res.get("loss_curve", []):
+        for r in ([] if elsewhere else res.get("loss_curve", [])):
             o = obs.get(r["epoch"])
             L.append(f"| {r['epoch']} | {r.get('step', 0)} | {r['val_loss']:.4f} | "
                      f"{r.get('val_fp_cos_centred', float('nan')):.4f} | "
@@ -1489,6 +1702,8 @@ def report(args):
               "|---|---|" + "---|" * (len(s0["clips"]) + 2)]
         for s in sels:
             for c, v in s["cells"].items():
+                if c not in cols:        # a copied selection may hold more cells
+                    continue
                 L.append(f"| {s['model']} | {c} | " + " | ".join(
                     f"{v['cosine'][f'{p:g}']:.4f}" for p in s["clips"]) +
                     f" | p{v['clip']:g} | {_f(v.get('upper_range_median'), '.3g')} / "
@@ -1598,8 +1813,9 @@ def main(argv=None):
         s.add_argument("--backbone", choices=tuple(BACKBONES), default="merlin")
         s.add_argument("--setup", choices=tuple(SETUPS), default="main",
                        help="main (w 2-8 x a 4-8, 1 pass), main3 (main for 3 passes), "
-                            "a2 (a 2-8, 3 passes, extra evaluation cells) or a2_1pass (a2 "
-                            "for 1 pass); the same on every step of a run")
+                            "a2 (a 2-8, 3 passes, extra evaluation cells), a2_1pass (a2 "
+                            "for 1 pass) or low_1pass (w 2-4 x a 2-4, 1 pass); the same on "
+                            "every step of a run")
         s.add_argument("--smoke", action="store_true")
         if name in ("train", "bnstats", "select", "extract"):
             s.add_argument("--workers", type=int, default=24)

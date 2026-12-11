@@ -37,6 +37,12 @@ def merlin_metadata() -> Path:
     return merlin() / "metadata.csv"
 
 
+def ctrate() -> Path:
+    """CT-RATE as downloaded by `scripts/ctrate/download.py`: repository paths below it
+    (`dataset/valid_fixed/...`, `dataset/multi_abnormality_labels/...`)."""
+    return root() / "ctrate"
+
+
 def stl10() -> Path:
     """torchvision's STL-10 root (it holds `stl10_binary/`)."""
     return root() / "stl10"

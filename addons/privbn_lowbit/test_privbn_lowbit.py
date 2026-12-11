@@ -254,8 +254,9 @@ def test_no_weight_updates_through_fit(tmp_path, a_bits):
     assert torch.load(tmp_path / "b" / "checkpoint_best.pt", weights_only=True)["epoch"] == -1
 
 
-def test_no_weight_updates_needs_private_bn(tmp_path):
+def test_no_weight_updates_needs_private_bn(tmp_path, monkeypatch):
     P.configure("pillar0")
+    monkeypatch.setattr(P, "PRIVATE_BN", False)          # a backbone without private BN
     with pytest.raises(SystemExit, match="private BN"):
         P.train(argparse.Namespace(out=str(tmp_path), smoke=False, workers=0, prefetch=2,
                                    train_cell=None, no_weight_updates=True))
@@ -486,19 +487,37 @@ def test_histograms_recorded_with_the_cells_quantized_weights(tiny):
     assert pbn.Cell.now == (8, 8)
 
 
-# ── Pillar-0: batch 1 x 8 accumulated, one cell per step, cached MSE ranges ──
+# ── Pillar-0: batch 8 on 8 GPUs (one scan each), private BN, cached MSE ranges ──
+# (accumulation, ACCUM > 1, is still covered below with ACCUM set by hand)
 
 def test_pillar0_config_keeps_merlins_step_arithmetic():
     P.configure("pillar0")
-    assert P.BACKBONE == "pillar0" and P.BATCH == 1 and P.ACCUM == 8
-    assert P.BATCH * P.ACCUM == P.EFFECTIVE_BATCH == 8
-    assert 15175 // (P.BATCH * P.ACCUM) == 1896 and 1896 * 8 == 15168
+    assert P.BACKBONE == "pillar0" and (P.BATCH, P.ACCUM, P.WORLD) == (1, 1, 8)
+    assert P.BATCH * P.ACCUM * P.WORLD == P.EFFECTIVE_BATCH == 8
+    assert 15175 // P.EFFECTIVE_BATCH == 1896 and 1896 * 8 == 15168
     assert P.N_ES == 280 and P.OBS_SEED_SCANS == 256
-    assert not P.PRIVATE_BN and P.WCACHE and P.N_BN == 8
+    assert P.PRIVATE_BN and P.WCACHE and P.N_BN == 8 and P.SMOKE_VAL_EVERY == 40
     assert "visual.patch_embeds.abdomen_ct.conv_down.0" in P.EXEMPT
     assert P.EXEMPT_BITS == 8 and P.EVAL_BATCH == 1
+    P.patch_fit()
+    assert rf._OBS_INIT_BATCHES == 32                  # 32 batches of 8, as Merlin
+    rf._OBS_INIT_BATCHES = ORIG_OBS
     P.configure("merlin")
-    assert (P.BATCH, P.ACCUM, P.EXEMPT, P.WCACHE) == (8, 1, ("i3.conv1",), False)
+    assert (P.BATCH, P.ACCUM, P.WORLD, P.EXEMPT, P.WCACHE, P.SMOKE_VAL_EVERY) == \
+        (8, 1, 1, ("i3.conv1",), False, 20)
+
+
+def test_pillar0_train_refuses_to_run_outside_torchrun(tmp_path, monkeypatch):
+    P.configure("pillar0")
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
+    with pytest.raises(SystemExit, match="nproc-per-node=8"):
+        P.train(argparse.Namespace(out=str(tmp_path), smoke=False, workers=0, prefetch=2,
+                                   train_cell=None, no_weight_updates=False))
+    P.configure("merlin")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with pytest.raises(SystemExit, match="one GPU"):
+        P.train(argparse.Namespace(out=str(tmp_path), smoke=False, workers=0, prefetch=2,
+                                   train_cell=None, no_weight_updates=False))
 
 
 def test_patch_fit_merlin_leaves_sampler_and_observer_seeding_alone():
@@ -581,7 +600,7 @@ def _fit_tiny(tmp_path, monkeypatch, wcache, seed=0):
     m = _net()
     P.configure("pillar0")
     P.EXEMPT = ("0",)
-    P.BATCH, P.ACCUM, P.WCACHE = 2, 3, wcache
+    P.BATCH, P.ACCUM, P.WORLD, P.WCACHE = 2, 3, 1, wcache
     monkeypatch.setattr(P, "OBS_SEED_SCANS", 8)
     monkeypatch.setattr(rf, "_quant_ctx", ORIG_QUANT_CTX)
     monkeypatch.setattr(rf, "BitWidthSampler", ORIG_SAMPLER)
@@ -747,6 +766,58 @@ def test_setup_a2_1pass_is_a2_for_one_pass(tmp_path, monkeypatch):
         P._lists(argparse.Namespace(out=str(tmp_path / "p"), smoke=False))
 
 
+def test_setup_low_1pass_grid_cells_and_back():
+    """low_1pass: w 2-4 x a 2-4 (9 cells), 1 pass, es 72, evaluated at fp and W4A4, W2A4,
+    W4A2, W2A2, W3A3; fit gets the 2-4 ranges; main restores w 2-8 and main's cells."""
+    P.configure_setup("low_1pass")
+    try:
+        assert P.SETUP == "low_1pass" and P.PASSES == 1
+        assert P.W_GRID == (2, 4) and P.A_GRID == (2, 4)
+        assert P.GRID_CELLS == [(w, a) for w in (2, 3, 4) for a in (2, 3, 4)]
+        assert [P.key(c) for c in P.EVAL_CELLS] == ["w4a4", "w2a4", "w4a2", "w2a2", "w3a3"]
+        assert P.N_ES == 72 and P.N_SELECT == 256 and P.LR == 1e-5
+        assert P.train_ranges() == ((2, 4), (2, 4))
+        for c in ("w8a8", "w2a8", "w8a2", "w4a5"):
+            with pytest.raises(SystemExit):
+                P.parse_cell(c)
+        m = _net()
+        assert pbn.add_private_bn(m, P.GRID_CELLS) == 2
+        assert P.drift(m).keys() == {P.key(c) for c in P.GRID_CELLS}
+    finally:
+        P.configure_setup("main")
+    assert P.W_GRID == (2, 8) and len(P.GRID_CELLS) == 35 and P.N_ES == 280
+    assert [P.key(c) for c in P.EVAL_CELLS] == ["w8a8", "w4a4", "w2a8", "w2a4"]
+
+
+def test_make_scans_low_1pass_takes_the_first_72_of_main_es(tmp_path, monkeypatch):
+    """low_1pass's lists: es = the first 72 of main's draw (inside main's 280); train, val,
+    test, calib and select equal to main's; --same-as main's passes, a changed select
+    fails; steps of other setups refuse the lists."""
+    q = _scan_lists(tmp_path, monkeypatch)
+    P.make_scans(tmp_path / "m", quant_scans=q)
+    m = json.load(open(tmp_path / "m" / "scans.json"))
+    rest = sorted(set(m["val"]) - set(m["calib"]))
+    perm = np.random.default_rng(P.SEED).permutation(rest).tolist()
+    P.configure_setup("low_1pass")
+    try:
+        P.make_scans(tmp_path / "l", quant_scans=q, same_as=tmp_path / "m" / "scans.json")
+        lo = json.load(open(tmp_path / "l" / "scans.json"))
+        assert lo["setup"] == "low_1pass" and lo["es"] == sorted(perm[:72])
+        assert set(lo["es"]) <= set(m["es"])
+        for k in ("train", "val", "test", "calib", "select"):
+            assert lo[k] == m[k], k
+        bad = dict(m, select=m["select"][1:] + [m["es"][-1]])
+        json.dump(bad, open(tmp_path / "bad.json", "w"))
+        with pytest.raises(SystemExit, match="differ"):
+            P.make_scans(tmp_path / "b", quant_scans=q, same_as=tmp_path / "bad.json")
+        with pytest.raises(SystemExit, match="--setup main"):
+            P._lists(argparse.Namespace(out=str(tmp_path / "m"), smoke=False))
+    finally:
+        P.configure_setup("main")
+    with pytest.raises(SystemExit, match="--setup low_1pass"):
+        P._lists(argparse.Namespace(out=str(tmp_path / "l"), smoke=False))
+
+
 def test_make_scans_main3_equals_main(tmp_path, monkeypatch):
     """main3's lists are main's, every one (es too), marked 'setup': 'main3'; --same-as
     main's file passes, and steps of main refuse them (and main3's steps refuse main's)."""
@@ -790,15 +861,17 @@ def test_steps_refuse_lists_of_another_setup(tmp_path, monkeypatch):
                 "--setup", "a2"])
 
 
-@pytest.mark.parametrize("setup,a_lo,n_es,passes", [("a2", 2, 392, 3), ("main3", 4, 280, 3),
-                                                    ("a2_1pass", 2, 392, 1)])
+@pytest.mark.parametrize("setup,w_grid,a_grid,n_es,passes", [
+    ("a2", (2, 8), (2, 8), 392, 3), ("main3", (2, 8), (4, 8), 280, 3),
+    ("a2_1pass", (2, 8), (2, 8), 392, 1), ("low_1pass", (2, 4), (2, 4), 72, 1)])
 @pytest.mark.parametrize("smoke", [False, True])
 def test_train_hands_fit_three_passes_over_the_same_scans(tmp_path, monkeypatch, smoke, setup,
-                                                          a_lo, n_es, passes):
-    """train --setup a2 / main3 / a2_1pass: fit gets the a 2-8 / 4-8 / 2-8 grid, 3 / 3 / 1
-    x 1,896 steps over the same 15,168 scans as main (smoke: x 40 over 320), validation
-    every 711 / 711 / 237 steps (smoke 20 per pass) on 392 / 280 / 392 es scans; status.json
-    records the setup and passes."""
+                                                          w_grid, a_grid, n_es, passes):
+    """train --setup a2 / main3 / a2_1pass / low_1pass: fit gets the w 2-8 x a 2-8 / 2-8 x
+    4-8 / 2-8 x 2-8 / 2-4 x 2-4 grid, 3 / 3 / 1 / 1 x 1,896 steps over the same 15,168
+    scans as main (smoke: x 40 over 320), validation every 711 / 711 / 237 / 237 steps
+    (smoke 20 per pass) on 392 / 280 / 392 / 72 es scans; status.json records the setup
+    and passes."""
     import types
     import bbc.extract
     import bbc.models
@@ -820,7 +893,7 @@ def test_train_hands_fit_three_passes_over_the_same_scans(tmp_path, monkeypatch,
     P.train(argparse.Namespace(out=str(tmp_path), smoke=smoke, workers=0, prefetch=2,
                                train_cell=None, no_weight_updates=False))
     per_pass = 40 if smoke else 1896
-    assert got["w_bits"] == (2, 8) and got["a_bits"] == (a_lo, 8)
+    assert got["w_bits"] == w_grid and got["a_bits"] == a_grid
     assert got["max_steps"] == passes * per_pass and got["n_train"] == 8 * per_pass
     assert got["val_every"] == (20 * passes if smoke else -(-passes * per_pass // 8))
     assert len(got["val_dataset"]) == n_es
@@ -828,7 +901,7 @@ def test_train_hands_fit_three_passes_over_the_same_scans(tmp_path, monkeypatch,
     assert got["lr"] == 1e-5 and got["batch_size"] == 8 and got["early_stopping"] is False
     st = json.load(open(tmp_path / ("smoke" if smoke else "") / "train" / "status.json"))
     assert st["setup"] == setup and st["passes"] == passes and st["steps"] == passes * per_pass
-    assert st["a_grid"] == [a_lo, 8]
+    assert st["w_grid"] == list(w_grid) and st["a_grid"] == list(a_grid)
 
 
 def test_through_fit_three_passes_each_a_full_reshuffle(tmp_path, monkeypatch):
@@ -876,11 +949,18 @@ def test_pillar0_teacher_and_student_as_released_bn_untouched():
         pytest.skip("no Pillar-0 checkpoint")
     P.configure("pillar0")
     t, s = P.build("teacher"), P.build("student")
-    assert not any(isinstance(m, pbn.PrivateBN) for m in s.modules())
-    bns = [m for m in s.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)]
-    assert len(bns) == 8
+    assert len([m for m in t.modules() if isinstance(m, nn.modules.batchnorm._BatchNorm)]) == 8
+    assert not any(isinstance(m, nn.modules.batchnorm._BatchNorm) for m in s.modules())
+    pbns = [m for m in s.modules() if isinstance(m, pbn.PrivateBN)]
+    assert len(pbns) == 8 and all(len(m.cells) == 35 for m in pbns)
     st, ss = t.state_dict(), s.state_dict()
-    assert st.keys() == ss.keys() and all(torch.equal(st[k], ss[k]) for k in st)
+    # every teacher tensor is in the student unchanged (BN: published statistics, gamma,
+    # beta); the student adds one mean/var per cell, each starting at the published ones
+    assert all(torch.equal(st[k], ss[k]) for k in st if not k.endswith("num_batches_tracked"))
+    for k in ss:
+        if k not in st:
+            base = k.rsplit(".", 1)[0] + (".running_mean" if ".mean_w" in k else ".running_var")
+            assert torch.equal(ss[k], st[base]), k
     names = [n for n, m in s.named_modules() if isinstance(m, QUANTIZABLE)]
     for pat in P.EXEMPT:
         assert any(fnmatch(n, pat) for n in names), pat
@@ -931,7 +1011,7 @@ def test_bn_from_copies_the_statistics_in_memory_only(monkeypatch):
                 assert not torch.equal(v, before[k])
         else:
             assert torch.equal(v, before[k])
-    P.configure("pillar0")
+    monkeypatch.setattr(P, "PRIVATE_BN", False)          # a backbone without private BN
     with pytest.raises(SystemExit):
         P.bn_from(net, {(2, 8): (2, 4)})
 
@@ -1206,6 +1286,7 @@ def test_count_draws_counts_optimizer_steps_with_accumulation():
     """Pillar-0 (ACCUM 8): a draw is held for 8 micro-batches; count_draws counts it once."""
     import random
     P.configure("pillar0")
+    P.ACCUM, P.WORLD = 8, 1                    # accumulation (no backbone uses it now)
     P.patch_fit()
     random.seed(3)
     with P.count_draws(P.ACCUM) as d:
@@ -1301,3 +1382,124 @@ def test_package_quantized_equals_addon_extract(tmp_path):
             with rsqr.quantized(st, *c):
                 got = st(x)
             assert torch.equal(want, got), c
+
+
+# ── observers with attention sites (Pillar-0) ─────────────────────────────
+
+class _Attn(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.inp, self.qkv, self.out = nn.Linear(6, 16), nn.Linear(16, 48), nn.Linear(16, 4)
+
+    def forward(self, x):                                       # x [B, T, 6]
+        q, k, v = self.qkv(self.inp(x)).chunk(3, dim=-1)
+        sh = lambda z: z.reshape(z.shape[0], z.shape[1], 2, 8).transpose(1, 2)  # noqa: E731
+        a = torch.nn.functional.scaled_dot_product_attention(sh(q), sh(k), sh(v))
+        return self.out(a.transpose(1, 2).reshape(x.shape[0], x.shape[1], 16).mean(1))
+
+
+def test_restore_observers_brings_back_attention_sites():
+    """Pillar-0's checkpoints hold one observer per attention site part (created by the
+    training's seeding pass, not by attach_observers). Restored, the quantized forward is
+    the one the training observers give, bit for bit; a malformed key is refused."""
+    import copy
+    from rsqr.ptq import QuantSpec, attach_observers, quantized_forward
+    torch.manual_seed(0)
+    net, x = _Attn().eval(), torch.randn(3, 10, 6)
+    obs = attach_observers(net)
+    with torch.no_grad(), quantized_forward([net], QuantSpec(), observers=obs,
+                                            update_observers=True):
+        net(x)                                                  # the FP seeding pass
+    state = rf._observer_state(obs)
+    assert {k.rsplit("::", 1)[1] for k in state["ranges"] if "::" in k} == {"q", "k", "v", "p"}
+    net2 = copy.deepcopy(net)
+    got = P.restore_observers(net2, state)
+    assert set(got) == set(state["ranges"])
+    spec = QuantSpec(w_bits=4, a_bits=4, w_policy="mse")
+    with torch.no_grad():
+        with quantized_forward([net], spec, observers=obs):
+            a = net(x)
+        with quantized_forward([net2], spec, observers=got):
+            b = net2(x)
+    assert torch.equal(a, b)
+    bad = {**state, "ranges": {**state["ranges"], "sdpa#0[x]::z": {"lo": 0.0, "hi": 1.0}}}
+    with pytest.raises(SystemExit, match="unexpected observer keys"):
+        P.restore_observers(copy.deepcopy(net), bad)
+
+
+# ── a student trained under another setup, evaluated at this setup's cells ─
+
+def _build_tiny(teacher):
+    def build(m, cells=None):
+        n = copy.deepcopy(teacher)
+        if m == "student":
+            pbn.add_private_bn(n, P.GRID_CELLS if cells is None else cells)
+        return n
+    return build
+
+
+def test_load_student_trained_under_another_setup(tmp_path, monkeypatch):
+    """The main-grid fixed-W2A4 student loaded under low_1pass: its own cells as saved
+    (the main-only ones kept too), low_1pass cells it lacks at the published statistics and
+    listed in absent_cells. A student of the active setup still loads strictly."""
+    teacher = _net(0)
+    monkeypatch.setattr(P, "build", _build_tiny(teacher))
+    student = P.build("student")                                     # main grid, 35 cells
+    with torch.no_grad():
+        for m in student.modules():
+            if isinstance(m, pbn.PrivateBN):
+                for c in m.cells:
+                    m.stats(c)[1].mul_(1 + 0.01 * c[0] + 0.001 * c[1])
+    (tmp_path / "train").mkdir()
+    torch.save({"epoch": -1, "student": student.state_dict()},
+               tmp_path / "train" / "checkpoint_best.pt")
+    assert P.load("student", tmp_path, "cpu").absent_cells == []
+    P.configure_setup("low_1pass")
+    net = P.load("student", tmp_path, "cpu")
+    absent = [(2, 2), (2, 3), (3, 2), (3, 3), (4, 2), (4, 3)]
+    assert sorted(net.absent_cells) == absent
+    for (_, a), (_, b) in zip(P._private_bns(net), P._private_bns(student)):
+        assert set(a.cells) == set(P.GRID_CELLS) | set(b.cells)
+        for c in b.cells:
+            assert all(torch.equal(x, y) for x, y in zip(a.stats(c), b.stats(c)))
+        for c in absent:
+            assert torch.equal(a.stats(c)[0], b.running_mean)
+            assert torch.equal(a.stats(c)[1], b.running_var)
+    P.configure_setup("main")
+
+
+def test_require_stats_refuses_absent_cells_without_estimates():
+    P.configure_setup("low_1pass")
+    net = nn.Identity()
+    net.absent_cells = [(2, 2), (3, 3), (4, 2)]
+    every = {c: P.ESTIMATED for c in [(2, 2), (3, 3), (4, 2)]}
+    P._require_stats(net, every)
+    P._require_stats(net, {**every, (4, 4): P.ESTIMATED})
+    with pytest.raises(SystemExit):                       # w4a2 would run on published stats
+        P._require_stats(net, {(2, 2): P.ESTIMATED, (3, 3): P.ESTIMATED})
+    with pytest.raises(SystemExit):                       # copying an absent cell's stats
+        P._require_stats(net, {**every, (2, 4): (2, 2)})
+    net.absent_cells = []
+    P._require_stats(net, {})
+
+
+def test_report_of_a_student_trained_under_another_setup(tiny):
+    """status.json of a main-setup fixed-W2A4 run, report under low_1pass: the title and a
+    line say so, and no validation table (its es scans are main's)."""
+    args, _ = tiny
+    st = {"status": "completed", "batch": 8, "steps": 8, "n_train": 64, "lr": 1e-5,
+          "w_policy": "mse", "workers": 0, "wall_s": 10, "w_grid": [2, 2], "a_grid": [4, 4]}
+    json.dump(st, open(P._root(args) / "train" / "status.json", "w"))
+    json.dump({"loss_curve": [{"epoch": 0, "step": 0, "val_loss": 0.5}]},
+              open(P._root(args) / "train" / "results.json", "w"))
+    P.configure_setup("low_1pass")
+    P.report(argparse.Namespace(**{**vars(args), "models": list(P.MODELS), "compare": None}))
+    md = (P._eval_root(args) / "summary.md").read_text()
+    assert md.splitlines()[0].endswith("; trained under setup main, evaluated at setup "
+                                       "low_1pass's cells, trained at fixed W2A4")
+    assert "Trained under setup main (training log: that run's summary)" in md
+    assert "Per validation round" not in md and "| 0 | 0 | 0.5000" not in md
+    P.configure_setup("main")
+    P.report(argparse.Namespace(**{**vars(args), "models": list(P.MODELS), "compare": None}))
+    md = (P._eval_root(args) / "summary.md").read_text()
+    assert "Trained under setup" not in md and "Per validation round" in md
